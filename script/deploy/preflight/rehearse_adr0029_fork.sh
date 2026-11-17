@@ -424,7 +424,7 @@ cast rpc anvil_setBalance "$DEPLOYER" 0x21e19e0c9bab2400000 --rpc-url "$RPC" >/d
 # =================================================================================================
 # ADR 0029 ROLLOUT SEQUENCE. Everything ABOVE this banner is copied verbatim from rehearse_inplace_fork.sh
 # (itself copied from rehearse_fork.sh) — the rails, .env and endpoint resolution, anvil start-up and the
-# byte-exact restore. Keep them in sync; they differ only below.
+# byte-exact restore. rehearse_inplace_fork.sh no longer exists; keep the shared parts in sync with rehearse_fork.sh.
 # =================================================================================================
 REC="script/config/deployments/${CHAIN_ID}.json"
 COUNCIL="$(jq -r '.addresses.securityCouncil' "script/config/chains/${CHAIN_ID}.json")"

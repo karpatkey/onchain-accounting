@@ -41,6 +41,7 @@ rollout is prepared.
     `RenzoRestakedEthWalletMeta` (`0x9145A559108426e1eA429A2A6441e2A875f069ec` on 1 and 42161; its only instance is
     ezETH). See "Asset removal" below for the batch calls; retire `ezETH`, `ezETHCrossRate` and `ezETHCrossRateMarket`
     (1) and `ezETH_L2`, `ezETHCrossRate` (42161) only after they execute.
+  - **Amended by issue #371 (2026-11):** the redeployed Arbitrum `rsETHCrossRate` (`0x19a35CB4…1E3c`) is still registered by this round, then removed by a separate Arbitrum NAV-timelock `removeMonitorFeed(rsETH, 0x19a3…)` (Security Council, after the round): Chainlink is deprecating the RSETH/ETH market feed it reads. Its config block is deleted; rsETH on Arbitrum runs on `rsETH_L2` alone.
   - **Expected `MigrateToMonitorFeeds` removals on chain 1**, so the post-run census reads none as a surprise: cbBTC's
     Chainlink cbBTC/USD primary `0x2665…`; and the dead `osETHCrossRate` monitor `0x34c1…`. On 8453: cbBTC's cbBTC/USD
     primary `0x07DA…`. (EIGEN's dead RedStone monitor `0x2ee5…` and ezETH's monitors `0x632c…` / `0xa52d…` are NOT

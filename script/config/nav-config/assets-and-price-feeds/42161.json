@@ -102,13 +102,7 @@
         "heartbeat": 86400
       }
     ],
-    "monitorFeeds": [
-      {
-        "type": "Custom",
-        "feed": "rsETHCrossRate",
-        "heartbeat": 86400
-      }
-    ]
+    "$monitorComment": "No monitor since 2026-11 (issue #371): Chainlink is deprecating the RSETH/ETH MARKET feed 0xb0EA543f9F8d4B818550365d13F66Da747e1476A that the rsETHCrossRate monitor read, and no independent market price for rsETH exists on Arbitrum (the only live alternative, an API3 exchange-rate dAPI, repeats the same Kelp rate as the primary). Removed on-chain by a NAV-timelock removeMonitorFeed. divergenceToleranceBps stays (inert with no monitor; preflight WARNs, same as osETH) so a future market monitor can be added without a tolerance change."
   },
   "USDC": {
     "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",

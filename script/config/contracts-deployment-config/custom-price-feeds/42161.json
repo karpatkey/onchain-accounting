@@ -106,22 +106,5 @@
       "minRate1e18": "900000000000000000",
       "maxRate1e18": "1500000000000000000"
     }
-  },
-  "rsETHCrossRate": {
-    "$comment": "rsETH redundancy monitor (CrossRate): rsETH/USD = ETH/USD x rsETH/ETH. yToXFeed is the Chainlink rsETH/ETH MARKET feed, independent of the fundamental rsETH_L2 primary.",
-    "enabled": true,
-    "constructor": {
-      "underlyingAsset": "0x4186BFC76E2E237523CBC30FD220FE055156b41F",
-      "yToXFeed": "0xb0EA543f9F8d4B818550365d13F66Da747e1476A",
-      "yToXHeartbeat": "86400",
-      "baseAsset": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1"
-    },
-    "rateFeedGuard": {
-      "$comment": "Pair identity + plausibility band for the rate feed named by `param`. Enforced pre-deploy by RateFeedGuard and asserted in the fork tests. description() verified live on-chain 2026-07-30.",
-      "param": "yToXFeed",
-      "description": "RSETH / ETH",
-      "minRate1e18": "900000000000000000",
-      "maxRate1e18": "1500000000000000000"
-    }
   }
 }

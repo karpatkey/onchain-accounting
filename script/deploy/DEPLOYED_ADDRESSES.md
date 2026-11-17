@@ -94,7 +94,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `LiquidCollectiveStakedEthWalletMeta` | `0x1473445103673F89Af909387eB905B4328D522D3` | 1 |
 | `MapleSavingsWalletMeta` | `0xDeE2BcC847DFc113ec70296C5D31e055a6cd902b` | 1, 42161 |
 | `NexusMutualVaultsWalletMeta` | `0xeA71c3af5127f7fC0F791FE0bFfF9826Ea589060` | 1 |
-| `RenzoRestakedEthWalletMeta` | `0x9145A559108426e1eA429A2A6441e2A875f069ec` | 1, 42161 |
+| `RenzoRestakedEthWalletMeta` | `0x9145A559108426e1eA429A2A6441e2A875f069ec` | 42161 |
 | `ReserveBasketsWalletMeta` | `0x11e68edfBc0449b1c863e11b866B7aF4290F8469` | 1 |
 | `RocketPoolStakedEthWalletMeta` | `0x75D1cB3040Dc0322C3f747807360A1Ec03A80eB4` | 1 |
 | `SkySavingsWalletMeta` | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` | 1, 100 |
@@ -227,7 +227,6 @@ position manager is at a different address entirely.
 | OriginARMsMeta ★ † | `0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179` |
 | OriginARMWithdrawalQueueAssisted ☆ † | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` |
 | PolygonStakingMeta | `0x905c04819dd4DB75590663658B7cd635aD67B151` |
-| RenzoRestakedEthWalletMeta ★ | `0x9145A559108426e1eA429A2A6441e2A875f069ec` |
 | ReserveBasketsWalletMeta ★ | `0x11e68edfBc0449b1c863e11b866B7aF4290F8469` |
 | RocketPoolStakedEthWalletMeta ★ | `0x75D1cB3040Dc0322C3f747807360A1Ec03A80eB4` |
 | SkySavingsWalletMeta ★ | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` |
@@ -371,12 +370,8 @@ addresses. Chains not listed have no custom feeds; their assets use direct feeds
 | RWIV | `0x9f754fc5611b20978cD971c0EEeF53bB258972D6` |
 | ankrETH | `0xb24353A022BC964601D93B31e7b4AA4ba5411fA6` |
 | eETH | `0x9925829882B1b562E5c527c2F519f63B1136E7bd` |
-| ezETH | `0x692b06246bA895D2b7e82c635Cec6F2C3B32302b` |
-| ezETHCrossRate | `0x632c5204147c5AacB6E4D859C42A5e9060837EbF` |
-| ezETHCrossRateMarket | `0xa52d9675F2d58858AC72f5889f13211CbEF37055` |
 | lsETH | `0xA60F3F3F992062B0d3A4C06169e4998F1A21bB5c` |
 | osETH | `0x51Da3d0E890A63C9C960B21d19FcD3F81ea4D75E` |
-| osETHCrossRate | `0x34c148a4E8878547E5D4061B5edc0683a0A6DEf4` |
 | rETH | `0x9307dbff0EDca57541D21B2383fb5a778F0FFf21` |
 | rETHCrossRate | `0xb0C579815a3888a47dC3346e151e80f893D758D9` |
 | rsETH | `0xb5A6993335B046C373a637b4200446613302D9fF` |

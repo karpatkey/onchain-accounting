@@ -175,8 +175,10 @@
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every StakeWise V3 vault. Emits a Staking leg (vault shares) and a Borrow leg (osToken debt) per vault, both denominated in the underlying staking asset. The active vault set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below). underlyingToken is the chain-level constant (ETH sentinel on mainnet). Identity derived on-chain: positionId = vault address; name = vault name(). Supersedes the per-vault StakeWiseV3Vault_* adapters (removed from config 2026-11).",
     "instances": [
       "0xAC0F906E433d58FA868F936E8A43230473652885",
-      "0x15639e82d2072fa510e5d2b5f0db361c823bcad3"
-    ]
+      "0x15639e82d2072fa510e5d2b5f0db361c823bcad3",
+      "0xd93ce3b1610edb3b168c1195efa6600dc194821f"
+    ],
+    "$instance_0xd93ce3b1": "Added 2026-11 (issue #374): StakeWise V3 vault 'KPK ETH' (version 5, same as 0xAC0F…), for a kpk treasury allocation. Registered by a NAV-timelock addMetaInstances in the Security Council round right after the November combined batch; must execute before the first deposit (NAV before permissions). Without this entry 06_Configure would plan its removal."
   },
   "EulerVaultsMeta": {
     "enabled": true,

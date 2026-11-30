@@ -2,22 +2,22 @@
   {
     "type": "uniswap-v3-lp",
     "step": "increaseLiquidity",
-    "gas": 126610
+    "gas": 126646
   },
   {
     "type": "uniswap-v3-lp",
     "step": "decreaseLiquidity",
-    "gas": 129831
+    "gas": 129867
   },
   {
     "type": "uniswap-v3-lp",
     "step": "collect",
-    "gas": 96709
+    "gas": 96745
   },
   {
     "type": "uniswap-v3-lp",
     "step": "custom-check-direct (approx)",
-    "gas": 9819
+    "gas": 9855
   },
   {
     "type": "curve-3pool-gauge",

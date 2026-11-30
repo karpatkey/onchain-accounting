@@ -188,7 +188,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         );
         uniLp = new UniswapV3LpModule(UNI_ADAPTER, NPM, UNIV3_FACTORY);
         curvePool = new CurvePoolModule(CURVE_POOL_ADAPTER);
-        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER, INAVCalculator(NAV_PROXY));
+        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
         etherfi = new EtherFiAssistedModule(ETHERFI_ASSISTANT, ETHERFI_ADAPTER);
 
         registry.register(morpho);

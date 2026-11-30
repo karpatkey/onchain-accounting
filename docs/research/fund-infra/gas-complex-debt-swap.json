@@ -2,7 +2,7 @@
   {
     "type": "aave-v3-borrow",
     "step": "addPosition",
-    "gas": 1098024
+    "gas": 1124919
   },
   {
     "type": "aave-v3-borrow",
@@ -17,12 +17,12 @@
   {
     "type": "aave-v3-borrow",
     "step": "removePosition",
-    "gas": 134913
+    "gas": 134932
   },
   {
     "type": "uniswap-v3-swap",
     "step": "addPosition",
-    "gas": 1980023
+    "gas": 1985798
   },
   {
     "type": "uniswap-v3-swap",

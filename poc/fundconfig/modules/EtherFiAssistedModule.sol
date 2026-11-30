@@ -96,4 +96,11 @@ contract EtherFiAssistedModule is IPositionModule {
         out[0] = NATIVE_ETH;
         out[1] = eeth;
     }
+
+    /// @inheritdoc IPositionModule
+    /// @dev The withdrawal-request NFT the paired adapter exposes.
+    function receipts(bytes32) external view returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = IAdapterWithdrawNftMin(ADAPTER).WITHDRAW_REQUEST_NFT();
+    }
 }

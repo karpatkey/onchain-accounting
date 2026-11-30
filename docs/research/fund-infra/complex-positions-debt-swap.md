@@ -120,6 +120,6 @@ The JSON is `docs/research/fund-infra/gas-complex-debt-swap.json`, a flat `[{typ
 2. Swap valuation is spot. No execution-price or slippage bound beyond the caller's `amountOutMinimum`.
 3. Multi-hop swaps are not permitted.
 4. Approve merging across pool instances that share a token is not tested.
-5. Gas after the review fixes (`gas-complex-debt-swap.json`): borrow `addPosition` 1,098,024 (persisting the installed leaves; was 479,332), borrow `removePosition` 134,913 (revokes the persisted leaves and reads only the debt leg; was 1,172,408), swap `addPosition` 1,980,023 (was 834,575).
+5. Gas after the review fixes (`gas-complex-debt-swap.json`): borrow `addPosition` 1,124,919 (persisting the installed leaves, receipt-overlap check; was 479,332), borrow `removePosition` 134,932 (revokes the persisted leaves and reads only the debt leg; was 1,172,408), swap `addPosition` 1,985,798 (was 834,575).
 
 (The former "borrow removal guard is per asset" gap is fixed: supply and borrow carry per-leg accounting filters, so the borrow's removal guard checks only its leg.)

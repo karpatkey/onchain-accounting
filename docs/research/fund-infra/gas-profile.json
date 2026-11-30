@@ -378,36 +378,42 @@
     ]
   },
   "current": {
-    "what": "Same FundConfigGas.fork.t.sol harness after the review fixes (persisted installed leaves, canonical instance checks, per-leg filter). before/after above are the optimisation history at that commit; per-step child breakdowns were not re-traced.",
+    "what": "Same FundConfigGas.fork.t.sol harness after the review fixes (persisted installed leaves, canonical instance checks, per-leg filter). (persisted installed leaves, canonical instance checks, receipt-overlap check). before/after above are the optimisation history at that commit; per-step child breakdowns were not re-traced.",
     "fundA": {
-      "morpho": 1164689,
-      "aave": 1141553,
-      "total": 2306242
+      "morpho": 1173606,
+      "aave": 1165230,
+      "total": 2338836
     },
     "fundB": {
-      "morpho": 1096883,
-      "aave": 1052659,
-      "total": 2149542
+      "morpho": 1105800,
+      "aave": 1076336,
+      "total": 2182136
     },
     "gap_first_minus_second_AB": 156700,
     "scaling": {
-      "N1": 1156615,
-      "N2": 1177480,
-      "N3": 1263922,
-      "N4": 1350482,
-      "N5": 1437295,
-      "N6": 1524541,
-      "N7": 1611758,
-      "N8": 1699272
+      "N1": 1164458,
+      "N2": 1195790,
+      "N3": 1292718,
+      "N4": 1389780,
+      "N5": 1487117,
+      "N6": 1584903,
+      "N7": 1682681,
+      "N8": 1780774
     },
     "delta": {
-      "N1_to_N2": 20865,
-      "N2_to_N3": 86442,
-      "N3_to_N4": 86560,
-      "N4_to_N5": 86813,
-      "N5_to_N6": 87246,
-      "N6_to_N7": 87217,
-      "N7_to_N8": 87514
+      "N1_to_N2": 31332,
+      "N2_to_N3": 96928,
+      "N3_to_N4": 97062,
+      "N4_to_N5": 97337,
+      "N5_to_N6": 97786,
+      "N6_to_N7": 97778,
+      "N7_to_N8": 98093
+    },
+    "t6_gap_decomposition": {
+      "dedupe_allCooled_first_minus_second": 130700,
+      "warm_access_second_AB_minus_secondCooled": 131700,
+      "first_fund_cold_penalty_allCooled_minus_AB_first": 105700,
+      "note": "ALLCOOL now also cools the Morpho claiming factory and Aave's PoolAddressesProvider; the historical t6_gap_decomposition above (optimisation commit) left those two warm."
     }
   }
 }

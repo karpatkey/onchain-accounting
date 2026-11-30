@@ -101,7 +101,7 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
         registry = new ModuleRegistry(address(this));
         morpho = new MorphoVaultModule(MORPHO_ADAPTER, META_MORPHO_FACTORY, VAULT_V2_FACTORY);
         aave = new AaveV3Module(keccak256("aave-v3-usdc"), AAVE_DATA_PROVIDER, AAVE_ADAPTER);
-        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER, INAVCalculator(NAV_PROXY));
+        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
         registry.register(morpho);
         registry.register(aave);
         registry.register(curveGauge);

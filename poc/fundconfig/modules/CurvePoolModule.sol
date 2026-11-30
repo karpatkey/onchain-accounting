@@ -113,6 +113,13 @@ contract CurvePoolModule is IPositionModule {
         return CurvePoolLib.getCoins(_pool(instance));
     }
 
+    /// @inheritdoc IPositionModule
+    /// @dev The registry's LP token: the wallet LP leg this position holds.
+    function receipts(bytes32 instance) external view returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = _registeredLp(_pool(instance), instance);
+    }
+
     function _pool(bytes32 instance) private pure returns (address) {
         if (uint256(instance) >> 160 != 0) revert InvalidInstance(instance);
         return address(uint160(uint256(instance)));

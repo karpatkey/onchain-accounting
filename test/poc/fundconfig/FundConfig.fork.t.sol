@@ -12,6 +12,7 @@ import {MorphoVaultModule} from "poc/fundconfig/modules/MorphoVaultModule.sol";
 import {AaveV3Module} from "poc/fundconfig/modules/AaveV3Module.sol";
 import {AaveV3BorrowModule} from "poc/fundconfig/modules/AaveV3BorrowModule.sol";
 import {EtherFiAssistedModule} from "poc/fundconfig/modules/EtherFiAssistedModule.sol";
+import {SwapModule} from "poc/fundconfig/modules/SwapModule.sol";
 import {NoPositionAdapter} from "poc/fundconfig/modules/swap/NoPositionAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 
@@ -525,6 +526,49 @@ contract FundConfigForkTest is TestEnvConfigurator {
         assertEq(navAfter, navBefore);
     }
 
+    /// @notice The Morpho vault share is a receipt; a Swap over the vault token as its wallet asset must not be
+    ///         declared while the vault is, or the same balance would be valued twice.
+    function test_T13_receiptOverlap_receiptDeclaredFirst() public {
+        (, FundConfig fc,) = _newFund(85);
+        _addPosition(fc, morpho, _addr(MORPHO_VAULT));
+        (SwapModule swap, bytes32 instance) = _vaultSwap();
+        bytes32 swapId = swap.moduleId();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.ReceiptOverlap.selector, MORPHO_VAULT));
+        fc.addPosition(swapId, instance);
+    }
+
+    /// @notice Reverse order: the vault cannot be declared while a Swap already lists the vault token as an asset.
+    function test_T14_receiptOverlap_assetDeclaredFirst() public {
+        (, FundConfig fc,) = _newFund(86);
+        (SwapModule swap, bytes32 instance) = _vaultSwap();
+        _addPosition(fc, swap, instance);
+        bytes32 vaultId = morpho.moduleId();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.ReceiptOverlap.selector, MORPHO_VAULT));
+        fc.addPosition(vaultId, _addr(MORPHO_VAULT));
+    }
+
+    /// @dev A Swap over the pair `(MORPHO_VAULT, USDC)` at a mocked pool. `validate` and `permissions` read the
+    ///      pool's `token0/token1/fee` and the factory's `getPool`, so both are mocked; the pool needs no code.
+    function _vaultSwap() internal returns (SwapModule swap, bytes32 instance) {
+        address factory = makeAddr("uniV3Factory");
+        address pool = makeAddr("vaultUsdcPool");
+        swap = new SwapModule(
+            keccak256("uniswap-v3-swap"), makeAddr("swapRouter"), factory, address(new NoPositionAdapter())
+        );
+        vm.mockCall(pool, abi.encodeWithSignature("token0()"), abi.encode(MORPHO_VAULT));
+        vm.mockCall(pool, abi.encodeWithSignature("token1()"), abi.encode(USDC));
+        vm.mockCall(pool, abi.encodeWithSignature("fee()"), abi.encode(uint24(3000)));
+        vm.mockCall(
+            factory,
+            abi.encodeWithSignature("getPool(address,address,uint24)", MORPHO_VAULT, USDC, uint24(3000)),
+            abi.encode(pool)
+        );
+        registry.register(swap);
+        instance = _addr(pool);
+    }
+
     /// @dev Single-leg USD value through the same NAV calculator fundNav prices with.
     function _calcValue(address asset, uint256 amount) internal view returns (int256 value) {
         address[] memory assets = new address[](1);
@@ -589,6 +633,10 @@ contract MutablePermissionModule is IPositionModule {
     function assets(bytes32) external view returns (address[] memory out) {
         out = new address[](1);
         out[0] = target;
+    }
+
+    function receipts(bytes32) external pure returns (address[] memory out) {
+        out = new address[](0);
     }
 }
 

@@ -166,6 +166,13 @@ contract UniswapV3LpModule is IPositionModule {
         out[1] = IUniswapV3PoolMin(pool).token1();
     }
 
+    /// @inheritdoc IPositionModule
+    /// @dev Each LP position is an ERC721 minted by the NonfungiblePositionManager.
+    function receipts(bytes32) external view returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = NPM;
+    }
+
     /// @notice Roles `Custom` condition, in the 7-argument form the deployed Roles mastercopy (0x9646…, selector
     ///         0xb0acb980) calls. The clone (`msg.sender`) passes the calldata slice of the constrained `uint256 tokenId`
     ///         (`location`, `size`). Passes iff the NFT is owned by the Roles avatar and belongs to the pool in `extra`.

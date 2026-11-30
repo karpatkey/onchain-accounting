@@ -125,6 +125,14 @@ contract AaveV3Module is IPositionModule {
         out[0] = _asset(instance);
     }
 
+    /// @inheritdoc IPositionModule
+    /// @dev The reserve's aToken, read from the same ProtocolDataProvider the adapter values the supply through.
+    function receipts(bytes32 instance) external view returns (address[] memory out) {
+        (address aToken,,) = DATA_PROVIDER.getReserveTokensAddresses(_asset(instance));
+        out = new address[](1);
+        out[0] = aToken;
+    }
+
     function _asset(bytes32 instance) internal pure returns (address) {
         if (uint256(instance) >> 160 != 0) revert InvalidInstance(instance);
         return address(uint160(uint256(instance)));

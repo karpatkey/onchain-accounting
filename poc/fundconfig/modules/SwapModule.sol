@@ -100,6 +100,12 @@ contract SwapModule is IPositionModule {
         out[1] = t1;
     }
 
+    /// @inheritdoc IPositionModule
+    /// @dev No receipt: a swap's position is its two wallet assets, with nothing held in a separate token.
+    function receipts(bytes32) external pure returns (address[] memory) {
+        return new address[](0);
+    }
+
     function _approve(address token) internal view returns (PermissionLeaf memory) {
         return PermissionLeaf({
             target: token,

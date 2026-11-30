@@ -169,7 +169,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         registry = new ModuleRegistry(address(this));
         uniModule = new UniswapV3LpModule(UNI_ADAPTER, NPM, UNI_FACTORY);
         curvePoolModule = new CurvePoolModule(CURVE_POOL_ADAPTER);
-        curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER, INAVCalculator(NAV_PROXY));
+        curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
         registry.register(uniModule);
         registry.register(curvePoolModule);
         registry.register(curveGaugeModule);

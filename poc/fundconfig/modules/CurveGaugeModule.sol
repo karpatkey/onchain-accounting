@@ -5,8 +5,6 @@ import {ConditionFlat, ExecutionOptions} from "poc/fundconfig/vendor/RolesV2.sol
 import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 import {CurvePoolLib} from "src/balances/MetaBalanceAdapters/curve/CurvePoolLib.sol";
-import {INAVCalculator} from "src/nav/INAVCalculator.sol";
-import {IPrices} from "src/prices/IPrices.sol";
 import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 
 interface IERC20BalanceMin {
@@ -50,7 +48,7 @@ contract CurveGaugeModule is IPositionModule {
     bytes32 public constant MODULE_ID = keccak256("curve-gauges");
 
     /// @dev Mainnet CRV, the gauge minter reward token. Extra gauge reward tokens are valued by the adapter;
-    ///      the price-registered ones are also declared as wallet assets (see `assets`).
+    ///      each one the gauge lists is also declared as a wallet asset (see `assets`).
     address public constant CRV = 0xD533a949740bb3306d119CC777fa900bA034cd52;
 
     /// @dev Reward-slot bound, mirroring `CurvePoolLib.MAX_COINS`: the adapter enumerates extra rewards over the
@@ -71,14 +69,9 @@ contract CurveGaugeModule is IPositionModule {
     /// @notice Curve GaugeController that canonically registers gauges.
     address public immutable GAUGE_CONTROLLER;
 
-    /// @notice NAV calculator whose asset registry decides which extra reward tokens are declared as wallet
-    ///      assets. Same contract as `FundConfig.NAV_CALCULATOR`; `NAVCalculator` extends `IPrices`.
-    INAVCalculator public immutable NAV;
-
-    constructor(address adapter_, address gaugeController_, INAVCalculator nav_) {
+    constructor(address adapter_, address gaugeController_) {
         ADAPTER = adapter_;
         GAUGE_CONTROLLER = gaugeController_;
-        NAV = nav_;
     }
 
     /// @inheritdoc IPositionModule
@@ -162,10 +155,11 @@ contract CurveGaugeModule is IPositionModule {
     }
 
     /// @inheritdoc IPositionModule
-    /// @dev CRV always; each extra reward token the gauge lists only while the NAV prices it
-    ///      (`getPriceFeedCount > 0`) — an unpriced wallet asset would make `fundNav` flag itself stale or,
-    ///      before that guard existed, revert outright. CRV duplicates in the reward list are skipped: it is
-    ///      already declared.
+    /// @dev CRV always; each extra reward token the gauge lists is declared too, priced or not. An unlisted
+    ///      token would escape both the `removePosition` balance guard and `fundNav`'s wallet sum, so its
+    ///      balance could be stranded invisibly. `fundNav` already tolerates unpriced wallet assets (it skips
+    ///      them and flags stale only when one holds a balance). CRV duplicates in the reward list are skipped:
+    ///      it is already declared.
     function assets(bytes32 instance) external view returns (address[] memory out) {
         address gauge = _gauge(instance);
         address[] memory tmp = new address[](MAX_REWARDS + 1);
@@ -175,13 +169,18 @@ contract CurveGaugeModule is IPositionModule {
             address token = CurvePoolLib.rewardToken(gauge, i);
             if (token == address(0)) break;
             if (token == CRV) continue;
-            if (IPrices(address(NAV)).getPriceFeedCount(token) == 0) continue;
             tmp[n++] = token;
         }
         out = new address[](n);
         for (uint256 i; i < n; ++i) {
             out[i] = tmp[i];
         }
+    }
+
+    /// @inheritdoc IPositionModule
+    function receipts(bytes32 instance) external view returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = _gauge(instance);
     }
 
     function _gauge(bytes32 instance) private view returns (address gauge) {

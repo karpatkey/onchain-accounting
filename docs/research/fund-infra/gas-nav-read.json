@@ -41,22 +41,22 @@
       "warm": 1697
     },
     "morphoZeroN1": {
-      "cold": 302931,
-      "warm": 125931
+      "cold": 302944,
+      "warm": 125944
     },
     "morphoFundedN1": {
-      "cold": 354754,
-      "warm": 237754,
+      "cold": 354767,
+      "warm": 237767,
       "valueUsd8dp": 99999999998
     },
     "aaveFundedUsdc": {
-      "cold": 1200071,
-      "warm": 559571,
+      "cold": 1200081,
+      "warm": 559581,
       "valueUsd8dp": 99999999998
     },
     "curveGaugeZero": {
-      "cold": 61899,
-      "warm": 38399
+      "cold": 61833,
+      "warm": 38333
     }
   },
   "scaling": {
@@ -66,24 +66,24 @@
         "warm": 1697
       },
       "N1": {
-        "cold": 302931,
-        "warm": 125931
+        "cold": 302944,
+        "warm": 125944
       },
       "N2": {
-        "cold": 278385,
-        "warm": 185885
+        "cold": 278411,
+        "warm": 185911
       },
       "N4": {
-        "cold": 823982,
-        "warm": 452482
+        "cold": 824034,
+        "warm": 452534
       },
       "N8": {
-        "cold": 1160705,
-        "warm": 713705
+        "cold": 1160809,
+        "warm": 713809
       },
       "N12": {
-        "cold": 1610129,
-        "warm": 1017129
+        "cold": 1610285,
+        "warm": 1017285
       }
     }
   },
@@ -97,7 +97,7 @@
         12
       ],
       "aGas": 60984,
-      "bGasPerPosition": 81119,
+      "bGasPerPosition": 81132,
       "maxNUnderCap": 205,
       "maxNNested": 202
     },
@@ -109,7 +109,7 @@
         12
       ],
       "aGas": 165817,
-      "bGasPerPosition": 123459,
+      "bGasPerPosition": 123472,
       "maxNUnderCap": 134,
       "maxNNested": 132,
       "note": "N=1 cold is a first-touch outlier and is excluded"

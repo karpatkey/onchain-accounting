@@ -119,6 +119,12 @@ contract MorphoVaultModule is IPositionModule {
         out[0] = IERC4626Min(_vault(instance)).asset();
     }
 
+    /// @inheritdoc IPositionModule
+    function receipts(bytes32 instance) external view returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = _vault(instance);
+    }
+
     /// @dev Decodes the instance, requires it to be a contract answering `asset()`, and requires one of the
     ///      canonical factories to claim it. Guarded staticcalls: a factory that reverts simply does not claim.
     function _vault(bytes32 instance) internal view returns (address vault) {

@@ -88,6 +88,7 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
     MorphoVaultModule internal morpho;
     AaveV3Module internal aave;
     address internal aavePool;
+    address internal aaveAddressesProvider;
 
     function setUp() public {
         createSelectForkWithCadence(getAlchemyUrl("eth-mainnet"), FORK_BLOCK);
@@ -102,7 +103,8 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         registry.register(morpho);
         registry.register(aave);
 
-        aavePool = IAaveProvidersGas(IAaveDataProviderGas(AAVE_DATA_PROVIDER).ADDRESSES_PROVIDER()).getPool();
+        aaveAddressesProvider = IAaveDataProviderGas(AAVE_DATA_PROVIDER).ADDRESSES_PROVIDER();
+        aavePool = IAaveProvidersGas(aaveAddressesProvider).getPool();
     }
 
     // ---------------------------------------------------------------- helpers
@@ -145,6 +147,8 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         vm.cool(USDC);
         vm.cool(MORPHO_VAULT);
         vm.cool(AAVE_DATA_PROVIDER);
+        vm.cool(address(claimingFactory));
+        vm.cool(aaveAddressesProvider);
         vm.cool(aavePool);
         vm.cool(ROLES_MASTERCOPY);
         vm.cool(ROLES_CREATE2);
@@ -194,7 +198,8 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         _pair(61, 60, "BA", false, false);
     }
 
-    /// @notice Every add cools the shared state: second-fund savings here come only from Roles blob reuse.
+    /// @notice Every add cools all shared contracts the add path touches, including the claiming factory and the Aave
+    ///         PoolAddressesProvider, so the second fund's savings come only from Roles blob reuse.
     function test_profile_T6_allCooled() public {
         _pair(60, 61, "ALLCOOL", true, true);
     }

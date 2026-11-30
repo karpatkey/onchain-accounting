@@ -26,6 +26,7 @@ contract FundConfig {
     error PositionNotEmpty(bytes32 moduleId, bytes32 instance);
     error WalletAssetNotEmpty(bytes32 moduleId, bytes32 instance, address asset);
     error OptionsMismatch(address target, bytes4 selector);
+    error ReceiptOverlap(address token);
 
     /// @notice A declared position: its registered module id and its coordinate. The module is resolved through
     ///         `REGISTRY`, which never replaces an id, so the lookup cannot drift from the declaration.
@@ -119,6 +120,7 @@ contract FundConfig {
 
         bytes32 id = keccak256(abi.encode(moduleId, instance));
         if (_indexPlusOne[id] != 0) revert PositionExists(moduleId, instance);
+        _requireNoReceiptOverlap(module, instance);
 
         PermissionLeaf[] memory added = module.permissions(instance);
         PermissionLeaf[] memory declared = _allLeaves();
@@ -425,6 +427,31 @@ contract FundConfig {
             if (stillDeclared) continue;
             uint256 bal = token == NATIVE_ETH ? AVATAR.balance : IERC20Min(token).balanceOf(AVATAR);
             if (bal != 0) revert WalletAssetNotEmpty(module.moduleId(), instance, token);
+        }
+    }
+
+    /// @dev Reverts if this position's assets and receipts cross with any declared position's. A receipt (vault
+    ///      share, aToken, LP NFT) the Safe holds is a position leg; listing it as another declaration's wallet asset
+    ///      would value the same balance twice in `fundNav`. Receipt against receipt is not checked, because distinct
+    ///      positions can share a receipt contract (every Uniswap V3 LP position shares the position manager).
+    function _requireNoReceiptOverlap(IPositionModule module, bytes32 instance) internal view {
+        address[] memory newAssets = module.assets(instance);
+        address[] memory newReceipts = module.receipts(instance);
+        for (uint256 i; i < _positions.length; ++i) {
+            IPositionModule other = _moduleAt(i);
+            address[] memory otherAssets = other.assets(_positions[i].instance);
+            address[] memory otherReceipts = other.receipts(_positions[i].instance);
+            _requireDisjoint(newAssets, otherReceipts);
+            _requireDisjoint(newReceipts, otherAssets);
+        }
+    }
+
+    /// @dev Reverts with `ReceiptOverlap` on the first token present in both lists.
+    function _requireDisjoint(address[] memory a, address[] memory b) internal pure {
+        for (uint256 i; i < a.length; ++i) {
+            for (uint256 j; j < b.length; ++j) {
+                if (a[i] == b[j]) revert ReceiptOverlap(a[i]);
+            }
         }
     }
 

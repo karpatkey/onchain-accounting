@@ -29,10 +29,10 @@ No stale price assets, and `quoteAssetStale` is false for all three. All three e
 | Case | Cold | Warm | Value / stale |
 |---|---|---|---|
 | Empty fund (no positions) | 3,697 | 1,697 | 0, not stale |
-| Morpho, zero balance (N=1) | 302,931 | 125,931 | 0 |
-| Morpho, funded (100k USDC) | 354,754 | 237,754 | 100,000 USDC, not stale |
-| Aave V3 USDC, funded (100k) | 1,200,071 | 559,571 | 100,000 USDC, not stale |
-| Curve gauge, zero balance | 61,899 | 38,399 | 0 |
+| Morpho, zero balance (N=1) | 302,944 | 125,944 | 0 |
+| Morpho, funded (100k USDC) | 354,767 | 237,767 | 100,000 USDC, not stale |
+| Aave V3 USDC, funded (100k) | 1,200,081 | 559,581 | 100,000 USDC, not stale |
+| Curve gauge, zero balance | 61,833 | 38,333 | 0 |
 
 Aave funded cold is about 1.20M for a single position. Its per-position marginal is much larger than Morpho's. Each priced wallet token or leg costs a `getPriceFeedCount` check (an unregistered asset is skipped and flags the NAV stale instead of reverting the read), a `calculateValue` and a `latestPrice` read, so a stale priced asset flags the NAV stale (`calculateValue` alone surfaces only the quote's staleness).
 
@@ -41,17 +41,17 @@ Aave funded cold is about 1.20M for a single position. Its per-position marginal
 | N | Cold | Warm |
 |---|---|---|
 | 0 | 3,697 | 1,697 |
-| 1 | 302,931 | 125,931 |
-| 2 | 278,385 | 185,885 |
-| 4 | 823,982 | 452,482 |
-| 8 | 1,160,705 | 713,705 |
-| 12 | 1,610,129 | 1,017,129 |
+| 1 | 302,944 | 125,944 |
+| 2 | 278,411 | 185,911 |
+| 4 | 824,034 | 452,534 |
+| 8 | 1,160,809 | 713,809 |
+| 12 | 1,610,285 | 1,017,285 |
 
 Fits (`gas = a + b·N`), ordinary least squares of the listed points (`fit` in `gas-nav-read.json`). The points are call gas (`vm.lastCallGas`), which excludes the transaction's 21,000 intrinsic gas, so transaction bounds reserve it:
 
-- **Warm, standalone transaction**, N ∈ {1,2,4,8,12}: a ≈ 60,984, b ≈ 81,119 per position. Max N: **205** (16,711,379 including intrinsic at 205; 206 would need 16,792,498).
-- **Cold, standalone transaction**, N ∈ {2,4,8,12}: a ≈ 165,817, b ≈ 123,459 per position. Max N: **134** (16,730,323 including intrinsic). N=1 cold (303k) is a first-touch outlier and is excluded. Calldata adds a little more on top.
-- **Nested call** (a vault's subscription path calling `fundNav`): EIP-150 forwards at most 63/64 of the gas left, so from a tx at the 16,777,216 cap, after the 21,000 intrinsic, `fundNav` receives at most ⌊63·(16,777,216 − 21,000)/64⌋ = **16,494,400**. Cold max N: **132** (16,462,405); warm: **202**. This is an upper bound: the vault's own mint/deposit work before the call lowers it further.
+- **Warm, standalone transaction**, N ∈ {1,2,4,8,12}: a ≈ 60,984, b ≈ 81,132 per position. Max N: **205** (16,714,044 including intrinsic at 205; 206 would need 16,795,176).
+- **Cold, standalone transaction**, N ∈ {2,4,8,12}: a ≈ 165,817, b ≈ 123,472 per position. Max N: **134** (16,732,065 including intrinsic). N=1 cold (303k) is a first-touch outlier and is excluded. Calldata adds a little more on top.
+- **Nested call** (a vault's subscription path calling `fundNav`): EIP-150 forwards at most 63/64 of the gas left, so from a tx at the 16,777,216 cap, after the 21,000 intrinsic, `fundNav` receives at most ⌊63·(16,777,216 − 21,000)/64⌋ = **16,494,400**. Cold max N: **132** (16,464,121); warm: **202**. This is an upper bound: the vault's own mint/deposit work before the call lowers it further.
 
 ## CRV staleness control
 

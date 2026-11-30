@@ -62,4 +62,11 @@ interface IPositionModule {
 
     /// @notice Underlying tokens the position can hold, counted as wallet balances of the fund Safe.
     function assets(bytes32 instance) external view returns (address[] memory);
+
+    /// @notice Receipt tokens the position is represented by (shares, aTokens, debt tokens, LP tokens, NFTs). The
+    ///         adapter values them; they are not wallet assets of the position.
+    /// @dev `FundConfig.addPosition` rejects a declaration whose receipts overlap another's assets, or whose assets
+    ///      overlap another's receipts: the same token would then be valued once through the adapter and again as a
+    ///      wallet balance.
+    function receipts(bytes32 instance) external view returns (address[] memory);
 }

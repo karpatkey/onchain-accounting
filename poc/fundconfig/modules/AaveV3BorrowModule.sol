@@ -107,6 +107,15 @@ contract AaveV3BorrowModule is IPositionModule {
         out[0] = _asset(instance);
     }
 
+    /// @inheritdoc IPositionModule
+    /// @dev The reserve's variable debt token. The legacy stable debt token is not listed: the adapter sums it into
+    ///      this same leg, and Aave debt tokens are non-transferable, so no other position can hold it.
+    function receipts(bytes32 instance) external view returns (address[] memory out) {
+        (,, address variableDebt) = DATA_PROVIDER.getReserveTokensAddresses(_asset(instance));
+        out = new address[](1);
+        out[0] = variableDebt;
+    }
+
     /// @dev Five-argument calldata tree. `Cond` only builds up to four arguments.
     function _args5(
         ConditionFlat memory a,

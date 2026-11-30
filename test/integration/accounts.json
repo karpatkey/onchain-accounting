@@ -8,7 +8,7 @@
       "name": "mainnet",
       "alchemyNetwork": "eth-mainnet",
       "debankChainId": "eth",
-      "forkBlock": 25735412,
+      "forkBlock": 26526186,
       "supportedDeBankProtocols": [
         "aave2",
         "aave3",
@@ -41,7 +41,7 @@
       "name": "optimism",
       "alchemyNetwork": "opt-mainnet",
       "debankChainId": "op",
-      "forkBlock": 155448290,
+      "forkBlock": 160210005,
       "supportedDeBankProtocols": [
         "aave3",
         "compound3",
@@ -52,7 +52,7 @@
       "name": "gnosis",
       "alchemyNetwork": "gnosis-mainnet",
       "debankChainId": "xdai",
-      "forkBlock": 47678791,
+      "forkBlock": 49542289,
       "supportedDeBankProtocols": [
         "aave3",
         "lido",
@@ -65,7 +65,7 @@
       "name": "base",
       "alchemyNetwork": "base-mainnet",
       "debankChainId": "base",
-      "forkBlock": 49853005,
+      "forkBlock": 64142064,
       "$untracked_by_design": "WALLET / REWARD TOKENS with no price feed: COW. PERMANENT — no COW price feed exists on any chain and none is planned, so this needs no periodic re-evaluation. The Base PancakeSwap V3 WETH/COW pool (0xfe5291Ac…, listed in UNTRACKED_LP_POOLS in script/test/generate-comparison-report.py) is deliberately not valued for the same reason: if it were, NAVCalculator's per-asset registry filter would drop the COW leg and value the LP on its WETH side only, understating it by roughly half — worse than not reporting it. Because no COW-bearing adapter is enabled, NAV reports no COW position on Base and DeBank's COW value lands in this report's 'Untracked by design' section rather than as unexplained drift. Declared here so the classification is recorded next to the fixtures: if someone ever wires that pool, this entry still explains why the value was excluded. This key is documentation only — no code reads it (the report emits it as a human pointer). Scope note: it lists ONLY what has been audited for this chain, so absence of an entry is not evidence of full coverage.",
       "supportedDeBankProtocols": [
         "aave3",
@@ -81,7 +81,7 @@
       "name": "arbitrum",
       "alchemyNetwork": "arb-mainnet",
       "debankChainId": "arb",
-      "forkBlock": 493597721,
+      "forkBlock": 528766109,
       "supportedDeBankProtocols": [
         "aave3",
         "balancer3",
@@ -110,24 +110,24 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "30197654006",
-          "debankUsd": "276.320333"
+          "navUsd8dp": "165837319656",
+          "debankUsd": "165.707964"
         },
         "10": {
           "navUsd8dp": "0",
           "debankUsd": "0.000000"
         },
         "100": {
-          "navUsd8dp": "501762427",
-          "debankUsd": "5.019467"
+          "navUsd8dp": "502550382",
+          "debankUsd": "5.028545"
         },
         "8453": {
-          "navUsd8dp": "999946566",
-          "debankUsd": "10.009357"
+          "navUsd8dp": "1000090834",
+          "debankUsd": "10.011361"
         },
         "42161": {
-          "navUsd8dp": "1006326377",
-          "debankUsd": "10.068308"
+          "navUsd8dp": "1011079022",
+          "debankUsd": "10.117101"
         }
       }
     },
@@ -144,16 +144,16 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "93208977209409",
-          "debankUsd": "933136.276845"
+          "navUsd8dp": "57028165166743",
+          "debankUsd": "570606.660616"
         },
         "10": {
           "navUsd8dp": "0",
           "debankUsd": "0.000000"
         },
         "100": {
-          "navUsd8dp": "999674",
-          "debankUsd": "0.009999"
+          "navUsd8dp": "999533",
+          "debankUsd": "0.010000"
         },
         "8453": {
           "navUsd8dp": "0",
@@ -177,8 +177,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "22215093402",
-          "debankUsd": "222.393399"
+          "navUsd8dp": "19843213165",
+          "debankUsd": "198.460049"
         },
         "10": {
           "navUsd8dp": "0",
@@ -207,8 +207,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "1433310390395",
-          "debankUsd": "14348.397124"
+          "navUsd8dp": "1291903298186",
+          "debankUsd": "12926.125282"
         }
       }
     },
@@ -221,8 +221,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "823639313785323",
-          "debankUsd": "8239804.075340"
+          "navUsd8dp": "634772412016024",
+          "debankUsd": "6347952.632127"
         }
       }
     },
@@ -235,8 +235,8 @@
       ],
       "expected": {
         "10": {
-          "navUsd8dp": "338791065223",
-          "debankUsd": "3394.552284"
+          "navUsd8dp": "370992543424",
+          "debankUsd": "3707.910689"
         }
       }
     },
@@ -249,8 +249,8 @@
       ],
       "expected": {
         "42161": {
-          "navUsd8dp": "187474802257199",
-          "debankUsd": "1876507.461567"
+          "navUsd8dp": "189383936594376",
+          "debankUsd": "1896044.651087"
         }
       }
     },
@@ -263,8 +263,8 @@
       ],
       "expected": {
         "8453": {
-          "navUsd8dp": "57623058053329",
-          "debankUsd": "576737.873766"
+          "navUsd8dp": "15735795310913",
+          "debankUsd": "157513.861929"
         }
       }
     },
@@ -277,8 +277,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "1635254323450495",
-          "debankUsd": "16628317.910421"
+          "navUsd8dp": "1660503667065396",
+          "debankUsd": "16900699.988250"
         }
       }
     },
@@ -291,8 +291,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "7731999304481522",
-          "debankUsd": "77366213.861779"
+          "navUsd8dp": "7763734601038339",
+          "debankUsd": "80744087.471744"
         }
       }
     },
@@ -305,8 +305,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "643553832964010",
-          "debankUsd": "6438136.903777"
+          "navUsd8dp": "895036342302072",
+          "debankUsd": "8938934.913164"
         }
       }
     },
@@ -319,8 +319,8 @@
       ],
       "expected": {
         "1": {
-          "navUsd8dp": "3560049046",
-          "debankUsd": "45.298842"
+          "navUsd8dp": "3191861397",
+          "debankUsd": "39.108816"
         }
       }
     },

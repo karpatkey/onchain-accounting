@@ -67,7 +67,7 @@
       "label": "Manager cannot open an unvalued position",
       "cells": [
         [1, "Relies on the out-of-repo Roles allow-list; no tripwire in repo"],
-        [2, "Every Roles permission comes from a declared, valued position; Safe-owner module changes stay outside"],
+        [1, "Permissions derive only from declared positions, conditional on prices being registered: addPosition does not check registration, and the Uniswap V3 adapter returns no legs when either pool token is unregistered; Safe-owner module changes stay outside"],
         [1, "External positions via adapters; incoming-asset tracking path unconfirmed (peers/enzyme-sommelier.md)"],
         [1, "Adaptor balanceOf + post-call totalAssets band"],
         [0, "Any allowed leaf; NAV pushed"],
@@ -127,7 +127,7 @@
       "label": "Per-position portfolio readable on-chain by integrators",
       "cells": [
         [2, "getAccountPositions: per-position PositionBalance with protocol identity, kind, debt flag"],
-        [2, "Same, scoped to the fund's declared positions"],
+        [1, "Caller composition, not one scoped call: FundConfig exposes declarations, permission leaves and aggregate NAV; integrators resolve each declared module and query its adapters themselves (_balances is internal)"],
         [1, "Per-external-position assets, no per-leg kind or identity schema (peers/enzyme-sommelier.md)"],
         [1, "Position ids + balanceOf; no protocol identity schema"],
         [0, "Single rate"],

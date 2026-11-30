@@ -13,14 +13,12 @@ Files: `poc/fundconfig/modules/{UniswapV3LpModule,CurvePoolModule,CurveGaugeModu
 
 ## Uniswap V3 LP (`UniswapV3LpModule`, instance = pool)
 
-- Leaves (Send): `approve(token0|token1, NPM)` pinned to NPM; `mint` (11-field tuple, token0/token1/fee EqualTo, recipient EqualToAvatar); `increaseLiquidity` and `decreaseLiquidity` with `tokenId` Custom; `collect` with `tokenId` Custom and recipient EqualToAvatar.
+- Leaves: `approve(token0|token1, NPM)` pinned to NPM; `mint` (11-field tuple, token0/token1/fee EqualTo, recipient EqualToAvatar); `increaseLiquidity` and `decreaseLiquidity` with `tokenId` Custom; `collect` with `tokenId` Custom and recipient EqualToAvatar. Execution options are `None` unless the call needs ETH (earlier drafts granted `Send` on all of them).
 - Custom `compValue = abi.encodePacked(module, bytes12(uint96(uint160(pool))))`. Roles passes `extra = bytes12(uint96(uint160(pool)))`, which is only the low 96 bits of the pool. The checker recovers the full pool from `NPM.positions(tokenId)` and `factory.getPool(token0, token1, fee)`, then requires it to equal the bound pool. An undeclared pool, or a Safe-owned NFT from another pool, reverts.
 - Gas (`execTransactionWithRole`, Custom check included, via `vm.lastCallGas().gasTotalUsed`): increaseLiquidity 130,972; decreaseLiquidity 129,693; collect 96,571. Custom check direct (approximate, includes external call overhead): 9,650. `mint` gas is not measured in this slice.
 - Tests (all passing): `test_UNI_lifecycleAllowed`, `test_UNI_mintOtherPoolReverts`, `test_UNI_otherOwnerTokenIdReverts`, `test_UNI_safeOwnedUndeclaredPoolReverts`.
 
-### Selector discrepancy
-- `docs/research/fund-infra/zodiac-roles-v2.md` (Q4, ~line 63) lists the Custom checker selector as `0x57cf558b`.
-- The deployed Roles mastercopy (`0x9646fDAD06d3e24444381f44362a3B0eB343D337`) calls the 7-argument form, selector `0xb0acb980`. The module implements the 7-argument form, which is what the deployed contract calls. The docs entry should be corrected.
+(The Custom checker ABI is the 7-argument form, selector `0xb0acb980`, that the deployed mastercopy calls — recorded in `zodiac-roles-v2.md` Q4; the module implements it.)
 
 ## Curve 3pool + gauge (`CurvePoolModule`, `CurveGaugeModule`)
 
@@ -33,20 +31,20 @@ Files: `poc/fundconfig/modules/{UniswapV3LpModule,CurvePoolModule,CurveGaugeModu
 - The 3pool gauge `0xbFcF63294aD7105dEa65aA58F8AE5BE2D9d0952A` reverts on `claim_rewards()` (921 gas, no subcall). The adapter and tests therefore use the Minter path: `CRV_MINTER.mint(gauge)` (`0xd061D61a4d941c39E5453435B6345Dc261C2fcE0`). It minted CRV to the Safe after a 1-day warp. The leaf sits on a different target, which the frozen `PositionLeaf` shape allows.
 - Extra gauge reward tokens are not declared. `reward_tokens(0)` reverts on this legacy gauge, and `CurveGaugesMetaBalanceAdapter` handles that fail-open. Limitation: any non-CRV gauge reward would be unclaimable through this module.
 
-### Wallet-LP gap (upstream, out of scope): removal guard does not cover 3pool LP
+### Wallet-LP gap (upstream, out of scope): NAV still does not see 3pool wallet LP
 - `src/balances/MetaBalanceAdapters/curve/CurvePoolLib.sol` `getLpToken` falls through to "pool is the LP token" when `lp_token()` reverts. 3pool's `lp_token()` reverts, so the logic is wrong for classic 3pool.
-- `CurvePoolsMetaBalanceAdapter._instancePositions` then returns `[]`. The wallet LP is invisible to NAV, and `FundConfig.removePosition` (which fails open on empty accounting) does not block removing the 3pool position while LP is held.
-- `test_CRV_removalGuard` characterizes this gap: it asserts the wallet LP is positive and that `removePosition(curvePoolModuleId, THREE_POOL)` succeeds. The gauge leg is guarded (non-zero staked balance blocks removal).
+- `CurvePoolsMetaBalanceAdapter._instancePositions` then returns `[]`. The wallet LP is invisible to NAV — that upstream `src/` gap remains open.
+- FundConfig-side removal is no longer exposed to it: `removePosition` re-checks the persisted installed leaves with a fail-closed emptiness read and refuses while the Safe holds a wallet asset whose last declaration is being removed, so the 3pool position cannot be dropped while 3Crv is held.
 - Options for Main: (a) fix `CurvePoolLib` in a separate upstream PR; (b) switch to a StableSwap-NG pool that exposes `lp_token()`. The spec keeps 3pool, so this is open.
 
 ### Single-Accounting limitation
 - `Accounting` (frozen) is single-valued. A Curve position is therefore two positions (pool module and gauge module), each with its own coordinate and removal guard. A combined per-product guard is not expressible in the current interface.
 
-## NAV staleness with CRV held (likely a test artifact)
+## NAV staleness with CRV held (confirmed test artifact: the time warp)
 
 - `fundNav` reported `stale = true` after the CRV claim: `calculateValue([CRV], …)` on NAV proxy `0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214` returns `(0, true)`.
-- Likely cause (control run without the warp not yet done): `test_CRV_claimViaMinter` warps `+1 days` to accrue CRV. The CRV/USD feed (`0xCd627a…`, heartbeat 86,400 s) was 636 s old at the fork block, so after the warp it is 86,400 + 636 s old with no new round on the fork, which `Prices` flags stale. See [findings-curve-crv.md](findings-curve-crv.md).
-- To assert NAV after a claim, mock a fresh `latestRoundData` round after the warp, or roll the fork forward instead of warping.
+- Cause confirmed by the control run in `test/poc/fundconfig/FundConfigNavGas.fork.t.sol` ([findings-curve-crv.md](findings-curve-crv.md) §2, [nav-read-gas.md](nav-read-gas.md)): with CRV held and no warp, `fundNav` is not stale; after `+1 days` it is, and a USDC-only fund stales identically. The warp ages the 24h-heartbeat feeds past their heartbeat with no new round on the fork — nothing CRV-specific.
+- `test_CRV_claimViaMinter` warps `+1 days` (line 444) to accrue CRV; CRV/USD was 636 s old at the fork block. A test that needs a fresh price after warping must mock a new round (`vm.mockCall` on `latestRoundData`) or roll the fork forward instead of warping.
 
 ## Test status
 

@@ -13,11 +13,11 @@ Grades: ● strong · ◐ partial · ○ weak · — not applicable or not verif
 | NAV computed on-chain from positions | ● | ● | ● | ● | ○ | ○ | ○ | ○ | ◐ |
 | Manager permissions per function + arguments | ● | ● | ◐ | ○ | ◐ | ● | ● | ● | ◐ |
 | Permissions and NAV from one declaration | ○ | ● | ◐ | ◐ | ○ | ○ | ○ | ○ | ○ |
-| Manager cannot open an unvalued position | ◐ | ● | ◐ | ◐ | ○ | ○ | ○ | ○ | — |
+| Manager cannot open an unvalued position | ◐ | ◐ | ◐ | ◐ | ○ | ○ | ○ | ○ | — |
 | Debt and multi-leg positions | ● | ◐ | ● | ● | — | — | — | — | ◐ |
 | One bad position cannot block NAV | ● | ◐ | ○ | ○ | — | — | — | — | — |
 | Shared components immutable or timelocked | ● | ● | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ● |
-| Per-position portfolio readable on-chain by integrators | ● | ● | ◐ | ◐ | ○ | ○ | ○ | ◐ | ◐ |
+| Per-position portfolio readable on-chain by integrators | ● | ◐ | ◐ | ◐ | ○ | ○ | ○ | ◐ | ◐ |
 <!-- matrix:end -->
 
 ## Where kpk stands today
@@ -28,15 +28,15 @@ Grades: ● strong · ◐ partial · ○ weak · — not applicable or not verif
 
 ## What FundConfig changes
 
-- **Single declaration.** Each declared `(module, instance)` produces both the Roles leaves and the accounting route. `FundConfig` owns the Roles proxy and has no raw passthrough, so a permission without a valued position cannot be written through Roles. Among the NAV-based peers, Enzyme (lib + parser per external-position type) and Sommelier (one adaptor holds `balanceOf` and the callable functions) come closest; neither generates a call-level allow-list (Sommelier allows any function on a catalogued adaptor).
-- **Keeps kpk's strengths.** Same adapters, same Roles conditions, same per-position portfolio reads.
-- **Costs and gaps** (from the fork tests): ~0.49–0.58M gas per `addPosition`, ~112k marginal; single `Accounting` per position forces pool+gauge splits and makes the borrow removal guard per asset; `fundNav` is not yet hardened like `NAVCalculator`'s per-adapter isolation; Safe owners can still add modules outside `FundConfig`.
+- **Single declaration.** Each declared `(module, instance)` produces both the Roles leaves and the accounting route. `FundConfig` owns the Roles proxy and has no raw passthrough, so a permission without a declared position cannot be written through Roles. Whether that position is actually valued is conditional: `addPosition` does not check price registration, so a position whose assets the Security Council has not registered reports nothing (the Uniswap V3 adapter returns no legs when either pool token is unregistered). Among the NAV-based peers, Enzyme (lib + parser per external-position type) and Sommelier (one adaptor holds `balanceOf` and the callable functions) come closest; neither generates a call-level allow-list (Sommelier allows any function on a catalogued adaptor).
+- **Keeps kpk's strengths.** Same adapters, same Roles conditions, same per-position portfolio reads — exposed as caller composition: FundConfig publishes declarations, permission leaves and aggregate `fundNav`; an integrator resolves each declared module and queries its adapters itself (no single scoped breakdown call).
+- **Costs and gaps** (from the fork tests): ~0.49–0.58M gas per `addPosition`, ~112k marginal; single `Accounting` per position still forces pool+gauge splits (Aave supply/borrow now carry per-leg accounting filters, so their removal guard is per leg); `fundNav` is not yet hardened like `NAVCalculator`'s per-adapter isolation; Safe owners can still add modules outside `FundConfig`.
 
 ## Patterns worth taking from others
 
 | From | Pattern | Fit for kpk |
 |---|---|---|
-| Veda, Sommelier | Post-batch invariant: share supply unchanged, `totalAssets` within a deviation band after a manager call | A Roles-side or Safe-guard check around `execTransactionWithRole`; bounds value-extraction by a compromised bot ([settlement-and-threats.md](settlement-and-threats.md)) |
+| Sommelier | Post-batch invariant: share supply unchanged and `totalAssets` within a deviation band after a manager `callOnAdaptor` ([peers/enzyme-sommelier.md](peers/enzyme-sommelier.md) §2.5). Veda checks share supply only — its manager reverts on a `totalSupply` change and never checks asset value ([peers/veda-aera-mellow.md](peers/veda-aera-mellow.md) §1.3) | A Roles-side or Safe-guard check around `execTransactionWithRole`; bounds value-extraction by a compromised bot ([settlement-and-threats.md](settlement-and-threats.md)) |
 | Centrifuge (timelocked authorization) | Timelock on actions outside the declared policy; none inside it | `addPosition` behind a delay; `removePosition` immediate (it is already value-guarded) |
 | Centrifuge (Supervisor), Aera (guardian removal) | A role that can only veto, revoke or pause | A guardian on `FundConfig` that can only remove permissions for a position |
 | Sommelier | Two-party registry admission (registry multisig + governance) | `ModuleRegistry` admission by Security Council + timelock |
@@ -51,8 +51,8 @@ The design chat proposed a fund standard (working name: *NAV-linked tokenized fu
 |---|---|---|---|---|
 | (a) Fund discovery | Share token → fund metadata, NAV source, lifecycle | ERC-7575 `share()`/`vault(asset)`; ERC-8318 (open draft PR #1845, metadata) | No standard binds a share token to its metadata or NAV oracle | Small ERC-165 view on the share token pointing at `FundConfig` / `NAVCalculator` |
 | (b) NAV-bound settlement | Subscriptions/redemptions settled only against an authorized NAV snapshot, with min-out | ERC-7540 (async, no min-out by design); ERC-8330 (NAV snapshots, Last Call vs Review unresolved); ERC-7621 (sync min-out) | Nothing binds an async request to a snapshot or max deviation | Settlement layer above NAV (not in this repo); invariants in [settlement-and-threats.md](settlement-and-threats.md) |
-| (c) Portfolio accounting | Per-position assets, liabilities, protocol exposures, filtered queries | None: ERC-8330 and ERC-8318 carry totals only | **Uncovered by any ERC** | `PositionBalance` + the position identity schema; with FundConfig, scoped to the fund's declared positions, so an integrator (e.g. a lender taking fund shares as collateral) can read leverage and exposures on-chain |
+| (c) Portfolio accounting | Per-position assets, liabilities, protocol exposures, filtered queries | None: ERC-8330 and ERC-8318 carry totals only | **Uncovered by any ERC** | `PositionBalance` + the position identity schema; FundConfig scopes it to the declared positions by composition (declarations + module → adapter reads; a single scoped breakdown call is future work), so an integrator (e.g. a lender taking fund shares as collateral) can read leverage and exposures on-chain |
 
-Interface (c) is where kpk has something no one else standardizes, and the matrix row "per-position portfolio readable on-chain" shows why: only kpk and Enzyme expose a typed per-position breakdown on-chain. FundConfig makes it fund-scoped and complete by construction, which is what makes it worth standardizing.
+Interface (c) is where kpk has something no one else standardizes, and the matrix row "per-position portfolio readable on-chain" shows why: only kpk and Enzyme expose a typed per-position breakdown on-chain. FundConfig makes it fund-scoped — complete once the Security Council has registered prices for the declared assets — which is what makes it worth standardizing.
 
 Recommendation carried from the ERC survey: do not open a fourth fund-metadata ERC now. Propose a share-binding extension on ERC-8318, use ERC-8330 as the NAV snapshot source, keep NAV-bound settlement as kpk's own interface, and bring the portfolio-accounting interface (c) to the 8318/8330 authors as an extension once FundConfig's interface stabilizes (per-leg accounting first). Dividends: accounting of declared distributions as liabilities is required, payout optional; a record-date rule for pending ERC-7540 redemptions is missing from every standard.

@@ -10,7 +10,7 @@ Two surprises in `test/poc/fundconfig/FundConfigLpGauge.fork.t.sol`, checked wit
 - `getPool` (lines 146-165) already resolves legacy LPs through the registry with a round-trip check; `getLpToken` has no reverse lookup. The comment at lines 66-84 says this was cut from an earlier PR and deferred.
 - `script/config/nav-config/meta-balance-adapters/1.json` registers four `CurvePoolsMeta` instances (`0xDB74…`, `0x4DEc…`, `0x390f…`, `0xD001…`). All four are self-LP (they answer `totalSupply()`/`symbol()`: `crvUSDUSDC-f`, `weeth-ng`, `RLUSD/USDC`, …), so they resolve correctly.
 
-**Risk:** registering any legacy pool (3pool, and others whose LP is a separate token without `lp_token()`) silently under-reports its wallet LP. The FundConfig removal guard inherits the blind spot: it lets the 3pool position be removed while 3Crv is held.
+**Risk:** registering any legacy pool (3pool, and others whose LP is a separate token without `lp_token()`) silently under-reports its wallet LP in NAV. The FundConfig removal guard no longer inherits the blind spot — `removePosition` refuses while the Safe holds a wallet asset whose last declaration is being removed — but the NAV invisibility itself is an upstream `src/` gap and remains until `CurvePoolLib` is fixed.
 
 **Proposed fix (separate PR):** a reverse registry fallback in `getLpToken` reusing `getPool`'s `_lpTokenFromRegistry` + `_hasCoinMethod` round-trip, skipped when the registry answer equals the pool; review all three `getLpToken` consumers together. Until then, a preflight check that rejects `CurvePoolsMeta` instances whose resolved LP has zero `totalSupply`.
 

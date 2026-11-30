@@ -178,13 +178,13 @@ const fcRecord = (f, status, extra = {}) => ({
   side: "fc", position: f.position, targetLabel: f.targetLabel, target: f.target, selector: f.selector,
   signature: f.signature, fcOptions: f.options, status, ...extra,
 });
-const pairRecord = (f, d) => {
+const pairRecord = (f, d, match) => {
   const diffs = diffNode("root", f.tree, d.tree);
   const optKind = optionsKind(f.options, d.options);
   const status = combine([...diffs.map((x) => x.kind), optKind]);
   return fcRecord(f, status, {
-    side: "both", dkSource: d.source, dkOptions: d.options, optionsStatus: optKind ?? "identical",
-    paramDiffs: diffs,
+    side: "both", match, treeIdentical: diffs.length === 0, dkSource: d.source, dkOptions: d.options,
+    optionsStatus: optKind ?? "identical", paramDiffs: diffs,
   });
 };
 
@@ -194,23 +194,38 @@ for (const [key, g] of groups) {
   const fcLeft = [];
   for (const f of g.fc) {
     const j = dkLeft.findIndex((d) => json(d.tree) === json(f.tree));
-    if (j >= 0) records.push(pairRecord(f, dkLeft.splice(j, 1)[0]));
+    if (j >= 0) records.push(pairRecord(f, dkLeft.splice(j, 1)[0], "exact"));
     else fcLeft.push(f);
   }
+  // Same target|selector is the same function, so leftover variants on the two sides are residual
+  // variants of it, not missing functions: pair them (best shared-constraint count first, ties in
+  // order) and let diffNode report the real difference. fc_only/dk_only then mean the kit truly has
+  // no variant of that target|selector (or none left to pair), never "same selector, unmatched".
+  const taken = new Set();
   for (const f of fcLeft) {
     let best = -1;
-    let bestScore = 0;
+    let bestScore = -1;
     dkLeft.forEach((d, j) => {
+      if (taken.has(j)) return;
       const s = sharedConstraints(f.tree, d.tree);
       if (s > bestScore) {
         best = j;
         bestScore = s;
       }
     });
-    if (best >= 0) records.push(pairRecord(f, dkLeft.splice(best, 1)[0]));
-    else records.push(fcRecord(f, "fc_only", { reason: NOT_COVERED[f.position] ?? "DeFi Kit has no matching function" }));
+    if (best >= 0) {
+      taken.add(best);
+      records.push(pairRecord(f, dkLeft[best], "residual"));
+    } else {
+      const covered = g.dk.length - dkLeft.length + taken.size > 0;
+      records.push(fcRecord(f, "fc_only", {
+        reason: NOT_COVERED[f.position]
+          ?? (covered ? "Residual variant: DeFi Kit covers this target/selector but has no counterpart variant left for this leaf" : "DeFi Kit has no matching function"),
+      }));
+    }
   }
-  for (const d of dkLeft) {
+  for (const [j, d] of dkLeft.entries()) {
+    if (taken.has(j)) continue;
     records.push({
       side: "dk", source: d.source, target, selector, signature: sigBySelector.get(selector) ?? null,
       dkOptions: d.options, status: "dk_only", tree: undefined,
@@ -237,11 +252,15 @@ for (const p of derivation.positions) {
     notCovered: NOT_COVERED[p.index] ?? null,
   };
 }
+const matched = records.filter((r) => r.side === "both");
+const identical = matched.filter((r) => r.treeIdentical);
 const summary = {
   fcVariants: fcVariants.length,
   dkVariants: dkVariants.length,
   status: count(records, (r) => r.status),
-  optionsStatusOnMatched: count(records.filter((r) => r.side === "both"), (r) => r.optionsStatus),
+  matches: count(matched, (r) => r.match),
+  identicalTrees: { variants: identical.length, keys: new Set(identical.map((r) => `${r.target}|${r.selector}`)).size },
+  optionsStatusOnMatched: count(matched, (r) => r.optionsStatus),
   dkOnlyBySource: count(records.filter((r) => r.side === "dk"), (r) => r.source),
 };
 
@@ -257,7 +276,9 @@ const out = {
 writeFileSync(join(here, "defikit-diff.json"), JSON.stringify(out, null, 2) + "\n");
 
 console.log(`FC variants ${summary.fcVariants}, DK variants ${summary.dkVariants}`);
+console.log(`identical condition trees: ${summary.identicalTrees.variants} leaf variants across ${summary.identicalTrees.keys} target/selector keys`);
 console.log("status:", JSON.stringify(summary.status));
+console.log("match kinds:", JSON.stringify(summary.matches));
 console.log("options on matched:", JSON.stringify(summary.optionsStatusOnMatched));
 for (const [idx, s] of Object.entries(byPosition)) {
   console.log(`pos ${idx} ${s.kind} ${s.instanceLabel ?? ""}: ${JSON.stringify(s.status)}`);

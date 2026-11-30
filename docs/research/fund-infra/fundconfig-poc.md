@@ -1,13 +1,13 @@
 # FundConfig POC
 
-Status: T1–T7 pass on a mainnet fork at block 26,500,000. `FOUNDRY_PROFILE=slow forge test --match-path 'test/poc/fundconfig/**' -vv`: 12 passed, 0 failed (T1–T7 plus 5 profiling tests in `FundConfigGas.fork.t.sol`). Gas figures below come from `-vv` logs of that run and `gas-profile.json`.
+Status: T1–T7 pass on a mainnet fork at block 26,500,000. `FOUNDRY_PROFILE=slow forge test --match-path 'test/poc/fundconfig/**' -vv`: <!-- TODO-numbers: re-run after the per-leg/removal contract changes land --> 12 passed, 0 failed (T1–T7 plus 5 profiling tests in `FundConfigGas.fork.t.sol`). Gas figures below come from `-vv` logs of that run and `gas-profile.json`.
 
 ## What it is
 
 A per-fund `FundConfig` contract declares which positions a fund holds. From that single declaration it derives two things:
 
 1. **Zodiac Roles v2 permissions.** `FundConfig` owns a Roles v2 clone attached to the fund's Safe. Each declared position contributes permission leaves (target, selector, parameter conditions, execution options). `FundConfig` merges them into Roles `allowFunction` / `scopeFunction` / `scopeTarget` calls.
-2. **Fund accounting.** `fundNav(quoteAsset)` sums the declared positions through the existing balance adapters and `NAVCalculator`, plus the Safe's wallet balances of the declared assets.
+2. **Fund accounting.** `fundNav(quoteAsset)` sums the declared positions through the existing balance adapters and `NAVCalculator`, plus the Safe's wallet balances of the declared assets. It surfaces staleness for both the priced assets and the quote asset.
 
 Nothing else can write to the Roles clone. Its owner is `FundConfig`, and `FundConfig` exposes only the curator-gated position and manager API.
 
@@ -21,7 +21,7 @@ Nothing else can write to the Roles clone. Its owner is `FundConfig`, and `FundC
 | `PermissionMerge.sol` | Builds the Or-tree for a shared `(target, selector)` key. |
 | `modules/MorphoVaultModule.sol` | Morpho vault: approve USDC to a declared vault, deposit/redeem/withdraw with receiver = Safe. |
 | `modules/AaveV3Module.sol` | Aave V3 market: approve pool, supply/withdraw with `onBehalfOf` / `to` = Safe. |
-| `modules/EtherFiAssistedModule.sol` | EtherFi withdrawal queue via the assistant, `DelegateCall` only. |
+| `modules/EtherFiAssistedModule.sol` | EtherFi withdrawal queue via the assistant, `DelegateCall` only; wallet eETH listed as the position's asset. |
 | `vendor/RolesV2.sol` | Minimal Roles v2 types and interfaces, vendored from `gnosisguild/zodiac-modifier-roles@f55d00de507428cd3841975e7d85310c900c7b09`. |
 
 Fork tests: `test/poc/fundconfig/FundConfig.fork.t.sol` (T1–T7). Gas profiling and scaling: `test/poc/fundconfig/FundConfigGas.fork.t.sol`.
@@ -32,7 +32,9 @@ Fork tests: `test/poc/fundconfig/FundConfig.fork.t.sol` (T1–T7). Gas profiling
 - **Declared-only targets.** A Roles target is scoped only while at least one active key targets it. Removing the last key revokes the target (T3, T4).
 - **Shared keys merge.** Several positions that share a `(target, selector)` produce one Roles entry with an Or-tree of their conditions. Removing one position removes only its branch (T3).
 - **Fail-closed options.** Leaves for one key must share the same `ExecutionOptions`. A mismatch reverts with `OptionsMismatch`.
-- **Removal guard.** `removePosition` reverts `PositionNotEmpty` while any balance of the position is non-zero (T4).
+- **Per-leg accounting.** The Aave modules return leg-scoped accounting (supply vs borrow): a reserve declared for both legs counts each leg once — no double count — and one leg's removal guard does not block the other.
+- **Removal guard.** `removePosition` re-checks the persisted installed leaves with a fail-closed emptiness read: it reverts `PositionNotEmpty` while any adapter-reported balance of the position is non-zero, and refuses while the Safe still holds a wallet asset whose last declaration is being removed (T4; also covers swap outputs still held).
+- **Instance verification.** Modules validate instances against canonical on-chain sources before any leaf is derived: Uniswap V3 pools via `FACTORY.getPool(token0, token1, fee)`, Morpho vaults and Curve pools/gauges against their canonical registries/factories <!-- TODO-source: exact registry/factory sources to be pinned -->.
 - **Assisted completeness.** The EtherFi module permits only the assistant via `DelegateCall`. The direct LiquidityPool entrypoint is not permitted (T5).
 
 ## Tests
@@ -42,7 +44,7 @@ Fork tests: `test/poc/fundconfig/FundConfig.fork.t.sol` (T1–T7). Gas profiling
 | T1 | Allowed Morpho deposit and Aave supply through Roles; `fundNav` tracks the funded value within 0.1%. |
 | T2 | Undeclared target, undeclared spender, and a receiver other than the Safe all revert. |
 | T3 | Shared `approve(USDC)` serves both spenders; removing one leaves the other working. |
-| T4 | `removePosition` reverts while value > 0 and succeeds after a full withdrawal. |
+| T4 | `removePosition` reverts while value > 0 and succeeds after a full withdrawal; refuses while the Safe still holds a wallet asset whose last declaration is being removed. |
 | T5 | The manager can delegatecall the assistant; the direct LiquidityPool call reverts. |
 | T6 | Two identical funds: the second fund's `addPosition` calls cost less (dedupe). Gas is taken from `vm.lastCallGas()` and logged with `console2`. |
 | T7 | Roles owner is `FundConfig`; owner-API calls from a curator or via low-level `call` to `FundConfig` fail; a manager cannot target the Safe. |
@@ -69,12 +71,12 @@ Detail and per-call gas: [complex-positions-debt-swap.md](complex-positions-debt
 
 |Type|Expressible fund-agnostically?|What it stressed|Gap found|
 |---|---|---|---|
-|Aave V3 borrow|Yes: asset `EqualTo`, `onBehalfOf` `EqualToAvatar`|Debt leg (`isDebt`) in `fundNav`; approve merged with the supply module|No health-factor/LTV bound in Roles; removal guard is per asset, so a co-declared supply of the same asset blocks removing the borrow; `removePosition` 1.17M gas, unprofiled|
+|Aave V3 borrow|Yes: asset `EqualTo`, `onBehalfOf` `EqualToAvatar`|Debt leg (`isDebt`) in `fundNav`; approve merged with the supply module|No health-factor/LTV bound in Roles. Supply and borrow now carry per-leg accounting filters: both legs of one reserve count once and each leg's removal guard is per leg; `removePosition` gas <!-- TODO-numbers: re-measure after the per-leg change --> unprofiled|
 |Uniswap V3 swap|Yes: `exactInputSingle` tuple, tokens pinned to the declared pool's pair, recipient `EqualToAvatar`|Tuple conditions; every swap output is a declared, accounted token|Single-hop only; slippage bound is only the caller's `amountOutMinimum`|
 |Uniswap V3 LP NFT|Yes, with a `Custom` condition: the module itself checks the Safe owns `tokenId` and it belongs to the declared pool|Permission logic living in the shared module; `Custom` ≈9.7k gas|`mint` gas unmeasured|
 |Curve pool + gauge|Yes, as two declared positions|Multi-target product under a single-`Accounting` interface|Legacy pools like 3pool report no wallet LP through `CurvePoolsMeta` (latent in `src/`, no legacy pool registered today); see [findings-curve-crv.md](findings-curve-crv.md)|
 
-Interface lessons: a per-leg accounting filter (`Accounting[]` or a leg selector) would fix both the borrow removal guard and the pool+gauge split.
+Interface lessons: the per-leg accounting filter (`Accounting[]`/leg selector) shipped for Aave — supply and borrow legs count once and removal is guarded per leg. The pool+gauge split remains: Curve modules still expose one accounting route per position.
 
 ## Deviations from the spec
 
@@ -86,7 +88,7 @@ Interface lessons: a per-leg accounting filter (`Accounting[]` or a leg selector
 
 ## Limitations
 
-- **Wallet-token coverage.** `fundNav` counts wallet balances only for tokens returned by `assets()` of declared modules. Tokens received from swaps or transfers that no module declares are not counted.
+- **Wallet-token coverage.** `fundNav` counts wallet balances only for tokens returned by `assets()` of declared modules. Tokens received from swaps or transfers that no module declares are not counted. Removal is guarded against this: a declaration cannot be dropped while the Safe holds a wallet asset whose last declaration it is.
 - **Roles v2 licensing.** The vendored types and the mastercopy are from `zodiac-modifier-roles` (LGPL-3.0). This POC stays on the Roles v2 mastercopy and does not fork it.
 - **Per-fund NAV.** `fundNav` is per fund and does not replace the global `NAVCalculator`. It reuses the same adapters and pricing.
 - **Integrity merge constraints.** Or-trees must satisfy Roles v2 `Integrity.enforce` (BFS order, non-empty children, empty `compValue` for Or/And/Pass). `PermissionMerge` builds them to satisfy this, but the constraints are real.
@@ -102,4 +104,4 @@ Not implemented; expected effects are reasoning from the code, not measurements.
 2. **Resolve each position's module once per call.** `_moduleAt(i)` goes through `REGISTRY.moduleOf` on every pass; read it into memory once at the top of `fundNav`.
 3. **Linear wallet-token dedupe.** `_walletTokens` is O(N²) over declared assets; dedupe with a sorted array or a per-call memory bitmap keyed by token index.
 4. **Per-position failure isolation.** Call each adapter with a gas stipend and fail open with a health flag, as `NAVCalculator` does, so one reverting position cannot block a subscription that reads `fundNav`.
-5. **Per-leg accounting filter.** Let a module return several accounting routes or a leg selector, so a pool + gauge product is one position and an Aave borrow's removal guard checks only the debt leg.
+5. **Per-leg accounting filter.** Shipped for Aave: supply and borrow carry leg-scoped accounting, so both legs of one reserve count once and the borrow's removal guard checks only its leg. Still open for pool + gauge: letting a module return several accounting routes, so a pool + gauge product is one position.

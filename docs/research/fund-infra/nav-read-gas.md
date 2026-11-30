@@ -47,9 +47,11 @@ Aave funded cold is about 1.14M for a single position. Its per-position marginal
 | 8 | 1,141,036 | 694,036 |
 | 12 | 1,579,499 | 986,499 |
 
-Fits (`gas = a + b·N`):
-- **Warm**, N ∈ {1,2,4,8,12}: a = 62,198, b = 78,485 per position. Max N under cap: **213**.
-- **Cold**, N ∈ {2,4,8,12}: a = 167,205, b = 120,807 per position. Max N under cap: **137**. N=1 cold (301k) is a first-touch outlier and is excluded.
+Fits (`gas = a + b·N`), least-squares of the listed points. All fit figures re-derive from `gas-nav-read.json` when it regenerates: <!-- TODO-numbers -->
+
+- **Warm, standalone call**, N ∈ {1,2,4,8,12}: a ≈ 62,184, b ≈ 78,488 per position. Max N under cap: **212** (the earlier published coefficients give 16,779,503 at N=213 — 2,287 over the cap — so 212, not 213).
+- **Cold, standalone call**, N ∈ {2,4,8,12}: a ≈ 167,205, b ≈ 120,807 per position. Max N under cap: **137** (fit predicts 16,717,764 at 137). N=1 cold (301k) is a first-touch outlier and is excluded.
+- **Cold, nested call** (a vault's subscription path calling `fundNav`): EIP-150 lets a nested call receive at most 63/64 of the gas available to it, i.e. at most **16,515,072** from a tx at the 16,777,216 cap. The standalone cold fit already exceeds that at N=136 (16,596,957); N=135 fits (16,476,150). The 137 figure is therefore a standalone-read extrapolation, not a nested-call fit.
 
 ## CRV staleness control
 
@@ -66,7 +68,8 @@ The +1 day warp stales the USDC path too. The held-CRV result therefore does not
 Verdict: **sync (1) works for small funds only. Async (2) has the same per-tx ceiling. Oracle (3) is the fallback, and is not optimal.**
 
 1. **Sync (NAV computed inside each subscription/redemption tx).**
-   - Works for a FundConfig fund up to about **137 cold** Morpho-type positions (213 warm). The subscription tx adds mint/deposit gas on top, so budget with headroom.
+   - **Gas fit, not a safety verdict.** As a **standalone** `fundNav` call, a fund fits up to about **137 cold** Morpho-type positions (212 warm). Called nested from a vault, EIP-150's 63/64 rule caps `fundNav` at 16,515,072 gas, which the cold fit already exceeds at 136 positions (135 fit). Either way the subscription tx must still fund the mint/deposit path and the settlement logic on top, so treat these as ceilings with headroom, not budgets. <!-- TODO-numbers: fits re-derive from the regenerated fixture -->
+   - **These measurements establish cost only.** The adapters value LP positions at instantaneous reserves, and the Uniswap V3 adapter reads live `slot0`, so a same-transaction manipulator can skew them. ADR 0017 explicitly requires revisiting LP valuation before NAV is consumed atomically on-chain. Before recommending synchronous settlement: manipulation-resistant LP valuation (ADR 0017's revisit options) or a non-atomic snapshot — a read recorded at its valuation block (on-chain at that block, or off-chain block-pinned and submitted through an authorized/proof-verified snapshot path, `settlement-and-threats.md` §2.3). `fundNav`'s fail-open stipends make it a diagnostic read; settlement must reject incomplete reads.
    - Does not work today for the production accounts: `getAccountNav` is 17.5–18.9M cold for ACCOUNT_2/9/10, all over the cap.
    - Aave-heavy funds reach the cap much sooner: one funded Aave position costs 1.14M cold.
 2. **Async (ERC-7540-style, one NAV per settlement tx for a batch).**

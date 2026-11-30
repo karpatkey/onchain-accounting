@@ -16,16 +16,23 @@
     "dkVariants": 18,
     "status": {
       "fc_looser": 12,
-      "fc_only": 17,
-      "different": 1,
-      "dk_only": 4,
-      "mixed": 1
+      "fc_only": 15,
+      "different": 2,
+      "mixed": 2,
+      "dk_only": 2
+    },
+    "matches": {
+      "exact": 12,
+      "residual": 4
+    },
+    "identicalTrees": {
+      "variants": 12,
+      "keys": 9
     },
     "optionsStatusOnMatched": {
-      "fc_looser": 14
+      "fc_looser": 16
     },
     "dkOnlyBySource": {
-      "uniswap_v3.deposit": 2,
       "aave_v3.deposit": 2
     }
   },
@@ -85,9 +92,8 @@
       ],
       "status": {
         "fc_looser": 2,
-        "different": 1,
-        "fc_only": 2,
-        "mixed": 1
+        "different": 2,
+        "mixed": 2
       },
       "notCovered": null
     },
@@ -132,6 +138,8 @@
       "signature": "approve(address,uint256)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -146,6 +154,8 @@
       "signature": "approve(address,uint256)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "aave_v3.borrow",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -160,6 +170,8 @@
       "signature": "approve(address,uint256)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -196,6 +208,8 @@
       "signature": "deposit(uint256,address)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -210,6 +224,8 @@
       "signature": "redeem(uint256,address,address)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -224,6 +240,8 @@
       "signature": "withdraw(uint256,address,address)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -238,6 +256,8 @@
       "signature": "approve(address,uint256)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "aave_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -252,6 +272,8 @@
       "signature": "approve(address,uint256)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -277,6 +299,8 @@
       "signature": "supply(address,uint256,address,uint16)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "aave_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -291,6 +315,8 @@
       "signature": "withdraw(address,uint256,address)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "aave_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -305,6 +331,8 @@
       "signature": "borrow(address,uint256,uint256,uint16,address)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "aave_v3.borrow",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -319,6 +347,8 @@
       "signature": "repay(address,uint256,uint256,address)",
       "fcOptions": "Send",
       "status": "fc_looser",
+      "match": "exact",
+      "treeIdentical": true,
       "dkSource": "aave_v3.borrow",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -355,6 +385,8 @@
       "signature": "mint((address,address,uint24,int24,int24,uint256,uint256,uint256,uint256,address,uint256))",
       "fcOptions": "Send",
       "status": "different",
+      "match": "residual",
+      "treeIdentical": false,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",
@@ -374,46 +406,50 @@
       ]
     },
     {
-      "side": "fc",
+      "side": "both",
       "position": 4,
       "targetLabel": "Uniswap V3 NonfungiblePositionManager",
       "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
       "selector": "0x219f5d17",
       "signature": "increaseLiquidity((uint256,uint256,uint256,uint256,uint256,uint256))",
       "fcOptions": "Send",
-      "status": "fc_only",
-      "reason": "DeFi Kit has no matching function"
-    },
-    {
-      "side": "dk",
-      "source": "uniswap_v3.deposit",
-      "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
-      "selector": "0x219f5d17",
-      "signature": null,
+      "status": "different",
+      "match": "residual",
+      "treeIdentical": false,
+      "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "status": "dk_only",
-      "dkRootConstraints": 1
+      "optionsStatus": "fc_looser",
+      "paramDiffs": [
+        {
+          "path": "root.0.0",
+          "kind": "different",
+          "fc": "CUSTOM 0x1d1499e622d69689cdf9004d05ec547d650ff211b64f039a2c41296fcb3f5640",
+          "dk": "CUSTOM 0x91b1bd7bcc5e623d5ce76b0152253499a9c819d1000000000000000000000000"
+        }
+      ]
     },
     {
-      "side": "fc",
+      "side": "both",
       "position": 4,
       "targetLabel": "Uniswap V3 NonfungiblePositionManager",
       "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
       "selector": "0x0c49ccbe",
       "signature": "decreaseLiquidity((uint256,uint128,uint256,uint256,uint256))",
       "fcOptions": "Send",
-      "status": "fc_only",
-      "reason": "DeFi Kit has no matching function"
-    },
-    {
-      "side": "dk",
-      "source": "uniswap_v3.deposit",
-      "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
-      "selector": "0x0c49ccbe",
-      "signature": null,
+      "status": "mixed",
+      "match": "residual",
+      "treeIdentical": false,
+      "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "status": "dk_only",
-      "dkRootConstraints": 0
+      "optionsStatus": "fc_looser",
+      "paramDiffs": [
+        {
+          "path": "root",
+          "kind": "fc_stricter",
+          "fc": "MATCHES",
+          "dk": "PASS"
+        }
+      ]
     },
     {
       "side": "both",
@@ -424,6 +460,8 @@
       "signature": "collect((uint256,address,uint128,uint128))",
       "fcOptions": "Send",
       "status": "mixed",
+      "match": "residual",
+      "treeIdentical": false,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
       "optionsStatus": "fc_looser",

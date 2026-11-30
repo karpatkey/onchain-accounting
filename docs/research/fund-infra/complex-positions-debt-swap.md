@@ -116,9 +116,10 @@ The JSON is `docs/research/fund-infra/gas-complex-debt-swap.json`, a flat `[{typ
 
 ## Remaining gaps
 
-1. Borrow removal guard is per asset, so a co-declared supply leg of the same asset blocks removal of the borrow.
-2. No health-factor or LTV check at the permission layer.
-3. Swap valuation is spot. No execution-price or slippage bound beyond the caller's `amountOutMinimum`.
-4. Multi-hop swaps are not permitted.
-5. Approve merging across pool instances that share a token is not tested.
-6. `removePosition` at 1.17M gas is high; likely the full adapter read of the market. Not profiled further.
+1. No health-factor or LTV check at the permission layer.
+2. Swap valuation is spot. No execution-price or slippage bound beyond the caller's `amountOutMinimum`.
+3. Multi-hop swaps are not permitted.
+4. Approve merging across pool instances that share a token is not tested.
+5. `removePosition` gas <!-- TODO-numbers: re-measure after the per-leg change --> is high; likely the full adapter read of the market. Not profiled further.
+
+(The former "borrow removal guard is per asset" gap is fixed: supply and borrow carry per-leg accounting filters, so the borrow's removal guard checks only its leg.)

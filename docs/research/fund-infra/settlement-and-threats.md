@@ -100,12 +100,12 @@ Recommendation: pattern 1 for now. Pattern 2 only through an attested adapter, w
 - Valuation manager proposes with `updateNewTotalAssets(_newTotalAssets)`. Curator calls `settleDeposit(uint256 _newTotalAssets)` / `settleRedeem`, and the value must match the posted one.
 - Settlement mints fee shares to `feeReceiver`. Management fee: `((assets × rate)/BPS) × timeElapsed / 1 year`. High-water mark: no performance fee below HWM.
 - Haircut: exit at a stale valuation is instant; the price change is deferred to the next settlement. This is an arbitrage opening (see 2.2).
-- Pending NAV is not readable on-chain. Redemptions settle only if the curator holds enough assets.
+- The proposed NAV is readable on-chain: `newTotalAssets` is public state set by `updateNewTotalAssets` and bound into settlement by `settleDeposit` ([peers/lagoon-centrifuge.md](peers/lagoon-centrifuge.md) §1.2). Redemptions settle only if the curator holds enough assets.
 - Sync mode via `updateTotalAssetsLifespan` (Safe-only).
 - Refs: https://docs.lagoon.finance/vault/vault-valuation, https://docs.lagoon.finance/developer-hub/smart-contract-reference, https://docs.lagoon.finance/vault/fees. Several pages are stale; v0.4.0 through v0.6.0 coexist.
 
 **Centrifuge V3 (hub epochs).**
-- Hub flow: `approveDeposits` / `approveRedeems` at a chosen price, then `issueShares` / `revokeShares` at NAV-per-share. NAV-per-share is pushed off-chain (`NAVManager`, `SimplePriceManager` in v3.1.0).
+- Hub flow: `approveDeposits` / `approveRedeems` at a chosen price, then `issueShares` / `revokeShares` at NAV-per-share. The share price is pushed by an **on-chain hook**: `SimplePriceManager.onUpdate` aggregates the per-network NAV computed from the on-chain ledger (`NAVManager.netAssetValue`) and calls `hub.updateSharePrice` at snapshot points; only the per-holding prices are feeder-pushed ([peers/lagoon-centrifuge.md](peers/lagoon-centrifuge.md) §2.2).
 - Hub address for V3.1+ `0xA4A7Bb3831958463b3FE3E27A6a160F764341953` `[UNVERIFIED]`, from a Yearn report.
 - `vault.pricePerShare()` may lag settlement. Redemptions process at epoch end, typically daily.
 - Indexer bug: api-v3 #488 (phantom RedeemOrder rows after cancel). `forceCancelRedeemRequest` is admin-only.
@@ -146,17 +146,17 @@ Recommendation: pattern 1 for now. Pattern 2 only through an attested adapter, w
 
 ### 2.3 Settlement invariants (what the layer must guarantee)
 
-1. **Single pinned snapshot.** Settlement reads `getAccountNav` at a block B. B must be ≤ the cutoff for the epoch's requests. Record B and the NAV in the epoch record. Use the repo's `timestamp` only as a cross-check (`read-nav-in-slices.md`).
+1. **Single pinned snapshot.** Settlement prices from a NAV captured at a block B ≤ the cutoff for the epoch's requests. Passing a block number does not pin anything: an EVM call always reads state at the block it executes in, so a view that takes (or records) `blockNumber` still computes at the current block, and storing B next to a value computed elsewhere binds nothing. Capturing means either (a) the read runs on-chain **at** B — a contract calls `getAccountNav` in the tx and stores `(value, B)` in the same epoch record — or (b) an off-chain block-pinned read (`eth_call` at B, archival node) submitted through an authorized or proof-verified snapshot path (§1.2 Steel). Use the repo's `timestamp` only as a cross-check (`read-nav-in-slices.md`).
 2. **Pending flows excluded from NAV.** Requests not yet settled are a liability at the epoch price, not part of the NAV used to price them. Otherwise a request can change its own price.
 3. **Fees crystallized before pricing.** Management fee, then performance fee (Enzyme order), then the share price is computed. Fee shares minted at settlement.
 4. **Dividend liabilities deducted.** Accrued, unclaimed fees and yield are a liability in the NAV-to-share conversion. Not counted as NAV owed to the holder twice.
 5. **No instant exit at a stale mark.** Exit price is the settlement price for the next epoch. Stale NAV is never a valid exit price (Lagoon haircut is the anti-example).
 6. **Valuation and settlement value match.** Lagoon's `settleDeposit` must match the posted `newTotalAssets`. Equivalent here: the settlement record stores the NAV hash or the block, and settlement must reference it.
-7. **Revert, never zero.** A failed or stale read blocks settlement; it does not set NAV to zero or skip an adapter (ADR 0030 S6, ADR 0022 stale→0 applies only to the attested value, not to a failed NAV read).
+7. **Revert, never zero — and never settle an incomplete read.** A failed or stale read blocks settlement; it does not set NAV to zero or skip an adapter (ADR 0030 S6, ADR 0022 stale→0 applies only to the attested value, not to a failed NAV read). A fail-open read with health flags is a diagnostic: settlement accepts only reads whose health flags are all clear (union them when paging, per `read-nav-in-slices.md`).
 
 ### 2.4 Recommendations (settlement)
 
-1. The repo should not own subscription logic. It should expose a pinned-block NAV read that the settlement layer records. Confirm the snapshot block is an argument, not `block.number`, so the caller pins it.
+1. The repo should not own subscription logic. It should expose a NAV snapshot the settlement layer records. A block argument on the read does not make it historical: the value must be computed at the pinned block — on-chain at that block, or off-chain block-pinned and submitted through an authorized or proof-verified snapshot path (§2.3 invariant 1).
 2. Settlement layer: take the NAV at a block at or before the request cutoff. Reject any settlement whose NAV block is after cutoff.
 3. Exit at settlement price only. No instant redeem at a stale mark. If an instant path is needed, use an OUSG-style daily per-user limit as the rate limit (see §3.2).
 4. Record the epoch's fee crystallization in the same transaction as the share price update. Use Enzyme Onyx's ordering as the reference.

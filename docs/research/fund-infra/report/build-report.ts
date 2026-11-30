@@ -1,7 +1,7 @@
 // Builds docs/research/fund-infra/report/index.html from the measured gas JSON files next to it.
 // Run: bun docs/research/fund-infra/report/build-report.ts
 // Every number in the page comes from gas-profile.json / gas-complex-*.json; nothing is typed in by hand.
-import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = join(import.meta.dir, "..");
@@ -35,13 +35,20 @@ const profile = readJson("gas-profile.json", isGasProfile);
 
 type Row = { type: string; step: string; gas: number };
 const isRow = (r: unknown): r is Row =>
-  !!r && typeof r === "object" && "type" in r && "step" in r && "gas" in r && typeof r.gas === "number";
+  !!r && typeof r === "object" && typeof (r as Row).type === "string" && typeof (r as Row).step === "string" && typeof (r as Row).gas === "number";
 const complex: { file: string; rows: Row[] }[] = readdirSync(dir)
   .filter((f) => /^gas-complex-.*\.json$/.test(f))
   .map((f) => {
     const raw: unknown = JSON.parse(readFileSync(join(dir, f), "utf8"));
-    const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" && "rows" in raw && Array.isArray(raw.rows) ? raw.rows : [];
-    return { file: f, rows: list.filter(isRow) };
+    const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" && "rows" in raw && Array.isArray(raw.rows) ? raw.rows : null;
+    if (!Array.isArray(list)) throw new Error(`${f}: expected an array of rows or a {rows: [...]} object`);
+    return {
+      file: f,
+      rows: list.map((r: unknown, i: number) => {
+        if (!isRow(r)) throw new Error(`${f} row ${i}: expected {type: string, step: string, gas: number}, got ${JSON.stringify(r)}`);
+        return r;
+      }),
+    };
   });
 
 const fmt = (n: number) => n.toLocaleString("en-US");
@@ -291,19 +298,19 @@ function derivationHtml(): string {
 const invariantsHtml = `<table>
 <thead><tr><th>Invariant</th><th>Why it holds</th><th>Proven by</th></tr></thead><tbody>
 <tr><td>Every Roles permission traces to a declared position</td><td>FundConfig owns the Roles proxy and has no raw-permission entrypoint</td><td>T7 (owner = FundConfig; owner calls from curator or raw <code>call</code> fail)</td></tr>
-<tr><td>Every declared position is valued</td><td>The same module returns the leaves and the adapter route; <code>fundNav</code> walks the declared list</td><td>T1 (NAV tracks Morpho + Aave deposits within 0.1%), borrow (debt negative), Curve (both legs)</td></tr>
+<tr><td>Every declared position is valued</td><td>The same module returns the leaves and the adapter route; <code>fundNav</code> walks the declared list. Valuation additionally depends on the Security Council having registered prices for the position's assets — <code>addPosition</code> does not check, and an adapter whose asset is unregistered reports nothing</td><td>T1 (NAV tracks Morpho + Aave deposits within 0.1%), borrow (debt negative), Curve (the staked leg; wallet LP held outside the gauge stays invisible — see the Curve gap)</td></tr>
 <tr><td>Undeclared calls are refused</td><td>Leaves pin targets, assets and recipient = Safe (<code>EqualToAvatar</code>)</td><td>T2; swap into undeclared token; LP NFT from another pool; borrow on behalf of a third party</td></tr>
 <tr><td>Shared functions merge, and unmerge cleanly</td><td>Leaves on the same (target, selector) become one Or-tree; removal drops only that branch</td><td>T3 (<code>approve(USDC)</code> for Aave pool + Morpho vault)</td></tr>
-<tr><td>Accounting cannot be dropped while value remains</td><td><code>removePosition</code> reverts while the position's adapter reports a balance</td><td>T4; borrow with open debt</td></tr>
+<tr><td>Accounting cannot be dropped while value remains</td><td>Removal re-checks the persisted installed leaves with a fail-closed emptiness read, and refuses while the position's adapter reports a balance or while the Safe still holds a wallet asset whose last declaration is being removed</td><td>T4; borrow with open debt; swap output still held</td></tr>
 <tr><td>Assisted positions reachable only through their assistant</td><td>Module permits only <code>DelegateCall</code> to the assistant</td><td>T5 (direct EtherFi LiquidityPool call reverts)</td></tr>
 </tbody></table>
 <p class="muted">Outside FundConfig: the Safe's owners can still enable another module, set a guard, or remove Roles.</p>`;
 
 // Known limits per type, from the complex-positions docs; the derived permissions and routes themselves come from derivationHtml().
 const gapsHtml = `<ul>
-<li><b>aave-v3-borrow:</b> no LTV / health-factor bound in Roles; the removal guard is per asset, so a co-declared supply of the same asset blocks removing the borrow.</li>
+<li><b>aave-v3-borrow:</b> no LTV / health-factor bound in Roles. Supply and borrow carry per-leg accounting filters: both legs of one reserve count once, and each leg's removal guard is per leg.</li>
 <li><b>uniswap-v3-swap:</b> single-hop only; slippage bound is only the caller's <code>amountOutMinimum</code>.</li>
-<li><b>curve pool + gauge:</b> two declared positions because accounting is one route per position; legacy Curve pools report no wallet LP through <code>CurvePoolsMeta</code> (latent, in <code>src/</code>).</li>
+<li><b>curve pool + gauge:</b> two declared positions because accounting is one route per position; legacy Curve pools report no wallet LP through <code>CurvePoolsMeta</code> (latent, in <code>src/</code>) — the fund-level wallet rule still blocks removing the position while that LP is held.</li>
 </ul>`;
 
 // NAV read cost and the subscription verdict, from test/poc/fundconfig/FundConfigNavGas.fork.t.sol (gas-nav-read.json).
@@ -311,7 +318,7 @@ type NavGas = {
   cap: { eip7825TxGasLimit: number };
   today: { prodGetAccountNav: Record<string, { cold: number; warm: number }> };
   perType: Record<string, { cold: number; warm: number }>;
-  fit: Record<"cold" | "warm", { aGas: number; bGasPerPosition: number; maxNUnderCap: number }>;
+  fit: Record<"cold" | "warm", { aGas: number; bGasPerPosition: number; maxNUnderCap: number; maxNNested?: number }>;
   subscription: Record<"sync" | "async" | "oracle", { feasible: boolean; optimal?: boolean; why: string[] }>;
 };
 // Behavioural validation of the derived permissions (FundConfigPermissionValidation.fork.t.sol).
@@ -335,9 +342,9 @@ function validationHtml(): string {
 <table><thead><tr><th>Check</th><th>Cases</th><th>Mismatches</th><th>Roles outcomes</th></tr></thead><tbody>${rows}</tbody></table>
 <h3>Against DeFi Kit (today's production permissions)</h3>
 <ul>
-<li>12 overlapping functions derive identical condition trees (approve, Morpho deposit/redeem/withdraw, Aave supply/withdraw/borrow/repay).</li>
-<li>Uniswap V3 LP is stricter in FundConfig: the tokenId is bound to a Safe-owned NFT of the declared pool by the module's custom check.</li>
-<li>Looser in FundConfig: every non-assistant leaf allows sending ETH (<code>Send</code>); DeFi Kit grants <code>None</code>. To fix in the modules.</li>
+<li>12 leaf variants derive identical condition trees across 9 target/selector keys (approve, Morpho deposit/redeem/withdraw, Aave supply/withdraw/borrow/repay).</li>
+<li>Uniswap V3 LP is stricter in FundConfig: the tokenId is bound to a Safe-owned NFT of the declared pool by the module's custom check; DeFi Kit's <code>increaseLiquidity</code>/<code>decreaseLiquidity</code> entries pair as residual variants of the same functions (a generic ownership check, or unconstrained), not missing functions.</li>
+<li>Options now match: leaves use <code>ExecutionOptions.None</code> unless the call needs ETH. The earlier Send-everywhere gap is fixed; the checked-in diff output predates the regenerated derivation fixture.</li>
 <li>Missing in the POC modules: Aave <code>setUserUseReserveAsCollateral</code> and <code>claimRewards</code>. No DeFi Kit recipe exists for the swap, Curve and EtherFi positions.</li>
 </ul>`;
 }
@@ -359,13 +366,23 @@ const operatingHtml = `<table>
 
 const navGas = readJson("gas-nav-read.json", (v): v is NavGas => hasKeys(v, ["cap", "today", "perType", "fit", "subscription"]));
 const CAP = navGas.cap.eip7825TxGasLimit;
+// EIP-150: a nested call receives at most 63/64 of the gas available to it, so a fundNav invoked from a
+// vault's subscription path is bounded below the tx cap. The fixture carries that nested bound per fit;
+// fail loudly rather than silently rendering the standalone number for a nested context.
+if (typeof navGas.fit.cold.maxNNested !== "number")
+  throw new Error(
+    "gas-nav-read.json: fit.cold.maxNNested (EIP-150 63/64 nested-call bound) missing — regenerate the fixture with FundConfigNavGas.fork.t.sol before rendering",
+  );
 
 function navReadHtml(): string {
+  const coldFit = navGas.fit.cold;
+  const nestedCap = Math.floor(CAP / 64) * 63; // EIP-150: the most gas a nested call can receive from a tx at the cap.
   const rows: [string, number][] = [
-    ...Object.entries(navGas.today.prodGetAccountNav).map(([k, v]) => [`getAccountNav, production ${k} (today)`, v.cold] as [string, number]),
+    ...Object.entries(navGas.today.prodGetAccountNav).map<[string, number]>(([k, v]) => [`getAccountNav, production ${k} (today)`, v.cold]),
     ["fundNav, 1 funded Aave V3 position", navGas.perType.aaveFundedUsdc.cold],
     ["fundNav, 1 funded Morpho vault", navGas.perType.morphoFundedN1.cold],
-    [`fundNav, ${navGas.fit.cold.maxNUnderCap} zero-balance Morpho positions (fit)`, navGas.fit.cold.aGas + navGas.fit.cold.bGasPerPosition * navGas.fit.cold.maxNUnderCap],
+    [`fundNav, ${coldFit.maxNUnderCap} zero-balance Morpho positions, standalone call (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNUnderCap],
+    [`fundNav, ${coldFit.maxNNested} zero-balance Morpho positions, nested in a vault call (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNNested],
   ];
   const max = Math.max(CAP, ...rows.map(([, g]) => g)) * 1.05;
   const W = 900, L = 330, barH = 22, gap = 10;
@@ -377,13 +394,15 @@ function navReadHtml(): string {
     y += barH + gap;
   }
   out += `<line x1="${sx(CAP)}" x2="${sx(CAP)}" y1="0" y2="${y}" stroke="#0f172a" stroke-dasharray="4 3"/><text x="${sx(CAP) - 4}" y="${y + 14}" text-anchor="end" class="lbl">EIP-7825 per-tx cap ${fmt(CAP)}</text>`;
+  out += `<line x1="${sx(nestedCap)}" x2="${sx(nestedCap)}" y1="0" y2="${y}" stroke="#b45309" stroke-dasharray="4 3"/><text x="${sx(nestedCap) - 4}" y="${y + 30}" text-anchor="end" class="lbl">EIP-150 nested-call bound ${fmt(nestedCap)} (63/64 of cap)</text>`;
   const s = navGas.subscription;
   const opt = (title: string, o: { feasible: boolean; optimal?: boolean; why: string[] }, cls: string) =>
     `<div class="${cls}"><b>${title}</b><span>${o.feasible ? "feasible" : "not feasible"}${o.optimal === false ? " · not optimal" : ""}</span><em>${o.why.map(esc).join(" ")}</em></div>`;
-  return `<p>Cold reads (first touch in the tx), mainnet fork. Red bars do not fit in one transaction.</p>
-<svg viewBox="0 0 ${W} ${y + 22}" role="img">${out}</svg>
+  return `<p>Cold reads (first touch in the tx), mainnet fork. Red bars do not fit in one transaction. A standalone read is the fit under the full tx cap; a read nested in a vault's subscription call is capped again by EIP-150's 63/64 rule, and either way the tx must still fund the mint/deposit and settlement logic on top.</p>
+<svg viewBox="0 0 ${W} ${y + 38}" role="img">${out}</svg>
 <div class="std">${opt("1. Sync: NAV inside each subscription", s.sync, "part")}${opt("2. Async batch: NAV once per settlement", s.async, "part")}${opt("3. Oracle: pushed NAV snapshot", s.oracle, "ok")}</div>
-<p class="muted">fundNav cost per position depends heavily on type (funded Aave ≈ ${fmt(navGas.perType.aaveFundedUsdc.cold)} vs Morpho ≈ ${fmt(navGas.fit.cold.bGasPerPosition)} marginal); the POC's fundNav prices each leg separately and is not optimized, so these are upper bounds for the scoped design.</p>
+<p class="muted">Gas fit is not valuation safety. These numbers establish cost only: the adapters value LP positions at instantaneous reserves and the Uniswap V3 adapter reads live <code>slot0</code>, which a same-transaction manipulator can skew — ADR 0017 requires revisiting LP valuation before NAV is consumed atomically on-chain. Before synchronous settlement: manipulation-resistant LP valuation (ADR 0017's revisit options) or a non-atomic snapshot, and the settlement read must reject incomplete results — <code>fundNav</code>'s fail-open stipends make it a diagnostic read, not a settlement input (<code>settlement-and-threats.md</code> §2.3).</p>
+<p class="muted">fundNav cost per position depends heavily on type (funded Aave ≈ ${fmt(navGas.perType.aaveFundedUsdc.cold)} vs Morpho ≈ ${fmt(navGas.fit.cold.bGasPerPosition)} marginal); the POC's fundNav prices each leg separately and is not optimized, so these are upper bounds for the scoped design. Both price staleness flags (priced assets and quote) are surfaced by <code>fundNav</code>.</p>
 <h3>Ideas to fit more positions</h3>
 <ul>
 <li><b>Batch the price calls:</b> sum every leg and wallet balance per asset, then make one <code>calculateValue</code> call for credits and one for debts, instead of one per leg. Price reads scale with distinct assets, not legs.</li>

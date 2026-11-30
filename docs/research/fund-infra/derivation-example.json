@@ -44,7 +44,7 @@
           "targetLabel": "USDC",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -74,7 +74,7 @@
           "targetLabel": "kpk_USDC_Prime (Morpho vault)",
           "selector": "0x6e553f65",
           "signature": "deposit(uint256,address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -104,7 +104,7 @@
           "targetLabel": "kpk_USDC_Prime (Morpho vault)",
           "selector": "0xba087652",
           "signature": "redeem(uint256,address,address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -141,7 +141,7 @@
           "targetLabel": "kpk_USDC_Prime (Morpho vault)",
           "selector": "0xb460af94",
           "signature": "withdraw(uint256,address,address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -216,7 +216,7 @@
           "targetLabel": "WETH",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -246,7 +246,7 @@
           "targetLabel": "Aave V3 Pool",
           "selector": "0x617ba037",
           "signature": "supply(address,uint256,address,uint16)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -290,7 +290,7 @@
           "targetLabel": "Aave V3 Pool",
           "selector": "0x69328dec",
           "signature": "withdraw(address,uint256,address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -365,7 +365,7 @@
           "targetLabel": "USDC",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -395,7 +395,7 @@
           "targetLabel": "Aave V3 Pool",
           "selector": "0xa415bcad",
           "signature": "borrow(address,uint256,uint256,uint16,address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -446,7 +446,7 @@
           "targetLabel": "Aave V3 Pool",
           "selector": "0x573ade81",
           "signature": "repay(address,uint256,uint256,address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -532,7 +532,7 @@
           "targetLabel": "USDC",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -562,7 +562,7 @@
           "targetLabel": "WETH",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -592,7 +592,7 @@
           "targetLabel": "Uniswap SwapRouter02",
           "selector": "0x04e45aaf",
           "signature": "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -664,7 +664,7 @@
           "targetLabel": "Uniswap SwapRouter02",
           "selector": "0x04e45aaf",
           "signature": "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -765,7 +765,7 @@
           "targetLabel": "USDC",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -795,7 +795,7 @@
           "targetLabel": "WETH",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -825,7 +825,7 @@
           "targetLabel": "Uniswap V3 NonfungiblePositionManager",
           "selector": "0x88316456",
           "signature": "mint((address,address,uint24,int24,int24,uint256,uint256,uint256,uint256,address,uint256))",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -925,7 +925,7 @@
           "targetLabel": "Uniswap V3 NonfungiblePositionManager",
           "selector": "0x219f5d17",
           "signature": "increaseLiquidity((uint256,uint256,uint256,uint256,uint256,uint256))",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -990,7 +990,7 @@
           "targetLabel": "Uniswap V3 NonfungiblePositionManager",
           "selector": "0x0c49ccbe",
           "signature": "decreaseLiquidity((uint256,uint128,uint256,uint256,uint256))",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1048,7 +1048,7 @@
           "targetLabel": "Uniswap V3 NonfungiblePositionManager",
           "selector": "0xfc6f7865",
           "signature": "collect((uint256,address,uint128,uint128))",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1157,7 +1157,7 @@
           "targetLabel": "DAI",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1187,7 +1187,7 @@
           "targetLabel": "USDC",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1217,7 +1217,7 @@
           "targetLabel": "USDT",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1247,7 +1247,7 @@
           "targetLabel": "Curve 3pool",
           "selector": "0x4515cef3",
           "signature": "add_liquidity(uint256[3],uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": []
         },
         {
@@ -1255,7 +1255,7 @@
           "targetLabel": "Curve 3pool",
           "selector": "0xecb586a5",
           "signature": "remove_liquidity(uint256,uint256[3])",
-          "options": "Send",
+          "options": "None",
           "conditions": []
         }
       ],
@@ -1288,7 +1288,7 @@
           "targetLabel": "3Crv",
           "selector": "0x095ea7b3",
           "signature": "approve(address,uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1318,7 +1318,7 @@
           "targetLabel": "Curve 3pool gauge",
           "selector": "0xb6b55f25",
           "signature": "deposit(uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": []
         },
         {
@@ -1326,7 +1326,7 @@
           "targetLabel": "Curve 3pool gauge",
           "selector": "0x2e1a7d4d",
           "signature": "withdraw(uint256)",
-          "options": "Send",
+          "options": "None",
           "conditions": []
         },
         {
@@ -1334,7 +1334,7 @@
           "targetLabel": "Curve CRV minter",
           "selector": "0x6a627842",
           "signature": "mint(address)",
-          "options": "Send",
+          "options": "None",
           "conditions": [
             {
               "parent": 0,
@@ -1411,6 +1411,10 @@
         {
           "asset": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
           "label": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
+        },
+        {
+          "asset": "0x35fA164735182de50811E8e2E824cFb9B6118ac2",
+          "label": "eETH"
         }
       ],
       "leaves": [
@@ -1455,7 +1459,7 @@
       "targetLabel": "USDC",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 5,
       "conditionalLeafCount": 5,
       "unconditionalLeaf": false,
@@ -1467,7 +1471,7 @@
       "targetLabel": "kpk_USDC_Prime (Morpho vault)",
       "selector": "0x6e553f65",
       "signature": "deposit(uint256,address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1479,7 +1483,7 @@
       "targetLabel": "kpk_USDC_Prime (Morpho vault)",
       "selector": "0xba087652",
       "signature": "redeem(uint256,address,address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1491,7 +1495,7 @@
       "targetLabel": "kpk_USDC_Prime (Morpho vault)",
       "selector": "0xb460af94",
       "signature": "withdraw(uint256,address,address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1503,7 +1507,7 @@
       "targetLabel": "WETH",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 3,
       "conditionalLeafCount": 3,
       "unconditionalLeaf": false,
@@ -1515,7 +1519,7 @@
       "targetLabel": "Aave V3 Pool",
       "selector": "0x617ba037",
       "signature": "supply(address,uint256,address,uint16)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1527,7 +1531,7 @@
       "targetLabel": "Aave V3 Pool",
       "selector": "0x69328dec",
       "signature": "withdraw(address,uint256,address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1539,7 +1543,7 @@
       "targetLabel": "Aave V3 Pool",
       "selector": "0xa415bcad",
       "signature": "borrow(address,uint256,uint256,uint16,address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1551,7 +1555,7 @@
       "targetLabel": "Aave V3 Pool",
       "selector": "0x573ade81",
       "signature": "repay(address,uint256,uint256,address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1563,7 +1567,7 @@
       "targetLabel": "Uniswap SwapRouter02",
       "selector": "0x04e45aaf",
       "signature": "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
-      "options": "Send",
+      "options": "None",
       "leafCount": 2,
       "conditionalLeafCount": 2,
       "unconditionalLeaf": false,
@@ -1575,7 +1579,7 @@
       "targetLabel": "Uniswap V3 NonfungiblePositionManager",
       "selector": "0x88316456",
       "signature": "mint((address,address,uint24,int24,int24,uint256,uint256,uint256,uint256,address,uint256))",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1587,7 +1591,7 @@
       "targetLabel": "Uniswap V3 NonfungiblePositionManager",
       "selector": "0x219f5d17",
       "signature": "increaseLiquidity((uint256,uint256,uint256,uint256,uint256,uint256))",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1599,7 +1603,7 @@
       "targetLabel": "Uniswap V3 NonfungiblePositionManager",
       "selector": "0x0c49ccbe",
       "signature": "decreaseLiquidity((uint256,uint128,uint256,uint256,uint256))",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1611,7 +1615,7 @@
       "targetLabel": "Uniswap V3 NonfungiblePositionManager",
       "selector": "0xfc6f7865",
       "signature": "collect((uint256,address,uint128,uint128))",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1623,7 +1627,7 @@
       "targetLabel": "DAI",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1635,7 +1639,7 @@
       "targetLabel": "USDT",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1647,7 +1651,7 @@
       "targetLabel": "Curve 3pool",
       "selector": "0x4515cef3",
       "signature": "add_liquidity(uint256[3],uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 0,
       "unconditionalLeaf": true,
@@ -1659,7 +1663,7 @@
       "targetLabel": "Curve 3pool",
       "selector": "0xecb586a5",
       "signature": "remove_liquidity(uint256,uint256[3])",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 0,
       "unconditionalLeaf": true,
@@ -1671,7 +1675,7 @@
       "targetLabel": "3Crv",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1683,7 +1687,7 @@
       "targetLabel": "Curve 3pool gauge",
       "selector": "0xb6b55f25",
       "signature": "deposit(uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 0,
       "unconditionalLeaf": true,
@@ -1695,7 +1699,7 @@
       "targetLabel": "Curve 3pool gauge",
       "selector": "0x2e1a7d4d",
       "signature": "withdraw(uint256)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 0,
       "unconditionalLeaf": true,
@@ -1707,7 +1711,7 @@
       "targetLabel": "Curve CRV minter",
       "selector": "0x6a627842",
       "signature": "mint(address)",
-      "options": "Send",
+      "options": "None",
       "leafCount": 1,
       "conditionalLeafCount": 1,
       "unconditionalLeaf": false,
@@ -1741,9 +1745,9 @@
   ],
   "nav": {
     "quoteAsset": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "fundNav": 23617409531,
+    "fundNav": 32128943164,
     "stale": false,
-    "walletNet": 9499668559,
-    "sumOfNet": 23617409531
+    "walletNet": 18011202192,
+    "sumOfNet": 32128943164
   }
 }

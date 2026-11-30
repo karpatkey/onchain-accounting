@@ -248,8 +248,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
         vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, borrowId, _addr(USDC)));
         fc.removePosition(borrowId, _addr(USDC));
 
-        // Aave's max-repay debt rounds up by a unit; top the Safe up so repay-all can settle.
-        deal(USDC, safe, IERC20(USDC).balanceOf(safe) + 1e6);
+        deal(USDC, safe, 2_001e6);
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (_aavePool(), type(uint256).max)));
         uint256 gasRepay = _exec(
             roles, _aavePool(), abi.encodeCall(IAavePoolFork.repay, (USDC, type(uint256).max, 2, safe))

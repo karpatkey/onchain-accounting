@@ -2,15 +2,40 @@
 pragma solidity ^0.8;
 
 import {ConditionFlat, ExecutionOptions} from "poc/fundconfig/vendor/RolesV2.sol";
-import {Accounting, IPositionModule, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
+import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 import {CurvePoolLib} from "src/balances/MetaBalanceAdapters/curve/CurvePoolLib.sol";
+import {StaticCallLib} from "src/utils/StaticCallLib.sol";
+
+interface IERC20BalanceMin {
+    function balanceOf(address account) external view returns (uint256);
+}
+
+/// @notice Curve's GaugeController: `gauge_types` REVERTS for any gauge Curve DAO has not registered via
+///         `add_gauge`, so the call itself is the canonical membership proof (mainnet
+///         0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB).
+interface ICurveGaugeControllerMin {
+    function gauge_types(address gauge) external view returns (int128);
+}
+
+/// @notice Curve Minter: `minted(account, gauge)` is the CRV already claimed out of the gauge.
+interface ICurveMinterMin {
+    function minted(address account, address gauge) external view returns (uint256);
+}
+
+/// @notice LiquidityGauge V2+: `integrate_fraction(account)` is the total CRV accrued (claimed + unclaimed).
+interface ICurveGaugeRewardsMin {
+    function integrate_fraction(address account) external view returns (uint256);
+}
 
 /// @notice Position module for one Curve gauge (`CurveGaugesMetaBalanceAdapter`).
-/// @dev Instance = gauge address widened to bytes32. Covers the staked LP leg: approve the pool LP to the gauge,
-///      `deposit`, `withdraw`, and the CRV claim via the CRV Minter's `mint(gauge)` (the legacy 3pool gauge has no `claim_rewards()`). The staked LP and CRV/extra rewards are valued by the gauge adapter
-///      (`Staking` coin legs, `Rewards` legs). This is a separate position from `CurvePoolModule` (wallet LP): the
-///      two legs have different coordinates and adapters, so one product spans two declared positions.
+/// @dev Instance = gauge address widened to bytes32, verified against Curve's canonical on-chain state: the
+///      GaugeController must know the gauge (`gauge_types` answers instead of reverting) and the gauge must
+///      expose an LP token (`CurvePoolLib.gaugeLpToken`). Covers the staked LP leg: approve the pool LP to the
+///      gauge, `deposit`, `withdraw`, and the CRV claim via the CRV Minter's `mint(gauge)` (the legacy 3pool
+///      gauge has no `claim_rewards()`). The staked LP and CRV/extra rewards are valued by the gauge adapter
+///      (`Staking` coin legs, `Rewards` legs). This is a separate position from `CurvePoolModule` (wallet LP):
+///      the two legs have different coordinates and adapters, so one product spans two declared positions.
 ///      Amounts are unconstrained (empty conditions = allow-function).
 contract CurveGaugeModule is IPositionModule {
     error InvalidInstance(bytes32 instance);
@@ -32,8 +57,12 @@ contract CurveGaugeModule is IPositionModule {
     /// @notice Meta adapter that values this module's positions.
     address public immutable ADAPTER;
 
-    constructor(address adapter_) {
+    /// @notice Curve GaugeController that canonically registers gauges.
+    address public immutable GAUGE_CONTROLLER;
+
+    constructor(address adapter_, address gaugeController_) {
         ADAPTER = adapter_;
+        GAUGE_CONTROLLER = gaugeController_;
     }
 
     /// @inheritdoc IPositionModule
@@ -57,31 +86,47 @@ contract CurveGaugeModule is IPositionModule {
             target: lp,
             selector: SEL_APPROVE,
             conditions: Cond.t2(Cond.equalTo(gauge), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[1] = PermissionLeaf({
             target: gauge,
             selector: SEL_DEPOSIT,
             conditions: unconstrained,
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[2] = PermissionLeaf({
             target: gauge,
             selector: SEL_WITHDRAW,
             conditions: unconstrained,
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[3] = PermissionLeaf({
             target: CRV_MINTER,
             selector: SEL_MINT,
             conditions: Cond.t1(Cond.equalTo(gauge)),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
     }
 
     /// @inheritdoc IPositionModule
     function accounting(bytes32 instance) external view returns (Accounting memory) {
-        return Accounting({adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0)});
+        return Accounting({adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both});
+    }
+
+    /// @inheritdoc IPositionModule
+    /// @dev Strict: staked LP is the gauge's own `balanceOf`; unclaimed CRV is the same lower bound the gauge
+    ///      adapter uses (`integrate_fraction − minter.minted`). If the reward reads fail, the position's
+    ///      reward state is UNKNOWN, and unknown cannot read as empty — the read reverts.
+    function hasHolding(bytes32 instance, address account) external view returns (bool) {
+        address gauge = _gauge(instance);
+        if (IERC20BalanceMin(gauge).balanceOf(account) != 0) return true;
+        (bool okFrac, bytes memory fracRet) =
+            gauge.staticcall(abi.encodeWithSelector(ICurveGaugeRewardsMin.integrate_fraction.selector, account));
+        if (!okFrac || fracRet.length < 32) revert InvalidInstance(instance);
+        (bool okMinted, bytes memory mintedRet) =
+            CRV_MINTER.staticcall(abi.encodeWithSelector(ICurveMinterMin.minted.selector, account, gauge));
+        if (!okMinted || mintedRet.length < 32) revert InvalidInstance(instance);
+        return abi.decode(fracRet, (uint256)) > abi.decode(mintedRet, (uint256));
     }
 
     /// @inheritdoc IPositionModule
@@ -94,6 +139,11 @@ contract CurveGaugeModule is IPositionModule {
     function _gauge(bytes32 instance) private view returns (address gauge) {
         if (uint256(instance) >> 160 != 0) revert InvalidInstance(instance);
         gauge = address(uint160(uint256(instance)));
+        // `gauge_types` reverts for gauges the Curve DAO has not registered; a guarded staticcall maps that to
+        // the module's own error rather than a raw Vyper raise.
+        (bool ok, bytes memory ret) =
+            GAUGE_CONTROLLER.staticcall(abi.encodeWithSelector(ICurveGaugeControllerMin.gauge_types.selector, gauge));
+        if (!ok || ret.length < 32) revert InvalidInstance(instance);
         if (CurvePoolLib.gaugeLpToken(gauge) == address(0)) revert InvalidInstance(instance);
     }
 }

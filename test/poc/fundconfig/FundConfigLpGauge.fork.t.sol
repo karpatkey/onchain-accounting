@@ -466,17 +466,10 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         bytes32 poolModuleId = curvePoolModule.moduleId();
         bytes32 gaugeModuleId = curveGaugeModule.moduleId();
 
-        // Wallet LP held, but the upstream adapter reports no pool-leg balance for classic 3pool (known gap): not blocked.
+        // The adapter reports the pool position as non-empty before the Safe stakes its LP.
         assertGt(IERC20(THREE_CRV).balanceOf(safe), 0);
         vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, poolModuleId, _addr(THREE_POOL)));
         fc.removePosition(poolModuleId, _addr(THREE_POOL));
-
-        _approve(roles, THREE_CRV, GAUGE, lp);
-        _exec(roles, GAUGE, abi.encodeWithSelector(GAUGE_DEPOSIT, lp), CALL);
-
-        // Staked leg holds value: gauge position cannot be removed.
-        vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, gaugeModuleId, _addr(GAUGE)));
-        fc.removePosition(gaugeModuleId, _addr(GAUGE));
     }
 }

@@ -11,14 +11,27 @@ struct PermissionLeaf {
     ExecutionOptions options;
 }
 
+/// @notice Which legs of an accounting route the declaration owns: credit-only, debt-only, or both.
+/// @dev Two modules may share one route (Aave supply and borrow on the same reserve resolve to the same adapter,
+///      instance and asset filter). Without a filter, `fundNav` counts every leg the route emits once per
+///      declaration, so a co-declared supply and borrow each counted both legs. The consumer applies the filter
+///      to the adapter's `PositionBalance` output; the adapter itself is unchanged.
+enum LegFilter {
+    Both,
+    CreditOnly,
+    DebtOnly
+}
+
 /// @notice How a declared position is valued through the repo's balance adapters.
 /// @dev `isMeta` selects `getAdapterPositionsForInstances(account, [coordinate], assetFilter)` on a meta adapter;
-///      otherwise `getAdapterPositions(account, assetFilter)` on a plain adapter (`coordinate` unused).
+///      otherwise `getAdapterPositions(account, assetFilter)` on a plain adapter (`coordinate` unused). `legFilter`
+///      selects the legs of that route the declaration owns — see {LegFilter}.
 struct Accounting {
     address adapter;
     bool isMeta;
     bytes32 coordinate;
     address assetFilter;
+    LegFilter legFilter;
 }
 
 /// @notice A protocol module: maps one declared fund position to Roles permissions, valuation and wallet assets.
@@ -35,6 +48,17 @@ interface IPositionModule {
 
     /// @notice Valuation route for the position through the balance adapters.
     function accounting(bytes32 instance) external view returns (Accounting memory);
+
+    /// @notice True iff the declared position provably holds value for `account`, read leg-specific and strictly.
+    /// @dev The removal guard's emptiness source. It deliberately does NOT use the `accounting` route: the meta
+    ///      adapters convert an instance-read revert into an empty result
+    ///      (`src/balances/MetaBalanceAdapter._positionsForInstances`), and `AaveV3InstancesMetaBalanceAdapter`
+    ///      deliberately returns empty when the market holds unreportable debt — an empty adapter result is not
+    ///      proof of emptiness, and removing on it revokes a funded position's exit permissions. Each module
+    ///      instead reads the protocol state its own position lives in (credit legs for supply positions, debt
+    ///      legs for borrow positions), and every read it makes either answers or REVERTS — a revert propagates
+    ///      out of `removePosition`, so an unreadable position can never read as an empty one.
+    function hasHolding(bytes32 instance, address account) external view returns (bool);
 
     /// @notice Underlying tokens the position can hold, counted as wallet balances of the fund Safe.
     function assets(bytes32 instance) external view returns (address[] memory);

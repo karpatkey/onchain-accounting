@@ -340,3 +340,12 @@ contract FundConfigForkTest is TestEnvConfigurator {
         _exec(roles, safe, abi.encodeCall(ISafeFork.enableModule, (makeAddr("attacker"))), CALL);
     }
 }
+
+contract MockPermissionToken {
+    function approve(address, uint256) external pure returns (bool) {
+        return true;
+    }
+    function balanceOf(address) external pure returns (uint256) {
+        return 0;
+    }
+}

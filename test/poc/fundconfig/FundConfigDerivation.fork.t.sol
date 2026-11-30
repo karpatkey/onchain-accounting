@@ -117,6 +117,8 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
     address internal constant USDT = 0xdAC17F958D2ee523a2206206994597C13D831ec7;
     address internal constant MORPHO_VAULT = 0xe108fbc04852B5df72f9E44d7C29F47e7A993aDd;
     address internal constant MORPHO_ADAPTER = 0x72a012B30b240458C3f79fd20E5c2A907d77e54f;
+    address internal constant META_MORPHO_FACTORY = 0x1897A8997241C1cD4bD0698647e4EB7213535c24;
+    address internal constant VAULT_V2_FACTORY = 0xA1D94F746dEfa1928926b84fB2596c06926C0405;
     address internal constant AAVE_DATA_PROVIDER = 0x7B4EB56E7CD4b454BA8ff71E4518426369a138a3;
     address internal constant AAVE_ADAPTER = 0xa1b3c695A768A6Ce571fF699F463224CB32260C1;
     address internal constant ETHERFI_ADAPTER = 0xd074FAf8D8f2909BE3E6D51c219916065c5d870A;
@@ -138,6 +140,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
     address internal constant SWAP_ROUTER02 = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
     address internal constant CURVE_POOL_ADAPTER = 0x4c25B00401d28d5F6FC65a7Af8386b239FA5e735;
     address internal constant CURVE_GAUGE_ADAPTER = 0xC0c22b89E9cC80a3891dF0ceF1e81b78b865F646;
+    address internal constant CURVE_GAUGE_CONTROLLER = 0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB;
     address internal constant THREE_POOL = 0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7;
     address internal constant THREE_CRV = 0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490;
     address internal constant GAUGE = 0xbFcF63294aD7105dEa65aA58F8AE5BE2D9d0952A;
@@ -177,7 +180,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         manager = makeAddr("manager");
 
         registry = new ModuleRegistry(address(this));
-        morpho = new MorphoVaultModule(MORPHO_ADAPTER);
+        morpho = new MorphoVaultModule(MORPHO_ADAPTER, META_MORPHO_FACTORY, VAULT_V2_FACTORY);
         aaveSupply = new AaveV3Module(keccak256("aave-v3-supply"), AAVE_DATA_PROVIDER, AAVE_ADAPTER);
         aaveBorrow = new AaveV3BorrowModule(keccak256("aave-v3-borrow"), AAVE_DATA_PROVIDER, AAVE_ADAPTER);
         swap = new SwapModule(
@@ -185,7 +188,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         );
         uniLp = new UniswapV3LpModule(UNI_ADAPTER, NPM, UNIV3_FACTORY);
         curvePool = new CurvePoolModule(CURVE_POOL_ADAPTER);
-        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER);
+        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
         etherfi = new EtherFiAssistedModule(ETHERFI_ASSISTANT, ETHERFI_ADAPTER);
 
         registry.register(morpho);
@@ -212,8 +215,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         deal(WETH, safe, 3 ether);
         _fundPositions(safe, roles);
 
-        (string memory json, int256 positionSum, int256 navValue, bool navStale) =
-            _document(safe, fc, roles, decls);
+        (string memory json, int256 positionSum, int256 navValue, bool navStale) = _document(safe, fc, roles, decls);
         assertEq(navValue, positionSum);
         vm.writeJson(json, OUT_PATH);
         assertFalse(navStale);
@@ -223,14 +225,50 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
 
     function _declarations() internal view returns (Decl[] memory d) {
         d = new Decl[](8);
-        d[0] = Decl(IPositionModule(address(morpho)), _addr(MORPHO_VAULT), "MorphoVaultModule", "kpk_USDC_Prime", "morpho-vault");
-        d[1] = Decl(IPositionModule(address(aaveSupply)), _addr(WETH), "AaveV3Module", "Aave V3 WETH supply (collateral)", "aave-v3-supply");
-        d[2] = Decl(IPositionModule(address(aaveBorrow)), _addr(USDC), "AaveV3BorrowModule", "Aave V3 USDC borrow", "aave-v3-borrow");
-        d[3] = Decl(IPositionModule(address(swap)), _addr(POOL_500), "SwapModule", "Uniswap V3 USDC/WETH 0.05% swap", "uniswap-v3-swap");
-        d[4] = Decl(IPositionModule(address(uniLp)), _addr(POOL_500), "UniswapV3LpModule", "Uniswap V3 USDC/WETH 0.05% LP", "uniswap-v3-lp");
-        d[5] = Decl(IPositionModule(address(curvePool)), _addr(THREE_POOL), "CurvePoolModule", "Curve 3pool", "curve-pool");
-        d[6] = Decl(IPositionModule(address(curveGauge)), _addr(GAUGE), "CurveGaugeModule", "Curve 3pool gauge", "curve-gauge");
-        d[7] = Decl(IPositionModule(address(etherfi)), _addr(ETHERFI_ASSISTANT), "EtherFiAssistedModule", "EtherFi withdrawal assistant", "etherfi-assisted");
+        d[0] = Decl(
+            IPositionModule(address(morpho)), _addr(MORPHO_VAULT), "MorphoVaultModule", "kpk_USDC_Prime", "morpho-vault"
+        );
+        d[1] = Decl(
+            IPositionModule(address(aaveSupply)),
+            _addr(WETH),
+            "AaveV3Module",
+            "Aave V3 WETH supply (collateral)",
+            "aave-v3-supply"
+        );
+        d[2] = Decl(
+            IPositionModule(address(aaveBorrow)),
+            _addr(USDC),
+            "AaveV3BorrowModule",
+            "Aave V3 USDC borrow",
+            "aave-v3-borrow"
+        );
+        d[3] = Decl(
+            IPositionModule(address(swap)),
+            _addr(POOL_500),
+            "SwapModule",
+            "Uniswap V3 USDC/WETH 0.05% swap",
+            "uniswap-v3-swap"
+        );
+        d[4] = Decl(
+            IPositionModule(address(uniLp)),
+            _addr(POOL_500),
+            "UniswapV3LpModule",
+            "Uniswap V3 USDC/WETH 0.05% LP",
+            "uniswap-v3-lp"
+        );
+        d[5] = Decl(
+            IPositionModule(address(curvePool)), _addr(THREE_POOL), "CurvePoolModule", "Curve 3pool", "curve-pool"
+        );
+        d[6] = Decl(
+            IPositionModule(address(curveGauge)), _addr(GAUGE), "CurveGaugeModule", "Curve 3pool gauge", "curve-gauge"
+        );
+        d[7] = Decl(
+            IPositionModule(address(etherfi)),
+            _addr(ETHERFI_ASSISTANT),
+            "EtherFiAssistedModule",
+            "EtherFi withdrawal assistant",
+            "etherfi-assisted"
+        );
     }
 
     function _fundPositions(address safe, IRolesV2 roles) internal {
@@ -260,7 +298,9 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         // Uniswap V3 LP: mint a USDC/WETH 0.05% position owned by the Safe.
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (NPM, type(uint256).max)), CALL);
         _exec(roles, WETH, abi.encodeCall(IERC20.approve, (NPM, type(uint256).max)), CALL);
-        _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.mint, (_mintParams(POOL_500, 500, safe))), CALL);
+        _exec(
+            roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.mint, (_mintParams(POOL_500, 500, safe))), CALL
+        );
 
         // Curve 3pool: add 1,000 USDC, then stake the 3Crv LP in the gauge.
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (THREE_POOL, 1000e6)), CALL);
@@ -529,9 +569,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         body = _add(body, _kv("leafCount", vm.toString(leafCount)));
         body = _add(body, _kv("conditionalLeafCount", vm.toString(conditionalCount)));
         body = _add(body, _kv("unconditionalLeaf", vm.toString(unconditional)));
-        body = _add(
-            body, _kv("roleCall", _q(unconditional ? "allowFunction" : "scopeFunction"))
-        );
+        body = _add(body, _kv("roleCall", _q(unconditional ? "allowFunction" : "scopeFunction")));
         string memory merge = unconditional ? "none" : (conditionalCount == 1 ? "single" : "or");
         body = _add(body, _kv("conditionMerge", _q(merge)));
         return _obj(body);
@@ -597,8 +635,7 @@ contract FundConfigDerivationForkTest is TestEnvConfigurator {
         address[] memory owners = new address[](1);
         owners[0] = safeOwner;
         bytes memory init = abi.encodeCall(
-            ISafeFork.setup,
-            (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
+            ISafeFork.setup, (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
         );
         safe = ISafeProxyFactoryFork(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_SINGLETON, init, saltNonce);
 

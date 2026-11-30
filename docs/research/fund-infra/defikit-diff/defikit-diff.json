@@ -15,10 +15,10 @@
     "fcVariants": 31,
     "dkVariants": 18,
     "status": {
-      "fc_looser": 12,
+      "identical": 12,
       "fc_only": 15,
       "different": 2,
-      "mixed": 2,
+      "fc_stricter": 2,
       "dk_only": 2
     },
     "matches": {
@@ -30,7 +30,7 @@
       "keys": 9
     },
     "optionsStatusOnMatched": {
-      "fc_looser": 16
+      "identical": 16
     },
     "dkOnlyBySource": {
       "aave_v3.deposit": 2
@@ -45,7 +45,7 @@
         "morphoVaults.deposit"
       ],
       "status": {
-        "fc_looser": 4
+        "identical": 4
       },
       "notCovered": null
     },
@@ -57,7 +57,7 @@
         "aave_v3.deposit"
       ],
       "status": {
-        "fc_looser": 3
+        "identical": 3
       },
       "notCovered": null
     },
@@ -69,7 +69,7 @@
         "aave_v3.borrow"
       ],
       "status": {
-        "fc_looser": 3
+        "identical": 3
       },
       "notCovered": null
     },
@@ -91,9 +91,9 @@
         "uniswap_v3.deposit"
       ],
       "status": {
-        "fc_looser": 2,
+        "identical": 2,
         "different": 2,
-        "mixed": 2
+        "fc_stricter": 2
       },
       "notCovered": null
     },
@@ -136,13 +136,13 @@
       "target": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -152,13 +152,13 @@
       "target": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "aave_v3.borrow",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -168,13 +168,13 @@
       "target": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -184,7 +184,7 @@
       "target": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Uniswap V3 SwapRouter02 exactInputSingle: DeFi Kit only has cowswap.swap (different target)"
     },
@@ -195,7 +195,7 @@
       "target": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool: no curve key in defi-kit/eth"
     },
@@ -206,13 +206,13 @@
       "target": "0xe108fbc04852b5df72f9e44d7c29f47e7a993add",
       "selector": "0x6e553f65",
       "signature": "deposit(uint256,address)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -222,13 +222,13 @@
       "target": "0xe108fbc04852b5df72f9e44d7c29f47e7a993add",
       "selector": "0xba087652",
       "signature": "redeem(uint256,address,address)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -238,13 +238,13 @@
       "target": "0xe108fbc04852b5df72f9e44d7c29f47e7a993add",
       "selector": "0xb460af94",
       "signature": "withdraw(uint256,address,address)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "morphoVaults.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -254,13 +254,13 @@
       "target": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "aave_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -270,13 +270,13 @@
       "target": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -286,7 +286,7 @@
       "target": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Uniswap V3 SwapRouter02 exactInputSingle: DeFi Kit only has cowswap.swap (different target)"
     },
@@ -297,13 +297,13 @@
       "target": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2",
       "selector": "0x617ba037",
       "signature": "supply(address,uint256,address,uint16)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "aave_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -313,13 +313,13 @@
       "target": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2",
       "selector": "0x69328dec",
       "signature": "withdraw(address,uint256,address)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "aave_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -329,13 +329,13 @@
       "target": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2",
       "selector": "0xa415bcad",
       "signature": "borrow(address,uint256,uint256,uint16,address)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "aave_v3.borrow",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -345,13 +345,13 @@
       "target": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2",
       "selector": "0x573ade81",
       "signature": "repay(address,uint256,uint256,address)",
-      "fcOptions": "Send",
-      "status": "fc_looser",
+      "fcOptions": "None",
+      "status": "identical",
       "match": "exact",
       "treeIdentical": true,
       "dkSource": "aave_v3.borrow",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": []
     },
     {
@@ -361,7 +361,7 @@
       "target": "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45",
       "selector": "0x04e45aaf",
       "signature": "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Uniswap V3 SwapRouter02 exactInputSingle: DeFi Kit only has cowswap.swap (different target)"
     },
@@ -372,7 +372,7 @@
       "target": "0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45",
       "selector": "0x04e45aaf",
       "signature": "exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Uniswap V3 SwapRouter02 exactInputSingle: DeFi Kit only has cowswap.swap (different target)"
     },
@@ -383,13 +383,13 @@
       "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
       "selector": "0x88316456",
       "signature": "mint((address,address,uint24,int24,int24,uint256,uint256,uint256,uint256,address,uint256))",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "different",
       "match": "residual",
       "treeIdentical": false,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": [
         {
           "path": "root.0.0",
@@ -412,13 +412,13 @@
       "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
       "selector": "0x219f5d17",
       "signature": "increaseLiquidity((uint256,uint256,uint256,uint256,uint256,uint256))",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "different",
       "match": "residual",
       "treeIdentical": false,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": [
         {
           "path": "root.0.0",
@@ -435,13 +435,13 @@
       "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
       "selector": "0x0c49ccbe",
       "signature": "decreaseLiquidity((uint256,uint128,uint256,uint256,uint256))",
-      "fcOptions": "Send",
-      "status": "mixed",
+      "fcOptions": "None",
+      "status": "fc_stricter",
       "match": "residual",
       "treeIdentical": false,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": [
         {
           "path": "root",
@@ -458,13 +458,13 @@
       "target": "0xc36442b4a4522e871399cd717abdd847ab11fe88",
       "selector": "0xfc6f7865",
       "signature": "collect((uint256,address,uint128,uint128))",
-      "fcOptions": "Send",
-      "status": "mixed",
+      "fcOptions": "None",
+      "status": "fc_stricter",
       "match": "residual",
       "treeIdentical": false,
       "dkSource": "uniswap_v3.deposit",
       "dkOptions": "None",
-      "optionsStatus": "fc_looser",
+      "optionsStatus": "identical",
       "paramDiffs": [
         {
           "path": "root.0.0",
@@ -481,7 +481,7 @@
       "target": "0x6b175474e89094c44da98b954eedeac495271d0f",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool: no curve key in defi-kit/eth"
     },
@@ -492,7 +492,7 @@
       "target": "0xdac17f958d2ee523a2206206994597c13d831ec7",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool: no curve key in defi-kit/eth"
     },
@@ -503,7 +503,7 @@
       "target": "0xbebc44782c7db0a1a60cb6fe97d0b483032ff1c7",
       "selector": "0x4515cef3",
       "signature": "add_liquidity(uint256[3],uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool: no curve key in defi-kit/eth"
     },
@@ -514,7 +514,7 @@
       "target": "0xbebc44782c7db0a1a60cb6fe97d0b483032ff1c7",
       "selector": "0xecb586a5",
       "signature": "remove_liquidity(uint256,uint256[3])",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool: no curve key in defi-kit/eth"
     },
@@ -525,7 +525,7 @@
       "target": "0x6c3f90f043a72fa612cbac8115ee7e52bde6e490",
       "selector": "0x095ea7b3",
       "signature": "approve(address,uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool gauge + CRV minter: no curve key in defi-kit/eth"
     },
@@ -536,7 +536,7 @@
       "target": "0xbfcf63294ad7105dea65aa58f8ae5be2d9d0952a",
       "selector": "0xb6b55f25",
       "signature": "deposit(uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool gauge + CRV minter: no curve key in defi-kit/eth"
     },
@@ -547,7 +547,7 @@
       "target": "0xbfcf63294ad7105dea65aa58f8ae5be2d9d0952a",
       "selector": "0x2e1a7d4d",
       "signature": "withdraw(uint256)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool gauge + CRV minter: no curve key in defi-kit/eth"
     },
@@ -558,7 +558,7 @@
       "target": "0xd061d61a4d941c39e5453435b6345dc261c2fce0",
       "selector": "0x6a627842",
       "signature": "mint(address)",
-      "fcOptions": "Send",
+      "fcOptions": "None",
       "status": "fc_only",
       "reason": "Curve 3pool gauge + CRV minter: no curve key in defi-kit/eth"
     },

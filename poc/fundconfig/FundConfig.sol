@@ -2,12 +2,13 @@
 pragma solidity ^0.8;
 
 import {ConditionFlat, ExecutionOptions, IModuleProxyFactory, IRolesV2} from "poc/fundconfig/vendor/RolesV2.sol";
-import {Accounting, IPositionModule, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
+import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {ModuleRegistry} from "poc/fundconfig/ModuleRegistry.sol";
 import {PermissionMerge} from "poc/fundconfig/PermissionMerge.sol";
 import {IBalanceAdapter} from "src/balances/IBalanceAdapter.sol";
 import {IMetaBalanceAdapter} from "src/balances/IMetaBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {IPrices} from "src/prices/IPrices.sol";
 
 interface IERC20Min {
     function balanceOf(address account) external view returns (uint256);
@@ -23,6 +24,7 @@ contract FundConfig {
     error UnknownPosition(bytes32 moduleId, bytes32 instance);
     error PositionExists(bytes32 moduleId, bytes32 instance);
     error PositionNotEmpty(bytes32 moduleId, bytes32 instance);
+    error WalletAssetNotEmpty(bytes32 moduleId, bytes32 instance, address asset);
     error OptionsMismatch(address target, bytes4 selector);
 
     /// @notice A declared position: its registered module id and its coordinate. The module is resolved through
@@ -62,6 +64,13 @@ contract FundConfig {
 
     /// @dev `keccak256(moduleId, instance)` -> index + 1 into `_positions` (0 = absent).
     mapping(bytes32 => uint256) private _indexPlusOne;
+
+    /// @dev `keccak256(moduleId, instance)` -> the permission leaves installed at `addPosition`.
+    ///      Removal merges and revokes from THIS set, not from a fresh `module.permissions(instance)`: the
+    ///      modules derive leaves from live protocol state, and if that state drifts after the declaration
+    ///      (a vault's reported asset, an Aave provider's pool), re-deriving at removal would rewrite the new
+    ///      keys and leave the old Roles permissions active after the position is gone.
+    mapping(bytes32 => PermissionLeaf[]) private _leaves;
 
     modifier onlyCurator() {
         if (msg.sender != CURATOR) revert NotCurator();
@@ -116,6 +125,9 @@ contract FundConfig {
 
         _positions.push(Declared({moduleId: moduleId, instance: instance}));
         _indexPlusOne[id] = _positions.length;
+        for (uint256 i; i < added.length; ++i) {
+            _leaves[id].push(added[i]);
+        }
         emit PositionAdded(moduleId, instance);
 
         for (uint256 i; i < added.length; ++i) {
@@ -139,12 +151,17 @@ contract FundConfig {
         if (idx == 0) revert UnknownPosition(moduleId, instance);
 
         IPositionModule module = REGISTRY.moduleOf(moduleId);
-        INAVCalculator.PositionBalance[] memory balances = _balances(module, instance);
-        for (uint256 i; i < balances.length; ++i) {
-            if (balances[i].amount != 0) revert PositionNotEmpty(moduleId, instance);
-        }
+        // Strict emptiness, leg-specific, via the module's protocol-native read — NOT the accounting route.
+        // The meta adapters catch an instance-read revert and return empty
+        // (`src/balances/MetaBalanceAdapter._positionsForInstances`), and `AaveV3InstancesMetaBalanceAdapter`
+        // deliberately returns empty when the market holds unreportable debt, so an empty adapter result is
+        // not proof of emptiness; `hasHolding` reverts on any read it cannot complete. Unlike `_balances`
+        // (fail-open valuation, matching production NAV semantics), a removal is a safety decision and must
+        // fail closed.
+        if (module.hasHolding(instance, AVATAR)) revert PositionNotEmpty(moduleId, instance);
+        _requireWalletAssetsCleared(module, instance);
 
-        PermissionLeaf[] memory removed = module.permissions(instance);
+        PermissionLeaf[] memory removed = _leaves[id];
 
         uint256 last = _positions.length - 1;
         if (idx - 1 != last) {
@@ -154,6 +171,7 @@ contract FundConfig {
         }
         _positions.pop();
         delete _indexPlusOne[id];
+        delete _leaves[id];
         emit PositionRemoved(moduleId, instance);
 
         PermissionLeaf[] memory remaining = _allLeaves();
@@ -269,12 +287,14 @@ contract FundConfig {
         return REGISTRY.moduleOf(_positions[i].moduleId);
     }
 
-    /// @dev Every declared position's leaves, flattened in storage order.
+    /// @dev Every declared position's INSTALLED leaves, flattened in storage order. Read from the persisted
+    ///      per-declaration set, not re-derived from the modules: the set that merges and unmerges must be the
+    ///      set that was written, even if a module's current-state answer has drifted since the declaration.
     function _allLeaves() internal view returns (PermissionLeaf[] memory out) {
         PermissionLeaf[][] memory perPosition = new PermissionLeaf[][](_positions.length);
         uint256 total;
         for (uint256 i; i < _positions.length; ++i) {
-            perPosition[i] = _moduleAt(i).permissions(_positions[i].instance);
+            perPosition[i] = _leaves[keccak256(abi.encode(_positions[i].moduleId, _positions[i].instance))];
             total += perPosition[i].length;
         }
 
@@ -325,19 +345,76 @@ contract FundConfig {
         return true;
     }
 
-    /// @dev Adapter positions for one declared position, valued through its accounting route.
+    /// @dev Adapter positions for one declared position, valued through its accounting route and reduced to
+    ///      the legs the declaration owns. Two modules may share one route (Aave supply and borrow on the same
+    ///      reserve resolve identically), so `fundNav` counts each leg only for the declaration that owns it.
+    ///      This read stays at the adapter level — fail-open like production NAV — because `fundNav` is a
+    ///      valuation read, not a safety decision; the removal guard's strict path is `hasHolding`.
     function _balances(IPositionModule module, bytes32 instance)
         internal
         view
         returns (INAVCalculator.PositionBalance[] memory)
     {
         Accounting memory a = module.accounting(instance);
+        INAVCalculator.PositionBalance[] memory raw;
         if (a.isMeta) {
             bytes32[] memory instances = new bytes32[](1);
             instances[0] = a.coordinate;
-            return IMetaBalanceAdapter(a.adapter).getAdapterPositionsForInstances(AVATAR, instances, a.assetFilter);
+            raw = IMetaBalanceAdapter(a.adapter).getAdapterPositionsForInstances(AVATAR, instances, a.assetFilter);
+        } else {
+            raw = IBalanceAdapter(a.adapter).getAdapterPositions(AVATAR, a.assetFilter);
         }
-        return IBalanceAdapter(a.adapter).getAdapterPositions(AVATAR, a.assetFilter);
+        if (a.legFilter == LegFilter.Both) return raw;
+
+        uint256 n;
+        for (uint256 i; i < raw.length; ++i) {
+            bool debt = raw[i].isDebt;
+            if (a.legFilter == LegFilter.CreditOnly ? debt : !debt) continue;
+            ++n;
+        }
+        INAVCalculator.PositionBalance[] memory kept = new INAVCalculator.PositionBalance[](n);
+        uint256 k;
+        for (uint256 i; i < raw.length; ++i) {
+            bool debt = raw[i].isDebt;
+            if (a.legFilter == LegFilter.CreditOnly ? debt : !debt) continue;
+            kept[k++] = raw[i];
+        }
+        return kept;
+    }
+
+    /// @dev Wallet coverage on removal: dropping the last declaration that lists an asset must not silently
+    ///      drop the Safe's held balance of that asset from NAV (e.g. a swap's output token still held). Every
+    ///      asset losing its last declaration here must have a zero Safe balance — native ETH included.
+    function _requireWalletAssetsCleared(IPositionModule module, bytes32 instance) internal view {
+        address[] memory removedAssets = module.assets(instance);
+        if (removedAssets.length == 0) return;
+
+        bytes32 removedModuleId = module.moduleId();
+        uint256 cap;
+        address[][] memory perRemaining = new address[][](_positions.length - 1);
+        for (uint256 i; i < _positions.length; ++i) {
+            if (_positions[i].moduleId == removedModuleId && _positions[i].instance == instance) continue;
+            perRemaining[cap] = _moduleAt(i).assets(_positions[i].instance);
+            ++cap;
+        }
+
+        for (uint256 r; r < removedAssets.length; ++r) {
+            address token = removedAssets[r];
+            bool stillDeclared;
+            for (uint256 i; i < cap; ++i) {
+                address[] memory assets = perRemaining[i];
+                for (uint256 j; j < assets.length; ++j) {
+                    if (assets[j] == token) {
+                        stillDeclared = true;
+                        break;
+                    }
+                }
+                if (stillDeclared) break;
+            }
+            if (stillDeclared) continue;
+            uint256 bal = token == NATIVE_ETH ? AVATAR.balance : IERC20Min(token).balanceOf(AVATAR);
+            if (bal != 0) revert WalletAssetNotEmpty(module.moduleId(), instance, token);
+        }
     }
 
     /// @dev Deduplicated union of `assets()` across declared positions.
@@ -371,12 +448,18 @@ contract FundConfig {
         }
     }
 
-    /// @dev Prices `amount` of `asset` in `quoteAsset`.
+    /// @dev Prices `amount` of `asset` in `quoteAsset`, surfacing staleness for BOTH sides.
+    ///      `calculateValue` reports only the quote asset's stale flag and silently drops the priced asset's
+    ///      own (`src/prices/PriceFeedLib.calculateValue`): with a fresh quote, a stale debt feed contributed
+    ///      zero yet read as healthy. `latestPrice` runs the same feed selection, so its stale flag is exactly
+    ///      the one `calculateValue` discards.
     function _price(address asset, uint256 amount, address quoteAsset) internal view returns (int256, bool) {
         address[] memory assets = new address[](1);
         assets[0] = asset;
         uint256[] memory amounts = new uint256[](1);
         amounts[0] = amount;
-        return NAV_CALCULATOR.calculateValue(assets, amounts, quoteAsset);
+        (int256 value, bool quoteStale) = NAV_CALCULATOR.calculateValue(assets, amounts, quoteAsset);
+        (,, bool assetStale,) = IPrices(address(NAV_CALCULATOR)).latestPrice(asset);
+        return (value, quoteStale || assetStale);
     }
 }

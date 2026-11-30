@@ -2,11 +2,13 @@
 pragma solidity ^0.8;
 
 import {ConditionFlat, ExecutionOptions, ParameterType, Op} from "poc/fundconfig/vendor/RolesV2.sol";
-import {Accounting, IPositionModule, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
+import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 
 interface INonfungiblePositionManagerMin {
     function ownerOf(uint256 tokenId) external view returns (address);
+    function balanceOf(address owner) external view returns (uint256);
+    function tokenOfOwnerByIndex(address owner, uint256 index) external view returns (uint256);
     function positions(uint256 tokenId)
         external
         view
@@ -29,7 +31,10 @@ interface IRolesAvatarMin {
 }
 
 /// @notice Position module for Uniswap V3 LP NFTs of one pool (`UniswapV3PoolsMetaBalanceAdapter`).
-/// @dev Instance = pool address widened to bytes32. The module is also the Roles v2 `Custom` condition that binds
+/// @dev Instance = pool address widened to bytes32, verified against the canonical Uniswap V3 factory:
+///      `token0`/`token1`/`fee` are resolved FROM the declared pool and `FACTORY.getPool` must return the pool
+///      itself (the same check `SwapModule` applies), so a look-alike that self-reports a real `factory()` or a
+///      real pool's pair cannot be declared. The module is also the Roles v2 `Custom` condition that binds
 ///      an existing tokenId to the fund: `ownerOf(tokenId) == avatar` AND the token's pool (from `positions`, via
 ///      `factory.getPool`) is this instance's pool. The pool binding rides in the 12-byte `extra` of the compValue
 ///      (`bytes12(uint96(uint160(pool)))`): a 20-byte pool address does not fit, and the low 96 bits are checked
@@ -44,7 +49,8 @@ contract UniswapV3LpModule is IPositionModule {
         bytes4(keccak256("mint((address,address,uint24,int24,int24,uint256,uint256,uint256,uint256,address,uint256))"));
     bytes4 private constant SEL_INCREASE =
         bytes4(keccak256("increaseLiquidity((uint256,uint256,uint256,uint256,uint256,uint256))"));
-    bytes4 private constant SEL_DECREASE = bytes4(keccak256("decreaseLiquidity((uint256,uint128,uint256,uint256,uint256))"));
+    bytes4 private constant SEL_DECREASE =
+        bytes4(keccak256("decreaseLiquidity((uint256,uint128,uint256,uint256,uint256))"));
     bytes4 private constant SEL_COLLECT = bytes4(keccak256("collect((uint256,address,uint128,uint128))"));
 
     /// @dev Roles v2 `Operator.Custom` (CoreTypes.sol, index 22); not exported by vendor/RolesV2.sol.
@@ -86,43 +92,62 @@ contract UniswapV3LpModule is IPositionModule {
             target: t0,
             selector: SEL_APPROVE,
             conditions: Cond.t2(Cond.equalTo(NPM), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[1] = PermissionLeaf({
             target: t1,
             selector: SEL_APPROVE,
             conditions: Cond.t2(Cond.equalTo(NPM), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[2] = PermissionLeaf({
             target: NPM,
             selector: SEL_MINT,
             conditions: _tuple(_mintFields(t0, t1, fee)),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[3] = PermissionLeaf({
             target: NPM,
             selector: SEL_INCREASE,
             conditions: _tuple(_customFirst(binding, 5)),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[4] = PermissionLeaf({
             target: NPM,
             selector: SEL_DECREASE,
             conditions: _tuple(_customFirst(binding, 4)),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[5] = PermissionLeaf({
             target: NPM,
             selector: SEL_COLLECT,
             conditions: _tuple(_collectFields(binding)),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
     }
 
     /// @inheritdoc IPositionModule
     function accounting(bytes32 instance) external view returns (Accounting memory) {
-        return Accounting({adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0)});
+        return Accounting({
+            adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both
+        });
+    }
+
+    /// @inheritdoc IPositionModule
+    /// @dev Strict: the Safe's LP NFTs are enumerated through the NonfungiblePositionManager's own
+    ///      ERC721Enumerable index, and each token is bound to this instance's pool the same way the Custom
+    ///      condition binds calls. A failing enumeration reverts instead of reading as empty.
+    function hasHolding(bytes32 instance, address account) external view returns (bool) {
+        address pool = _pool(instance);
+        bytes12 binding = _poolExtra(pool);
+        uint256 balance = INonfungiblePositionManagerMin(NPM).balanceOf(account);
+        for (uint256 i; i < balance; ++i) {
+            uint256 tokenId = INonfungiblePositionManagerMin(NPM).tokenOfOwnerByIndex(account, i);
+            (,, address t0, address t1, uint24 fee,,,,,,,) = INonfungiblePositionManagerMin(NPM).positions(tokenId);
+            address tokenPool = IUniswapV3FactoryMin(FACTORY).getPool(t0, t1, fee);
+            if (tokenPool != address(0) && _poolExtra(tokenPool) == binding) return true;
+        }
+        return false;
     }
 
     /// @inheritdoc IPositionModule
@@ -158,7 +183,16 @@ contract UniswapV3LpModule is IPositionModule {
     function _pool(bytes32 instance) internal view returns (address pool) {
         if (uint256(instance) >> 160 != 0) revert InvalidInstance(instance);
         pool = address(uint160(uint256(instance)));
-        if (IUniswapV3PoolMin(pool).factory() != FACTORY) revert InvalidInstance(instance);
+        (address t0, address t1, uint24 fee) = _pair(pool);
+        if (IUniswapV3FactoryMin(FACTORY).getPool(t0, t1, fee) != pool) revert InvalidInstance(instance);
+    }
+
+    /// @dev The pool's own state fixes the pair and fee; `token0`/`token1`/`fee` are plain storage reads on a
+    ///      real Uniswap V3 pool, so a non-pool address reverts here rather than answering a fake pair.
+    function _pair(address pool) internal view returns (address t0, address t1, uint24 fee) {
+        t0 = IUniswapV3PoolMin(pool).token0();
+        t1 = IUniswapV3PoolMin(pool).token1();
+        fee = IUniswapV3PoolMin(pool).fee();
     }
 
     function _poolExtra(address pool) internal pure returns (bytes12) {

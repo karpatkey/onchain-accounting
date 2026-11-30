@@ -25,7 +25,7 @@ Counts (from `out/permission-validation/*.json`, assembled into `permission-vali
 |---|---|---|---|
 | positive | 31 | 0 | Accepted 31 |
 | words | 66 | 0 | ParameterNotAllowed 33, OrViolation 30, CustomConditionViolation 3 |
-| options | 60 | 0 | Accepted 29, DelegateCallNotAllowed 29, SendNotAllowed 2 |
+| options | 60 | 0 | DelegateCallNotAllowed 29, SendNotAllowed 31 |
 | undeclared | 62 | 0 | FunctionNotAllowed 31, TargetAddressNotAllowed 31 |
 | removal | 20 | 0 | Accepted 13, TargetAddressNotAllowed 4, ParameterNotAllowed 2, OrViolation 1 |
 | **Total** | **239** | **0** | |
@@ -64,7 +64,7 @@ Counts (from `out/permission-validation/*.json`, assembled into `permission-vali
 
 - **positive:** every derived leaf, called with its in-policy calldata, is `Accepted`. This covers the unconditional wildcard keys (Curve gauge `deposit`, EtherFi `requestWithdraw` / `claimWithdraw`).
 - **words:** each constrained word has its negative mutation rejected with the oracle's status. Merged keys give `OrViolation`, single-leaf keys give `ParameterNotAllowed`, and the three Uniswap V3 Custom checks with a nonexistent tokenId give `CustomConditionViolation`.
-- **options:** the operation is enforced. Send with a value on a send-only leaf (Curve CRV `mint`) is `Accepted`; delegatecall on a send-only leaf is `DelegateCallNotAllowed`; a value on a delegatecall-only leaf (EtherFi `requestWithdraw` / `claimWithdraw`) is `SendNotAllowed`.
+- **options:** the operation is enforced. Every non-assistant leaf is `None`: a value on it is `SendNotAllowed` and a delegatecall is `DelegateCallNotAllowed`; a value on a delegatecall-only leaf (EtherFi `requestWithdraw` / `claimWithdraw`) is `SendNotAllowed`.
 - **undeclared:** undeclared selectors on declared targets give `FunctionNotAllowed`, and declared selectors on undeclared targets give `TargetAddressNotAllowed`. Both directions are covered for all 31 leaves.
 - **removal:** after `removePosition` on the Curve 3pool, the USDC `approve(DEAD)` probe moves from `OrViolation` to `ParameterNotAllowed`, and the 3pool `add_liquidity` / `remove_liquidity` leaves are `TargetAddressNotAllowed`. Leaves for other positions stay `Accepted`. Removing the funded Morpho vault reverts with `PositionNotEmpty`.
 

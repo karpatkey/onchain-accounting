@@ -89,16 +89,10 @@ contract CurveGaugeModule is IPositionModule {
             options: ExecutionOptions.None
         });
         leaves[1] = PermissionLeaf({
-            target: gauge,
-            selector: SEL_DEPOSIT,
-            conditions: unconstrained,
-            options: ExecutionOptions.None
+            target: gauge, selector: SEL_DEPOSIT, conditions: unconstrained, options: ExecutionOptions.None
         });
         leaves[2] = PermissionLeaf({
-            target: gauge,
-            selector: SEL_WITHDRAW,
-            conditions: unconstrained,
-            options: ExecutionOptions.None
+            target: gauge, selector: SEL_WITHDRAW, conditions: unconstrained, options: ExecutionOptions.None
         });
         leaves[3] = PermissionLeaf({
             target: CRV_MINTER,
@@ -110,7 +104,9 @@ contract CurveGaugeModule is IPositionModule {
 
     /// @inheritdoc IPositionModule
     function accounting(bytes32 instance) external view returns (Accounting memory) {
-        return Accounting({adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both});
+        return Accounting({
+            adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both
+        });
     }
 
     /// @inheritdoc IPositionModule

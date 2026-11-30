@@ -102,11 +102,7 @@ contract MorphoVaultModule is IPositionModule {
     /// @inheritdoc IPositionModule
     function accounting(bytes32 instance) external view returns (Accounting memory) {
         return Accounting({
-            adapter: ADAPTER,
-            isMeta: true,
-            coordinate: instance,
-            assetFilter: address(0),
-            legFilter: LegFilter.Both
+            adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both
         });
     }
 

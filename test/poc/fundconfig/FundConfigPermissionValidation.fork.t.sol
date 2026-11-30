@@ -153,15 +153,27 @@ contract FundConfigPermissionValidationForkTest is FundConfigDerivationForkTest 
             bytes memory xor1 = _encode(leaf.selector, _with(p.words, k, p.words[k] ^ 1));
             _recordAttempt(roles, id, string.concat(check, " xor1"), exp, leaf.target, xor1, _opOf(leaf.options));
             bytes memory sentinel = _encode(leaf.selector, _with(p.words, k, uint256(uint160(DEAD))));
-            _recordAttempt(roles, id, string.concat(check, " sentinel"), exp, leaf.target, sentinel, _opOf(leaf.options));
+            _recordAttempt(
+                roles, id, string.concat(check, " sentinel"), exp, leaf.target, sentinel, _opOf(leaf.options)
+            );
         } else if (node.operator == Op.EQUAL_TO_AVATAR) {
             uint8 exp = _expectedRejection(set, leaf.target, leaf.selector, Op.EQUAL_TO_AVATAR);
             bytes memory sentinel = _encode(leaf.selector, _with(p.words, k, uint256(uint160(DEAD))));
-            _recordAttempt(roles, id, string.concat(check, " sentinel"), exp, leaf.target, sentinel, _opOf(leaf.options));
+            _recordAttempt(
+                roles, id, string.concat(check, " sentinel"), exp, leaf.target, sentinel, _opOf(leaf.options)
+            );
         } else if (node.operator == OP_CUSTOM) {
             uint8 exp = _expectedRejection(set, leaf.target, leaf.selector, OP_CUSTOM);
             bytes memory nonexistent = _encode(leaf.selector, _with(p.words, k, NONEXISTENT_TOKEN));
-            _recordAttempt(roles, id, string.concat(check, " nonexistent token"), exp, leaf.target, nonexistent, _opOf(leaf.options));
+            _recordAttempt(
+                roles,
+                id,
+                string.concat(check, " nonexistent token"),
+                exp,
+                leaf.target,
+                nonexistent,
+                _opOf(leaf.options)
+            );
         } else {
             revert("unsupported operator");
         }
@@ -171,9 +183,9 @@ contract FundConfigPermissionValidationForkTest is FundConfigDerivationForkTest 
         Plan memory p = _plan(leaf, safe);
         if (!p.shapeOk) return;
         bytes memory data = _encode(leaf.selector, p.words);
-        if (leaf.options == ExecutionOptions.Send) {
-            _recordAttempt(roles, id, "delegatecall on send-only", ST_DELEGATECALL, leaf.target, data, 1);
-            _recordAttempt(roles, id, "value on send", ACCEPTED, leaf.target, data, 0, 1);
+        if (leaf.options == ExecutionOptions.None) {
+            _recordAttempt(roles, id, "delegatecall on none-only", ST_DELEGATECALL, leaf.target, data, 1);
+            _recordAttempt(roles, id, "value on none", ST_SEND, leaf.target, data, 0, 1);
         } else if (leaf.options == ExecutionOptions.DelegateCall) {
             _recordAttempt(roles, id, "value on delegatecall-only", ST_SEND, leaf.target, data, 0, 1);
         }
@@ -217,7 +229,15 @@ contract FundConfigPermissionValidationForkTest is FundConfigDerivationForkTest 
                 continue;
             }
             uint8 exp = _expectedRejection(post, leaf.target, leaf.selector, Op.PASS);
-            _recordAttempt(roles, id, "removed leaf rejected", exp, leaf.target, _encode(leaf.selector, p.words), _opOf(leaf.options));
+            _recordAttempt(
+                roles,
+                id,
+                "removed leaf rejected",
+                exp,
+                leaf.target,
+                _encode(leaf.selector, p.words),
+                _opOf(leaf.options)
+            );
         }
         // `pre` is kept for symmetry with the removal assertion: the removed leaves must have been in the pre-removal set.
         assertGt(pre.length, post.length, "removal did not shrink the set");
@@ -238,7 +258,9 @@ contract FundConfigPermissionValidationForkTest is FundConfigDerivationForkTest 
                 _record(id, "shape", ACCEPTED, SHAPE_MISMATCH);
                 continue;
             }
-            _recordAttempt(roles, id, "positive", ACCEPTED, leaf.target, _encode(leaf.selector, p.words), _opOf(leaf.options));
+            _recordAttempt(
+                roles, id, "positive", ACCEPTED, leaf.target, _encode(leaf.selector, p.words), _opOf(leaf.options)
+            );
         }
     }
 
@@ -273,8 +295,10 @@ contract FundConfigPermissionValidationForkTest is FundConfigDerivationForkTest 
         bytes32 transfer = keccak256("Transfer(address,address,uint256)");
         for (uint256 i; i < logs.length; ++i) {
             Vm.Log memory l = logs[i];
-            if (l.emitter == NPM && l.topics.length == 4 && l.topics[0] == transfer && l.topics[1] == bytes32(0)
-                && l.topics[2] == _addr(safe)) {
+            if (
+                l.emitter == NPM && l.topics.length == 4 && l.topics[0] == transfer && l.topics[1] == bytes32(0)
+                    && l.topics[2] == _addr(safe)
+            ) {
                 return uint256(l.topics[3]);
             }
         }

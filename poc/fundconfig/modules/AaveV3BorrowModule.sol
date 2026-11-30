@@ -2,7 +2,7 @@
 pragma solidity ^0.8;
 
 import {ConditionFlat, ExecutionOptions, Op, ParameterType} from "poc/fundconfig/vendor/RolesV2.sol";
-import {Accounting, IPositionModule, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
+import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 import {IAaveDataProvider, IAavePoolAddressesProvider} from "poc/fundconfig/modules/AaveV3Module.sol";
 
@@ -14,8 +14,9 @@ import {IAaveDataProvider, IAavePoolAddressesProvider} from "poc/fundconfig/modu
 ///      Limitations inherited from the frozen `IPositionModule` and `FundConfig`:
 ///      - `interestRateMode` is Pass: either rate mode is permitted. The adapter values both, so NAV holds either way.
 ///      - `onBehalfOf` must be the Safe, so the fund never borrows against a third party's account.
-///      - Removal is blocked while the asset has any Aave balance on the market, including the supply leg of a
-///        co-declared `AaveV3Module` position. `Accounting.assetFilter` is per asset, not per leg.
+///      - `Accounting.legFilter` is `DebtOnly` and `hasHolding` reads the reserve's debt only, so the removal
+///        guard is per leg: a co-declared `AaveV3Module` supply of the same asset neither counts twice in
+///        `fundNav` nor blocks removing this position.
 contract AaveV3BorrowModule is IPositionModule {
     error InvalidInstance(bytes32 instance);
     error UnknownReserve(address asset);
@@ -46,7 +47,7 @@ contract AaveV3BorrowModule is IPositionModule {
     /// @inheritdoc IPositionModule
     function validate(bytes32 instance) external view {
         address asset = _asset(instance);
-        (, , address variableDebtToken) = DATA_PROVIDER.getReserveTokensAddresses(asset);
+        (,, address variableDebtToken) = DATA_PROVIDER.getReserveTokensAddresses(asset);
         if (variableDebtToken == address(0)) revert UnknownReserve(asset);
     }
 
@@ -60,23 +61,21 @@ contract AaveV3BorrowModule is IPositionModule {
             target: asset,
             selector: SEL_APPROVE,
             conditions: Cond.t2(Cond.equalTo(pool), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         // borrow(asset, amount, interestRateMode, referralCode, onBehalfOf)
         leaves[1] = PermissionLeaf({
             target: pool,
             selector: SEL_BORROW,
-            conditions: _args5(
-                Cond.equalTo(asset), Cond.pass(), Cond.pass(), Cond.pass(), Cond.equalToAvatar()
-            ),
-            options: ExecutionOptions.Send
+            conditions: _args5(Cond.equalTo(asset), Cond.pass(), Cond.pass(), Cond.pass(), Cond.equalToAvatar()),
+            options: ExecutionOptions.None
         });
         // repay(asset, amount, interestRateMode, onBehalfOf)
         leaves[2] = PermissionLeaf({
             target: pool,
             selector: SEL_REPAY,
             conditions: Cond.t4(Cond.equalTo(asset), Cond.pass(), Cond.pass(), Cond.equalToAvatar()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
     }
 
@@ -86,8 +85,20 @@ contract AaveV3BorrowModule is IPositionModule {
             adapter: ADAPTER,
             isMeta: true,
             coordinate: bytes32(uint256(uint160(address(DATA_PROVIDER)))),
-            assetFilter: _asset(instance)
+            assetFilter: _asset(instance),
+            legFilter: LegFilter.DebtOnly
         });
+    }
+
+    /// @inheritdoc IPositionModule
+    /// @dev Debt leg only: variable + legacy stable debt summed, read straight from the market's
+    ///      ProtocolDataProvider — the same sum the adapter emits as the reserve's `Borrowed` leg.
+    function hasHolding(bytes32 instance, address account) external view returns (bool) {
+        address asset = _asset(instance);
+        (,, address variableDebtToken) = DATA_PROVIDER.getReserveTokensAddresses(asset);
+        if (variableDebtToken == address(0)) revert UnknownReserve(asset);
+        (, uint256 stableDebt, uint256 variableDebt,,,,,,) = DATA_PROVIDER.getUserReserveData(asset, account);
+        return variableDebt + stableDebt != 0;
     }
 
     /// @inheritdoc IPositionModule

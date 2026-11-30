@@ -2,7 +2,7 @@
 pragma solidity ^0.8;
 
 import {ConditionFlat, ExecutionOptions, Op, ParameterType} from "poc/fundconfig/vendor/RolesV2.sol";
-import {Accounting, IPositionModule, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
+import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 
 interface IUniswapV3Factory {
@@ -80,7 +80,16 @@ contract SwapModule is IPositionModule {
     /// @inheritdoc IPositionModule
     function accounting(bytes32 instance) external view returns (Accounting memory) {
         _pool(instance);
-        return Accounting({adapter: ADAPTER, isMeta: false, coordinate: bytes32(0), assetFilter: address(0)});
+        return Accounting({
+            adapter: ADAPTER, isMeta: false, coordinate: bytes32(0), assetFilter: address(0), legFilter: LegFilter.Both
+        });
+    }
+
+    /// @inheritdoc IPositionModule
+    /// @dev A swap holds no position of its own: its output tokens are wallet assets, guarded by FundConfig's
+    ///      removal wallet rule, not by a protocol balance here.
+    function hasHolding(bytes32, address) external pure returns (bool) {
+        return false;
     }
 
     /// @inheritdoc IPositionModule
@@ -96,7 +105,7 @@ contract SwapModule is IPositionModule {
             target: token,
             selector: SEL_APPROVE,
             conditions: Cond.t2(Cond.equalTo(ROUTER), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
     }
 
@@ -109,7 +118,7 @@ contract SwapModule is IPositionModule {
             target: ROUTER,
             selector: SEL_EXACT_INPUT_SINGLE,
             conditions: _exactInputSingleTree(tokenIn, tokenOut, fee),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
     }
 

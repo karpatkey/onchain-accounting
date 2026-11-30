@@ -62,8 +62,11 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
     address internal constant MORPHO_VAULT = 0xe108fbc04852B5df72f9E44d7C29F47e7A993aDd; // kpk_USDC_Prime
     address internal constant AAVE_DATA_PROVIDER = 0x7B4EB56E7CD4b454BA8ff71E4518426369a138a3;
     address internal constant MORPHO_ADAPTER = 0x72a012B30b240458C3f79fd20E5c2A907d77e54f; // MorphoVaultsMeta
+    address internal constant META_MORPHO_FACTORY = 0x1897A8997241C1cD4bD0698647e4EB7213535c24;
+    address internal constant VAULT_V2_FACTORY = 0xA1D94F746dEfa1928926b84fB2596c06926C0405;
     address internal constant AAVE_ADAPTER = 0xa1b3c695A768A6Ce571fF699F463224CB32260C1; // AaveV3InstancesMeta
     address internal constant CURVE_GAUGE_ADAPTER = 0xC0c22b89E9cC80a3891dF0ceF1e81b78b865F646; // CurveGaugesMeta
+    address internal constant CURVE_GAUGE_CONTROLLER = 0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB;
     address internal constant GAUGE = 0xbFcF63294aD7105dEa65aA58F8AE5BE2D9d0952A;
     address internal constant NAV_PROXY = 0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214;
 
@@ -96,9 +99,9 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
         manager = makeAddr("manager");
 
         registry = new ModuleRegistry(address(this));
-        morpho = new MorphoVaultModule(MORPHO_ADAPTER);
+        morpho = new MorphoVaultModule(MORPHO_ADAPTER, META_MORPHO_FACTORY, VAULT_V2_FACTORY);
         aave = new AaveV3Module(keccak256("aave-v3-usdc"), AAVE_DATA_PROVIDER, AAVE_ADAPTER);
-        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER);
+        curveGauge = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
         registry.register(morpho);
         registry.register(aave);
         registry.register(curveGauge);
@@ -110,8 +113,7 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
         address[] memory owners = new address[](1);
         owners[0] = safeOwner;
         bytes memory init = abi.encodeCall(
-            ISafeNavGas.setup,
-            (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
+            ISafeNavGas.setup, (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
         );
         safe = ISafeProxyFactoryNavGas(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_SINGLETON, init, saltNonce);
 
@@ -152,9 +154,8 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
     }
 
     function _aavePool() internal view returns (address) {
-        return IAavePoolAddressesProviderNavGas(
-            IAaveDataProviderNavGas(AAVE_DATA_PROVIDER).ADDRESSES_PROVIDER()
-        ).getPool();
+        return
+            IAavePoolAddressesProviderNavGas(IAaveDataProviderNavGas(AAVE_DATA_PROVIDER).ADDRESSES_PROVIDER()).getPool();
     }
 
     /// @dev The first 12 `MorphoVaultsMeta` instances from script/config/nav-config/meta-balance-adapters/1.json.

@@ -61,22 +61,18 @@ contract EtherFiAssistedModule is IPositionModule {
         ConditionFlat[] memory none = new ConditionFlat[](0);
         leaves = new PermissionLeaf[](2);
         leaves[0] = PermissionLeaf({
-            target: ASSISTANT,
-            selector: SEL_REQUEST_WITHDRAW,
-            conditions: none,
-            options: ExecutionOptions.DelegateCall
+            target: ASSISTANT, selector: SEL_REQUEST_WITHDRAW, conditions: none, options: ExecutionOptions.DelegateCall
         });
         leaves[1] = PermissionLeaf({
-            target: ASSISTANT,
-            selector: SEL_CLAIM_WITHDRAW,
-            conditions: none,
-            options: ExecutionOptions.DelegateCall
+            target: ASSISTANT, selector: SEL_CLAIM_WITHDRAW, conditions: none, options: ExecutionOptions.DelegateCall
         });
     }
 
     /// @inheritdoc IPositionModule
     function accounting(bytes32) external view returns (Accounting memory) {
-        return Accounting({adapter: ADAPTER, isMeta: false, coordinate: bytes32(0), assetFilter: address(0), legFilter: LegFilter.Both});
+        return Accounting({
+            adapter: ADAPTER, isMeta: false, coordinate: bytes32(0), assetFilter: address(0), legFilter: LegFilter.Both
+        });
     }
 
     /// @inheritdoc IPositionModule

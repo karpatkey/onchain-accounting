@@ -53,8 +53,7 @@ interface IRolesV2 {
 
     function revokeTarget(bytes32 roleKey, address targetAddress) external;
 
-    function allowFunction(bytes32 roleKey, address targetAddress, bytes4 selector, ExecutionOptions options)
-        external;
+    function allowFunction(bytes32 roleKey, address targetAddress, bytes4 selector, ExecutionOptions options) external;
 
     function revokeFunction(bytes32 roleKey, address targetAddress, bytes4 selector) external;
 

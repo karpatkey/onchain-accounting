@@ -48,6 +48,16 @@ contract MockVault {
     }
 }
 
+/// @notice Test-only stand-in for the canonical Morpho factories: this harness measures the ADD path, so it
+///         claims MockVaults (and the real T6 vault) instead of verifying them on-chain.
+contract ClaimingFactory {
+    mapping(address => bool) public isMetaMorpho;
+
+    function claim(address vault) external {
+        isMetaMorpho[vault] = true;
+    }
+}
+
 /// @notice Gas profile for `FundConfig.addPosition`: T6 pair orderings, cold-access controls, and an N=1..8 scaling series.
 /// @dev Emits `GASPROF <key> <gas>` lines via console2 for `docs/research/fund-infra/gas-profile.json`.
 contract FundConfigGasForkTest is TestEnvConfigurator {
@@ -74,6 +84,7 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
     address internal safeOwner;
     address internal curator;
     ModuleRegistry internal registry;
+    ClaimingFactory internal claimingFactory;
     MorphoVaultModule internal morpho;
     AaveV3Module internal aave;
     address internal aavePool;
@@ -84,7 +95,9 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         curator = makeAddr("curator");
 
         registry = new ModuleRegistry(address(this));
-        morpho = new MorphoVaultModule(MORPHO_ADAPTER);
+        claimingFactory = new ClaimingFactory();
+        claimingFactory.claim(MORPHO_VAULT);
+        morpho = new MorphoVaultModule(MORPHO_ADAPTER, address(claimingFactory), address(0));
         aave = new AaveV3Module(keccak256("aave-v3-usdc"), AAVE_DATA_PROVIDER, AAVE_ADAPTER);
         registry.register(morpho);
         registry.register(aave);
@@ -98,8 +111,7 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         address[] memory owners = new address[](1);
         owners[0] = safeOwner;
         bytes memory init = abi.encodeCall(
-            ISafeGas.setup,
-            (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
+            ISafeGas.setup, (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
         );
         address safe = ISafeProxyFactoryGas(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_SINGLETON, init, saltNonce);
 
@@ -199,6 +211,7 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         (FundConfig fc, IRolesV2 roles) = _newFund(70);
         for (uint256 n = 1; n <= 8; ++n) {
             MockVault vault = new MockVault(USDC);
+            claimingFactory.claim(address(vault));
             uint256 gas = _add(fc, roles, morpho, _addr(address(vault)), false);
             console2.log(string.concat("GASPROF SCALE.N", vm.toString(n)), gas);
         }

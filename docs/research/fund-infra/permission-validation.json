@@ -1,4 +1,5 @@
 {
+  "generatedBy": "test/poc/fundconfig/FundConfigPermissionValidation.fork.t.sol",
   "suites": [
     {
       "suite": "positive",
@@ -222,7 +223,10 @@
           "actual": "Accepted",
           "pass": true
         }
-      ]
+      ],
+      "statuses": {
+        "Accepted": 31
+      }
     },
     {
       "suite": "words",
@@ -691,7 +695,12 @@
           "actual": "ParameterNotAllowed",
           "pass": true
         }
-      ]
+      ],
+      "statuses": {
+        "CustomConditionViolation": 3,
+        "OrViolation": 30,
+        "ParameterNotAllowed": 33
+      }
     },
     {
       "suite": "options",
@@ -1118,7 +1127,11 @@
           "actual": "SendNotAllowed",
           "pass": true
         }
-      ]
+      ],
+      "statuses": {
+        "DelegateCallNotAllowed": 29,
+        "SendNotAllowed": 31
+      }
     },
     {
       "suite": "undeclared",
@@ -1559,7 +1572,11 @@
           "actual": "TargetAddressNotAllowed",
           "pass": true
         }
-      ]
+      ],
+      "statuses": {
+        "FunctionNotAllowed": 31,
+        "TargetAddressNotAllowed": 31
+      }
     },
     {
       "suite": "removal",
@@ -1706,7 +1723,13 @@
           "actual": "ParameterNotAllowed",
           "pass": true
         }
-      ]
+      ],
+      "statuses": {
+        "Accepted": 13,
+        "OrViolation": 1,
+        "ParameterNotAllowed": 2,
+        "TargetAddressNotAllowed": 4
+      }
     }
   ]
 }

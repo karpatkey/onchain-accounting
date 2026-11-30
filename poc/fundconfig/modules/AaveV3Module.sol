@@ -2,7 +2,7 @@
 pragma solidity ^0.8;
 
 import {ExecutionOptions} from "poc/fundconfig/vendor/RolesV2.sol";
-import {Accounting, IPositionModule, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
+import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 
 interface IAaveDataProvider {
@@ -81,19 +81,19 @@ contract AaveV3Module is IPositionModule {
             target: asset,
             selector: SEL_APPROVE,
             conditions: Cond.t2(Cond.equalTo(pool), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[1] = PermissionLeaf({
             target: pool,
             selector: SEL_SUPPLY,
             conditions: Cond.t4(Cond.equalTo(asset), Cond.pass(), Cond.equalToAvatar(), Cond.pass()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
         leaves[2] = PermissionLeaf({
             target: pool,
             selector: SEL_WITHDRAW,
             conditions: Cond.t3(Cond.equalTo(asset), Cond.pass(), Cond.equalToAvatar()),
-            options: ExecutionOptions.Send
+            options: ExecutionOptions.None
         });
     }
 
@@ -103,8 +103,20 @@ contract AaveV3Module is IPositionModule {
             adapter: ADAPTER,
             isMeta: true,
             coordinate: bytes32(uint256(uint160(address(DATA_PROVIDER)))),
-            assetFilter: _asset(instance)
+            assetFilter: _asset(instance),
+            legFilter: LegFilter.CreditOnly
         });
+    }
+
+    /// @inheritdoc IPositionModule
+    /// @dev Credit leg only: the reserve's aToken balance, read straight from the market's ProtocolDataProvider.
+    ///      A co-declared `AaveV3BorrowModule` position on the same reserve does not block removing this one.
+    function hasHolding(bytes32 instance, address account) external view returns (bool) {
+        address asset = _asset(instance);
+        (address aToken,,) = DATA_PROVIDER.getReserveTokensAddresses(asset);
+        if (aToken == address(0)) revert UnknownReserve(asset);
+        (uint256 aTokenBalance,,,,,,,,) = DATA_PROVIDER.getUserReserveData(asset, account);
+        return aTokenBalance != 0;
     }
 
     /// @inheritdoc IPositionModule

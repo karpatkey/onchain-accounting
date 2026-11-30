@@ -89,6 +89,12 @@ interface IUniswapV3PoolFork {
     function slot0() external view returns (uint160, int24, uint16, uint16, uint16, uint8, bool);
 }
 
+interface IUniswapV3PoolPairFork {
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+    function fee() external view returns (uint24);
+}
+
 interface ICurveGaugeFork {
     function balanceOf(address account) external view returns (uint256);
 }
@@ -111,6 +117,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
     // Curve 3pool + gauge (mainnet).
     address internal constant CURVE_POOL_ADAPTER = 0x4c25B00401d28d5F6FC65a7Af8386b239FA5e735; // CurvePoolsMeta
     address internal constant CURVE_GAUGE_ADAPTER = 0xC0c22b89E9cC80a3891dF0ceF1e81b78b865F646; // CurveGaugesMeta
+    address internal constant CURVE_GAUGE_CONTROLLER = 0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB;
     address internal constant THREE_POOL = 0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7;
     address internal constant THREE_CRV = 0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490;
     address internal constant GAUGE = 0xbFcF63294aD7105dEa65aA58F8AE5BE2D9d0952A;
@@ -124,6 +131,10 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
 
     bytes32 internal constant ROLE_KEY = keccak256("manager");
     uint8 internal constant CALL = 0;
+
+    /// @dev Roles v2 reverts ConditionViolation(uint8 status, bytes32 compValue); 16 is CustomConditionViolation.
+    bytes4 internal constant CONDITION_VIOLATION = bytes4(keccak256("ConditionViolation(uint8,bytes32)"));
+    uint8 internal constant ST_CUSTOM = 16;
 
     bytes4 internal constant ADD3 = bytes4(keccak256("add_liquidity(uint256[3],uint256)"));
     bytes4 internal constant REMOVE3 = bytes4(keccak256("remove_liquidity(uint256,uint256[3])"));
@@ -150,7 +161,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         registry = new ModuleRegistry(address(this));
         uniModule = new UniswapV3LpModule(UNI_ADAPTER, NPM, UNI_FACTORY);
         curvePoolModule = new CurvePoolModule(CURVE_POOL_ADAPTER);
-        curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER);
+        curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
         registry.register(uniModule);
         registry.register(curvePoolModule);
         registry.register(curveGaugeModule);
@@ -162,8 +173,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         address[] memory owners = new address[](1);
         owners[0] = makeAddr("safeOwner");
         bytes memory init = abi.encodeCall(
-            ISafeFork.setup,
-            (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
+            ISafeFork.setup, (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
         );
         safe = ISafeProxyFactoryFork(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_SINGLETON, init, saltNonce);
 
@@ -205,6 +215,29 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
 
     function _approve(IRolesV2 roles, address token, address spender, uint256 amount) internal {
         _exec(roles, token, abi.encodeCall(IERC20.approve, (spender, amount)), CALL);
+    }
+
+    /// @dev Executes through Roles and asserts the failure is a Roles ConditionViolation with the Custom
+    ///      status — not just any revert — so removing the module's custom check (the call would then
+    ///      succeed) fails this test.
+    function _execExpectCustomViolation(IRolesV2 roles, address to, bytes memory data) internal {
+        vm.prank(manager);
+        try roles.execTransactionWithRole(to, 0, data, CALL, ROLE_KEY, true) {
+            revert("expected a Roles condition violation");
+        } catch (bytes memory err) {
+            if (err.length != 68 || bytes4(err) != CONDITION_VIOLATION) {
+                revert("reverted, but not with Roles ConditionViolation");
+            }
+            (uint8 status,) = abi.decode(_tail(err), (uint8, bytes32));
+            assertEq(status, ST_CUSTOM, "condition violated, but not by the custom check");
+        }
+    }
+
+    function _tail(bytes memory b) internal pure returns (bytes memory out) {
+        out = new bytes(b.length - 4);
+        for (uint256 i; i < out.length; ++i) {
+            out[i] = b[i + 4];
+        }
     }
 
     function _tick(address pool) internal view returns (int24 tick) {
@@ -275,23 +308,16 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.increaseLiquidity, (ip)), CALL);
         console2.log("uni increaseLiquidity via execTransactionWithRole gasTotalUsed", vm.lastCallGas().gasTotalUsed);
 
-        (,,,,,,,uint128 liq,,,,) = INonfungiblePositionManagerFork(NPM).positions(tokenId);
+        (,,,,,,, uint128 liq,,,,) = INonfungiblePositionManagerFork(NPM).positions(tokenId);
         DecreaseParams memory dp = DecreaseParams({
-            tokenId: tokenId,
-            liquidity: liq / 2,
-            amount0Min: 0,
-            amount1Min: 0,
-            deadline: block.timestamp + 1 hours
+            tokenId: tokenId, liquidity: liq / 2, amount0Min: 0, amount1Min: 0, deadline: block.timestamp + 1 hours
         });
         _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.decreaseLiquidity, (dp)), CALL);
         console2.log("uni decreaseLiquidity via execTransactionWithRole gasTotalUsed", vm.lastCallGas().gasTotalUsed);
 
         uint256 usdcBefore = IERC20(USDC).balanceOf(safe);
         CollectParams memory cp = CollectParams({
-            tokenId: tokenId,
-            recipient: safe,
-            amount0Max: type(uint128).max,
-            amount1Max: type(uint128).max
+            tokenId: tokenId, recipient: safe, amount0Max: type(uint128).max, amount1Max: type(uint128).max
         });
         _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.collect, (cp)), CALL);
         console2.log("uni collect via execTransactionWithRole gasTotalUsed", vm.lastCallGas().gasTotalUsed);
@@ -312,7 +338,11 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
 
     /// @notice An NFT the Safe does not own cannot be increased, even on a declared pool.
     function test_UNI_otherOwnerTokenIdReverts() public {
-        (, FundConfig fc, IRolesV2 roles) = _newFund(11);
+        (address safe, FundConfig fc, IRolesV2 roles) = _newFund(11);
+        // The Safe is funded: if the custom check were removed, Roles would let the call through and the
+        // position manager would pull the Safe's tokens into someone else's position — the test must fail.
+        deal(USDC, safe, 10_000e6);
+        deal(WETH, safe, 2 ether);
         _addPosition(fc, uniModule, _addr(POOL_500));
         _manager(fc);
         _approve(roles, USDC, NPM, type(uint256).max);
@@ -327,14 +357,16 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
             amount1Min: 0,
             deadline: block.timestamp + 1 hours
         });
-        vm.expectRevert();
-        _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.increaseLiquidity, (ip)), CALL);
+        _execExpectCustomViolation(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.increaseLiquidity, (ip)));
     }
 
     /// @notice Safe-owned NFT from an undeclared pool (same tokens, different fee) is not actionable: the pool
     ///         binding in the Custom checker rejects it even though ownership passes.
     function test_UNI_safeOwnedUndeclaredPoolReverts() public {
         (address safe, FundConfig fc, IRolesV2 roles) = _newFund(12);
+        // Funded for the same reason as the other-owner test: only the custom pool binding may stop this.
+        deal(USDC, safe, 10_000e6);
+        deal(WETH, safe, 2 ether);
         _addPosition(fc, uniModule, _addr(POOL_500));
         _manager(fc);
         _approve(roles, USDC, NPM, type(uint256).max);
@@ -351,8 +383,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
             amount1Min: 0,
             deadline: block.timestamp + 1 hours
         });
-        vm.expectRevert();
-        _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.increaseLiquidity, (ip)), CALL);
+        _execExpectCustomViolation(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.increaseLiquidity, (ip)));
     }
 
     /// @notice Minting into an undeclared pool (fee tier 0.3% vs declared 0.05%) reverts on the EqualTo fee/pool match.
@@ -471,5 +502,134 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, poolModuleId, _addr(THREE_POOL)));
         fc.removePosition(poolModuleId, _addr(THREE_POOL));
+    }
+
+    // ---------------------------------------------------------------- canonical instance checks
+
+    /// @notice A pool that self-reports a real factory and a real pool's pair is rejected: the canonical
+    ///         factory's getPool(t0, t1, fee) does not return it.
+    function test_UNI_lookalikePoolRejected() public {
+        (, FundConfig fc,) = _newFund(17);
+        LookalikePool lookalike = new LookalikePool(
+            IUniswapV3PoolPairFork(POOL_500).token0(),
+            IUniswapV3PoolPairFork(POOL_500).token1(),
+            IUniswapV3PoolPairFork(POOL_500).fee(),
+            UNI_FACTORY
+        );
+        bytes32 moduleId = uniModule.moduleId();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(UniswapV3LpModule.InvalidInstance.selector, _addr(address(lookalike))));
+        fc.addPosition(moduleId, _addr(address(lookalike)));
+    }
+
+    /// @notice A two-coin "pool" that answers coins() but is not registered in Curve's Main Registry is
+    ///         rejected at declaration.
+    function test_CRV_unregisteredPoolRejected() public {
+        (, FundConfig fc,) = _newFund(18);
+        FakeTwoCoinPool fake = new FakeTwoCoinPool(USDC, DAI);
+        bytes32 moduleId = curvePoolModule.moduleId();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(CurvePoolModule.InvalidInstance.selector, _addr(address(fake))));
+        fc.addPosition(moduleId, _addr(address(fake)));
+    }
+
+    /// @notice A gauge that exposes an LP token but is unknown to Curve's GaugeController is rejected.
+    function test_CRV_unregisteredGaugeRejected() public {
+        (, FundConfig fc,) = _newFund(19);
+        FakeGauge fake = new FakeGauge(THREE_CRV);
+        bytes32 moduleId = curveGaugeModule.moduleId();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(CurveGaugeModule.InvalidInstance.selector, _addr(address(fake))));
+        fc.addPosition(moduleId, _addr(address(fake)));
+    }
+
+    /// @notice hasHolding is the strict removal source: a Safe staked in the gauge holds, an unstaked Safe
+    ///         does not, and a declared-but-unreadable gauge reverts rather than reading as empty.
+    function test_CRV_gaugeHasHoldingStrict() public {
+        (address safe, FundConfig fc, IRolesV2 roles) = _newFund(20);
+        deal(USDC, safe, 1_000e6);
+        _addPosition(fc, curvePoolModule, _addr(THREE_POOL));
+        _addPosition(fc, curveGaugeModule, _addr(GAUGE));
+        _manager(fc);
+        bytes32 gaugeModuleId = curveGaugeModule.moduleId();
+
+        vm.prank(curator);
+        assertFalse(curveGaugeModule.hasHolding(_addr(GAUGE), safe));
+
+        _approve(roles, USDC, THREE_POOL, 1_000e6);
+        uint256[3] memory amounts;
+        amounts[1] = 1_000e6;
+        _exec(roles, THREE_POOL, abi.encodeWithSelector(ADD3, amounts, uint256(0)), CALL);
+        uint256 lp = IERC20(THREE_CRV).balanceOf(safe);
+        _approve(roles, THREE_CRV, GAUGE, lp);
+        _exec(roles, GAUGE, abi.encodeWithSelector(GAUGE_DEPOSIT, lp), CALL);
+
+        vm.prank(curator);
+        assertTrue(curveGaugeModule.hasHolding(_addr(GAUGE), safe));
+
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, gaugeModuleId, _addr(GAUGE)));
+        fc.removePosition(gaugeModuleId, _addr(GAUGE));
+    }
+}
+
+/// @notice Self-reports a real factory and a real pool's pair, but is not the factory's pool for them.
+contract LookalikePool {
+    address private immutable T0;
+    address private immutable T1;
+    uint24 private immutable FEE;
+    address private immutable FACTORY;
+
+    constructor(address t0_, address t1_, uint24 fee_, address factory_) {
+        T0 = t0_;
+        T1 = t1_;
+        FEE = fee_;
+        FACTORY = factory_;
+    }
+
+    function token0() external view returns (address) {
+        return T0;
+    }
+
+    function token1() external view returns (address) {
+        return T1;
+    }
+
+    function fee() external view returns (uint24) {
+        return FEE;
+    }
+
+    function factory() external view returns (address) {
+        return FACTORY;
+    }
+}
+
+/// @notice Two-coin pool look-alike: answers coins() but is absent from Curve's registry.
+contract FakeTwoCoinPool {
+    address private immutable C0;
+    address private immutable C1;
+
+    constructor(address c0_, address c1_) {
+        C0 = c0_;
+        C1 = c1_;
+    }
+
+    function coins(uint256 i) external view returns (address) {
+        if (i == 0) return C0;
+        if (i == 1) return C1;
+        return address(0);
+    }
+}
+
+/// @notice Gauge look-alike: exposes an LP token but is unknown to the GaugeController.
+contract FakeGauge {
+    address private immutable LP;
+
+    constructor(address lp_) {
+        LP = lp_;
+    }
+
+    function lp_token() external view returns (address) {
+        return LP;
     }
 }

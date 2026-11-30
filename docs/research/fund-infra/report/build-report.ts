@@ -29,8 +29,16 @@ type GasProfile = {
     "gap_first_minus_second_AB" | "dedupe_allCooled_first_minus_second" | "warm_access_second_AB_minus_secondCooled" | "first_fund_cold_penalty_allCooled_minus_AB_first",
     Record<Phase, number>
   >;
+  // Same harness after the review fixes; before/after above are the optimisation history.
+  current: {
+    fundA: { total: number };
+    gap_first_minus_second_AB: number;
+    scaling: Record<string, number>;
+    delta: Record<string, number>;
+  };
 };
-const isGasProfile = (v: unknown): v is GasProfile => hasKeys(v, ["fork_block", "toolchain", "per_step", "scaling", "t6_gap_decomposition"]);
+const isGasProfile = (v: unknown): v is GasProfile =>
+  hasKeys(v, ["fork_block", "toolchain", "per_step", "scaling", "t6_gap_decomposition", "current"]);
 const profile = readJson("gas-profile.json", isGasProfile);
 
 type Row = { type: string; step: string; gas: number };
@@ -104,7 +112,7 @@ function scalingChart(): string {
   const s = profile.scaling;
   const ns = Object.keys(s.before).map((k) => Number(k.slice(1)));
   const W = 900, H = 340, L = 80, B = 40, T = 30, R = 20;
-  const max = Math.max(...Object.values<number>(s.before));
+  const max = Math.max(...Object.values<number>(s.before), ...Object.values<number>(profile.current.scaling));
   const x = (n: number) => L + ((n - 1) / (ns.length - 1)) * (W - L - R);
   const y = (g: number) => T + (1 - g / max) * (H - T - B);
   let out = "";
@@ -113,11 +121,16 @@ function scalingChart(): string {
     out += `<line x1="${L}" x2="${W - R}" y1="${y(g)}" y2="${y(g)}" class="grid"/><text x="${L - 8}" y="${y(g) + 4}" text-anchor="end" class="lbl">${(g / 1e6).toFixed(1)}M</text>`;
   }
   for (const n of ns) out += `<text x="${x(n)}" y="${H - B + 18}" text-anchor="middle" class="lbl">N=${n}</text>`;
-  for (const [phase, color] of [["before", "#e11d48"], ["after", "#16a34a"]] as const) {
-    const pts = ns.map((n) => `${x(n)},${y(s[phase][`N${n}`])}`).join(" ");
+  const series = [
+    ["before", "#e11d48", s.before],
+    ["after", "#16a34a", s.after],
+    ["current", "#2563eb", profile.current.scaling],
+  ] as const;
+  for (const [phase, color, pts0] of series) {
+    const pts = ns.map((n) => `${x(n)},${y(pts0[`N${n}`])}`).join(" ");
     out += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.5"/>`;
-    for (const n of ns) out += `<circle cx="${x(n)}" cy="${y(s[phase][`N${n}`])}" r="3.5" fill="${color}"><title>${phase} N=${n}: ${fmt(s[phase][`N${n}`])} gas</title></circle>`;
-    const last = s[phase][`N${ns.at(-1)}`];
+    for (const n of ns) out += `<circle cx="${x(n)}" cy="${y(pts0[`N${n}`])}" r="3.5" fill="${color}"><title>${phase} N=${n}: ${fmt(pts0[`N${n}`])} gas</title></circle>`;
+    const last = pts0[`N${ns.at(-1)}`];
     out += `<text x="${x(ns.at(-1)!) - 6}" y="${y(last) - 8}" text-anchor="end" class="val" fill="${color}">${phase}: ${fmt(last)}</text>`;
   }
   return `<svg viewBox="0 0 ${W} ${H}" role="img">${out}</svg>`;
@@ -276,7 +289,7 @@ function derivationHtml(): string {
   const rows = derivation.positions
     .map((p) => {
       const leaves = p.leaves
-        .map((l) => `<li><code>${esc(l.signature.split("(")[0])}</code> on ${esc(l.targetLabel)}${l.options !== "Send" ? ` <span class="tag">${esc(l.options)}</span>` : ""}<br><span class="muted">${esc(describeConditions(l.conditions))}</span></li>`)
+        .map((l) => `<li><code>${esc(l.signature.split("(")[0])}</code> on ${esc(l.targetLabel)}${l.options !== "None" ? ` <span class="tag">${esc(l.options)}</span>` : ""}<br><span class="muted">${esc(describeConditions(l.conditions))}</span></li>`)
         .join("");
       const a = p.accounting;
       const name = adapterName.get(a.adapter.toLowerCase()) ?? "POC-only adapter (not deployed)";
@@ -344,7 +357,7 @@ function validationHtml(): string {
 <ul>
 <li>12 leaf variants derive identical condition trees across 9 target/selector keys (approve, Morpho deposit/redeem/withdraw, Aave supply/withdraw/borrow/repay).</li>
 <li>Uniswap V3 LP is stricter in FundConfig: the tokenId is bound to a Safe-owned NFT of the declared pool by the module's custom check; DeFi Kit's <code>increaseLiquidity</code>/<code>decreaseLiquidity</code> entries pair as residual variants of the same functions (a generic ownership check, or unconstrained), not missing functions.</li>
-<li>Options now match: leaves use <code>ExecutionOptions.None</code> unless the call needs ETH. The earlier Send-everywhere gap is fixed; the checked-in diff output predates the regenerated derivation fixture.</li>
+<li>Execution options match on all 16 matched pairs: leaves use <code>ExecutionOptions.None</code> unless the call needs ETH (the earlier diff showed FundConfig granting <code>Send</code> everywhere).</li>
 <li>Missing in the POC modules: Aave <code>setUserUseReserveAsCollateral</code> and <code>claimRewards</code>. No DeFi Kit recipe exists for the swap, Curve and EtherFi positions.</li>
 </ul>`;
 }
@@ -376,13 +389,14 @@ if (typeof navGas.fit.cold.maxNNested !== "number")
 
 function navReadHtml(): string {
   const coldFit = navGas.fit.cold;
-  const nestedCap = Math.floor(CAP / 64) * 63; // EIP-150: the most gas a nested call can receive from a tx at the cap.
+  // EIP-150, same formula as gas-nav-read.json fit.method: 63/64 of what is left after the 21,000 intrinsic gas.
+  const nestedCap = Math.floor((63 * (CAP - 21_000)) / 64);
   const rows: [string, number][] = [
     ...Object.entries(navGas.today.prodGetAccountNav).map<[string, number]>(([k, v]) => [`getAccountNav, production ${k} (today)`, v.cold]),
     ["fundNav, 1 funded Aave V3 position", navGas.perType.aaveFundedUsdc.cold],
     ["fundNav, 1 funded Morpho vault", navGas.perType.morphoFundedN1.cold],
-    [`fundNav, ${coldFit.maxNUnderCap} zero-balance Morpho positions, standalone call (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNUnderCap],
-    [`fundNav, ${coldFit.maxNNested} zero-balance Morpho positions, nested in a vault call (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNNested],
+    [`fundNav, ${coldFit.maxNUnderCap} empty Morpho, standalone (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNUnderCap],
+    [`fundNav, ${coldFit.maxNNested} empty Morpho, nested in vault (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNNested],
   ];
   const max = Math.max(CAP, ...rows.map(([, g]) => g)) * 1.05;
   const W = 900, L = 330, barH = 22, gap = 10;
@@ -394,7 +408,7 @@ function navReadHtml(): string {
     y += barH + gap;
   }
   out += `<line x1="${sx(CAP)}" x2="${sx(CAP)}" y1="0" y2="${y}" stroke="#0f172a" stroke-dasharray="4 3"/><text x="${sx(CAP) - 4}" y="${y + 14}" text-anchor="end" class="lbl">EIP-7825 per-tx cap ${fmt(CAP)}</text>`;
-  out += `<line x1="${sx(nestedCap)}" x2="${sx(nestedCap)}" y1="0" y2="${y}" stroke="#b45309" stroke-dasharray="4 3"/><text x="${sx(nestedCap) - 4}" y="${y + 30}" text-anchor="end" class="lbl">EIP-150 nested-call bound ${fmt(nestedCap)} (63/64 of cap)</text>`;
+  out += `<line x1="${sx(nestedCap)}" x2="${sx(nestedCap)}" y1="0" y2="${y}" stroke="#b45309" stroke-dasharray="4 3"/><text x="${sx(nestedCap) - 4}" y="${y + 30}" text-anchor="end" class="lbl">EIP-150 nested-call bound ${fmt(nestedCap)} (63/64 after intrinsic gas)</text>`;
   const s = navGas.subscription;
   const opt = (title: string, o: { feasible: boolean; optimal?: boolean; why: string[] }, cls: string) =>
     `<div class="${cls}"><b>${title}</b><span>${o.feasible ? "feasible" : "not feasible"}${o.optimal === false ? " · not optimal" : ""}</span><em>${o.why.map(esc).join(" ")}</em></div>`;
@@ -465,16 +479,17 @@ ${comparisonHtml()}
 <p class="muted">Three interfaces on the fund's share token, against existing ERCs (detail: <code>architecture-comparison.md</code>, <code>erc-landscape.md</code>). Green = where no ERC exists and kpk already has the substance.</p>
 ${standardHtml}
 <h2>Appendix: cost of deriving on-chain</h2>
+<p class="muted"><b>before → after</b> is the gas optimisation of the original POC. <b>current</b> is the same harness after the review fixes: FundConfig now persists each declaration's installed leaves (so removal revokes exactly what was granted) and modules verify instances against canonical registries. That roughly doubles the first <code>addPosition</code> and makes removal cheaper. Per-step breakdowns are from the optimisation commit and were not re-traced.</p>
 <div class="kpi">
-  <div><span class="muted">Fund A, 2 positions</span><b>${fmt(profile.per_step.after["fundA.morpho"].total + profile.per_step.after["fundA.aave"].total)}</b><span class="muted">was ${fmt(profile.per_step.before["fundA.morpho"].total + profile.per_step.before["fundA.aave"].total)} gas</span></div>
-  <div><span class="muted">Marginal position (N≥3)</span><b>~${fmt(Math.round(profile.scaling.delta_after.N7_to_N8 / 1000))}k</b><span class="muted">was ~${fmt(Math.round(profile.scaling.delta_before.N7_to_N8 / 1000))}k gas</span></div>
-  <div><span class="muted">Second identical fund saves</span><b>${fmt(profile.t6_gap_decomposition.gap_first_minus_second_AB.after)}</b><span class="muted">mostly Roles condition-tree reuse</span></div>
+  <div><span class="muted">Fund A, 2 positions (current)</span><b>${fmt(profile.current.fundA.total)}</b><span class="muted">optimisation: ${fmt(profile.per_step.before["fundA.morpho"].total + profile.per_step.before["fundA.aave"].total)} → ${fmt(profile.per_step.after["fundA.morpho"].total + profile.per_step.after["fundA.aave"].total)} gas</span></div>
+  <div><span class="muted">Marginal position (N≥3, current)</span><b>~${fmt(Math.round(profile.current.delta.N7_to_N8 / 1000))}k</b><span class="muted">optimisation: ~${fmt(Math.round(profile.scaling.delta_before.N7_to_N8 / 1000))}k → ~${fmt(Math.round(profile.scaling.delta_after.N7_to_N8 / 1000))}k gas</span></div>
+  <div><span class="muted">Second identical fund saves (current)</span><b>${fmt(profile.current.gap_first_minus_second_AB)}</b><span class="muted">mostly Roles condition-tree reuse</span></div>
 </div>
-<h3>addPosition gas per step (before → after)</h3>
+<h3>addPosition gas per step (optimisation: before → after)</h3>
 ${stackedBars()}
 <h3>Scaling: Nth position sharing one approve key</h3>
 ${scalingChart()}
-<h3>Why the second fund is cheaper</h3>
+<h3>Why the second fund is cheaper (at the optimisation commit)</h3>
 ${gapWaterfall()}
 <h3>Manager calls and setup per complex type</h3>
 ${complexSection()}

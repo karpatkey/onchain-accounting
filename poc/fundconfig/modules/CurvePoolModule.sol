@@ -74,22 +74,18 @@ contract CurvePoolModule is IPositionModule {
             });
         }
         leaves[coins.length] = PermissionLeaf({
-            target: pool,
-            selector: _addSelector(n),
-            conditions: unconstrained,
-            options: ExecutionOptions.None
+            target: pool, selector: _addSelector(n), conditions: unconstrained, options: ExecutionOptions.None
         });
         leaves[coins.length + 1] = PermissionLeaf({
-            target: pool,
-            selector: _removeSelector(n),
-            conditions: unconstrained,
-            options: ExecutionOptions.None
+            target: pool, selector: _removeSelector(n), conditions: unconstrained, options: ExecutionOptions.None
         });
     }
 
     /// @inheritdoc IPositionModule
     function accounting(bytes32 instance) external view returns (Accounting memory) {
-        return Accounting({adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both});
+        return Accounting({
+            adapter: ADAPTER, isMeta: true, coordinate: instance, assetFilter: address(0), legFilter: LegFilter.Both
+        });
     }
 
     /// @inheritdoc IPositionModule

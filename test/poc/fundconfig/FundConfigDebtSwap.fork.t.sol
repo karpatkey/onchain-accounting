@@ -121,8 +121,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
         address[] memory owners = new address[](1);
         owners[0] = safeOwner;
         bytes memory init = abi.encodeCall(
-            ISafeFork.setup,
-            (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
+            ISafeFork.setup, (owners, 1, address(0), "", FALLBACK_HANDLER, address(0), 0, payable(address(0)))
         );
         safe = ISafeProxyFactoryFork(SAFE_PROXY_FACTORY).createProxyWithNonce(SAFE_SINGLETON, init, saltNonce);
 
@@ -220,8 +219,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
         uint256 gasAdd = _addPos(fc, borrowUsdc.moduleId(), _addr(USDC));
         console2.log("GASPROF borrow.addPosition", gasAdd);
 
-        uint256 gasBorrow =
-            _exec(roles, _aavePool(), abi.encodeCall(IAavePoolFork.borrow, (USDC, 2000e6, 2, 0, safe)));
+        uint256 gasBorrow = _exec(roles, _aavePool(), abi.encodeCall(IAavePoolFork.borrow, (USDC, 2000e6, 2, 0, safe)));
         console2.log("GASPROF borrow.borrow", gasBorrow);
         assertEq(IERC20(USDC).balanceOf(safe), 2000e6);
 
@@ -250,10 +248,16 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
 
         deal(USDC, safe, 2_001e6);
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (_aavePool(), type(uint256).max)));
-        uint256 gasRepay = _exec(
-            roles, _aavePool(), abi.encodeCall(IAavePoolFork.repay, (USDC, type(uint256).max, 2, safe))
-        );
+        uint256 gasRepay =
+            _exec(roles, _aavePool(), abi.encodeCall(IAavePoolFork.repay, (USDC, type(uint256).max, 2, safe)));
         console2.log("GASPROF borrow.repay", gasRepay);
+
+        // Max-repay leaves rounding dust; the wallet rule blocks removal while any declared asset remains,
+        // so sweep it before removing.
+        address sink = makeAddr("repaySink");
+        uint256 remainingUsdc = IERC20(USDC).balanceOf(safe);
+        vm.prank(safe);
+        IERC20(USDC).transfer(sink, remainingUsdc);
 
         vm.prank(curator);
         fc.removePosition(borrowId, _addr(USDC));
@@ -308,7 +312,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
 
     /// @notice The reverse direction (WETH -> USDC) is also declared for the pool.
     function test_swap_reverseDirectionAllowed() public {
-        (address safe, , IRolesV2 roles) = _swapFund(6);
+        (address safe,, IRolesV2 roles) = _swapFund(6);
         deal(WETH, safe, 1e18);
 
         _exec(roles, WETH, abi.encodeCall(IERC20.approve, (SWAP_ROUTER02, 1e18)));
@@ -324,7 +328,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
 
     /// @notice Output token not declared by the pool reverts.
     function test_swap_undeclaredOutputToken_reverts() public {
-        (address safe, , IRolesV2 roles) = _swapFund(7);
+        (address safe,, IRolesV2 roles) = _swapFund(7);
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (SWAP_ROUTER02, 1000e6)));
 
         vm.expectRevert();
@@ -337,7 +341,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
 
     /// @notice A fee tier other than the pool's reverts.
     function test_swap_wrongFee_reverts() public {
-        (address safe, , IRolesV2 roles) = _swapFund(8);
+        (address safe,, IRolesV2 roles) = _swapFund(8);
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (SWAP_ROUTER02, 1000e6)));
 
         vm.expectRevert();
@@ -350,7 +354,7 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
 
     /// @notice A recipient other than the Safe reverts.
     function test_swap_recipientNotSafe_reverts() public {
-        (, , IRolesV2 roles) = _swapFund(9);
+        (,, IRolesV2 roles) = _swapFund(9);
         _exec(roles, USDC, abi.encodeCall(IERC20.approve, (SWAP_ROUTER02, 1000e6)));
 
         address thirdParty = makeAddr("thirdParty");
@@ -368,5 +372,45 @@ contract FundConfigDebtSwapForkTest is TestEnvConfigurator {
         vm.prank(curator);
         vm.expectRevert();
         fc.addPosition(moduleId, _addr(notPool));
+    }
+
+    /// @notice Removing the swap declaration while the Safe still holds the swap's output token (or any
+    ///         asset losing its last declaration) is blocked by the wallet rule.
+    function test_swap_removalBlockedWhileOutputHeld() public {
+        (address safe, FundConfig fc, IRolesV2 roles) = _swapFund(11);
+
+        _exec(roles, USDC, abi.encodeCall(IERC20.approve, (SWAP_ROUTER02, 1000e6)));
+        _exec(
+            roles,
+            SWAP_ROUTER02,
+            abi.encodeCall(ISwapRouter02Fork.exactInputSingle, (_swapParams(USDC, WETH, 500, safe, 1000e6)))
+        );
+        assertGt(IERC20(WETH).balanceOf(safe), 0);
+
+        bytes32 moduleId = swap.moduleId();
+        bytes32 instance = _addr(USDC_WETH_500);
+
+        // USDC loses its last declaration first (it is assets()[0]).
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.WalletAssetNotEmpty.selector, moduleId, instance, USDC));
+        fc.removePosition(moduleId, instance);
+
+        // The output token alone blocks next.
+        address sink = makeAddr("swapSink");
+        uint256 remainingUsdc = IERC20(USDC).balanceOf(safe);
+        vm.prank(safe);
+        IERC20(USDC).transfer(sink, remainingUsdc);
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.WalletAssetNotEmpty.selector, moduleId, instance, WETH));
+        fc.removePosition(moduleId, instance);
+
+        uint256 remainingWeth = IERC20(WETH).balanceOf(safe);
+        vm.prank(safe);
+        IERC20(WETH).transfer(sink, remainingWeth);
+        vm.prank(curator);
+        fc.removePosition(moduleId, instance);
+        assertEq(fc.positions().length, 0);
+        assertEq(fc.permissionSet().length, 0);
+        assertEq(_nav(fc), 0);
     }
 }

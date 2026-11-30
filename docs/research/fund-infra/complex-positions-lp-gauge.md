@@ -15,7 +15,7 @@ Files: `poc/fundconfig/modules/{UniswapV3LpModule,CurvePoolModule,CurveGaugeModu
 
 - Leaves: `approve(token0|token1, NPM)` pinned to NPM; `mint` (11-field tuple, token0/token1/fee EqualTo, recipient EqualToAvatar); `increaseLiquidity` and `decreaseLiquidity` with `tokenId` Custom; `collect` with `tokenId` Custom and recipient EqualToAvatar. Execution options are `None` unless the call needs ETH (earlier drafts granted `Send` on all of them).
 - Custom `compValue = abi.encodePacked(module, bytes12(uint96(uint160(pool))))`. Roles passes `extra = bytes12(uint96(uint160(pool)))`, which is only the low 96 bits of the pool. The checker recovers the full pool from `NPM.positions(tokenId)` and `factory.getPool(token0, token1, fee)`, then requires it to equal the bound pool. An undeclared pool, or a Safe-owned NFT from another pool, reverts.
-- Gas (`execTransactionWithRole`, Custom check included, via `vm.lastCallGas().gasTotalUsed`): increaseLiquidity 130,972; decreaseLiquidity 129,693; collect 96,571. Custom check direct (approximate, includes external call overhead): 9,650. `mint` gas is not measured in this slice.
+- Gas (`execTransactionWithRole`, Custom check included, via `vm.lastCallGas().gasTotalUsed`, fresh transactions via `forge test --isolate`): increaseLiquidity 287,090; decreaseLiquidity 252,659; collect 223,801. Custom check direct (approximate, includes external call overhead): 48,355 in a fresh transaction, ≈9,650 warm (the earlier default-run figure). `mint` gas is not measured in this slice.
 - Tests (all passing): `test_UNI_lifecycleAllowed`, `test_UNI_mintOtherPoolReverts`, `test_UNI_otherOwnerTokenIdReverts`, `test_UNI_safeOwnedUndeclaredPoolReverts`.
 
 (The Custom checker ABI is the 7-argument form, selector `0xb0acb980`, that the deployed mastercopy calls — recorded in `zodiac-roles-v2.md` Q4; the module implements it.)
@@ -24,7 +24,7 @@ Files: `poc/fundconfig/modules/{UniswapV3LpModule,CurvePoolModule,CurveGaugeModu
 
 - `CurvePoolModule` (instance = pool, `CurvePoolsMeta`): `approve(coin_i, pool)`, `add_liquidity(uint256[N],uint256)`, `remove_liquidity(uint256,uint256[N])`. Unconstrained leaves use empty conditions (allow-function).
 - `CurveGaugeModule` (instance = gauge, `CurveGaugesMeta`): `approve(lp, gauge)`, `deposit(uint256)`, `withdraw(uint256)`, and `mint(address)` on the CRV Minter with `Cond.t1(Cond.equalTo(gauge))`.
-- Gas (`execTransactionWithRole`): add_liquidity 180,443; gauge deposit 484,502 (enter/exit test) or 491,002 (claim test, different state); gauge withdraw 147,939; remove_liquidity 135,612; Minter `mint(gauge)` 230,155.
+- Gas (`execTransactionWithRole`, fresh transactions via `forge test --isolate`): add_liquidity 224,875; gauge deposit 524,622 (enter/exit and claim tests); gauge withdraw 392,459; remove_liquidity 225,616; Minter `mint(gauge)` 474,007.
 - Tests: `test_CRV_enterExitBothLegsCounted` (NAV stays within 1% of pre-entry while LP is staked and after exit), `test_CRV_claimViaMinter`, `test_CRV_removalGuard`.
 
 ### CRV claim: gauge `claim_rewards()` does not exist on this gauge

@@ -206,22 +206,27 @@ contract FundConfig {
 
     /// @notice Fund NAV in `quoteAsset`: signed sum of declared positions plus the Safe's wallet balances of their assets.
     /// @dev Adapter positions are priced via `NAV_CALCULATOR.calculateValue` and signed by `isDebt`. Wallet balances are
-    ///      counted for the deduplicated union of `assets()` across declared positions. Tokens the Safe holds that are
-    ///      not declared by any position are excluded. A listed-but-unpriced asset is skipped and flags `stale`: the NAV
-    ///      is incomplete rather than reverted.
+    ///      counted for the deduplicated union of `assets()` across declared positions minus every declared position's
+    ///      `receipts()` tokens (see `_walletTokens`). Tokens the Safe holds that are not declared by any position are
+    ///      excluded. A listed-but-unpriced asset is skipped and flags `stale` — at a zero wallet balance too, because
+    ///      unclaimed rewards in it are dropped by the adapter before this read sees them: the NAV is incomplete rather
+    ///      than reverted.
     /// @return value Signed NAV in `quoteAsset` units.
     /// @return stale True if any price used is stale.
     function fundNav(address quoteAsset) external view returns (int256 value, bool stale) {
         address[] memory tokens = _walletTokens();
         for (uint256 t; t < tokens.length; ++t) {
-            uint256 bal = tokens[t] == NATIVE_ETH ? AVATAR.balance : IERC20Min(tokens[t]).balanceOf(AVATAR);
-            if (bal == 0) continue;
             if (!_isRegistered(tokens[t])) {
                 // A module can list a token nobody registered a feed for; pricing it reverts and would take the
-                // whole NAV down for every reader. Skip its value and flag the NAV incomplete instead.
+                // whole NAV down for every reader. Skip its value and flag the NAV incomplete instead. The flag
+                // fires before the balance check on purpose: unclaimed rewards the position holds in the token
+                // never reach this loop (the adapter drops the leg of an unregistered asset), so a zero wallet
+                // balance is not evidence that the position contributes nothing.
                 stale = true;
                 continue;
             }
+            uint256 bal = tokens[t] == NATIVE_ETH ? AVATAR.balance : IERC20Min(tokens[t]).balanceOf(AVATAR);
+            if (bal == 0) continue;
             (int256 v, bool s) = _price(tokens[t], bal, quoteAsset);
             value += v;
             stale = stale || s;
@@ -455,7 +460,12 @@ contract FundConfig {
         }
     }
 
-    /// @dev Deduplicated union of `assets()` across declared positions.
+    /// @dev Deduplicated union of `assets()` across declared positions, minus every declared position's
+    ///      `receipts()` tokens. The add-time overlap check only validated the sets as of each declaration; a
+    ///      module's live `assets()` can drift onto another position's receipt afterwards (e.g. a Curve gauge
+    ///      whose `reward_tokens` starts listing a vault share the fund holds). That receipt is already valued
+    ///      through its own position's adapter, so excluding it at read time keeps the wallet sum from counting
+    ///      the same balance twice in `fundNav`.
     function _walletTokens() internal view returns (address[] memory tokens) {
         uint256 cap;
         address[][] memory perPosition = new address[][](_positions.length);
@@ -463,12 +473,17 @@ contract FundConfig {
             perPosition[i] = _moduleAt(i).assets(_positions[i].instance);
             cap += perPosition[i].length;
         }
+        address[][] memory receiptLists = new address[][](_positions.length);
+        for (uint256 i; i < _positions.length; ++i) {
+            receiptLists[i] = _moduleAt(i).receipts(_positions[i].instance);
+        }
 
         address[] memory buf = new address[](cap);
         uint256 n;
         for (uint256 i; i < perPosition.length; ++i) {
             for (uint256 j; j < perPosition[i].length; ++j) {
                 address token = perPosition[i][j];
+                if (_isAnyReceipt(receiptLists, token)) continue;
                 bool seen;
                 for (uint256 k; k < n; ++k) {
                     if (buf[k] == token) {
@@ -484,6 +499,16 @@ contract FundConfig {
         for (uint256 k; k < n; ++k) {
             tokens[k] = buf[k];
         }
+    }
+
+    /// @dev True if `token` appears in any of the per-position receipt lists.
+    function _isAnyReceipt(address[][] memory receiptLists, address token) internal pure returns (bool) {
+        for (uint256 i; i < receiptLists.length; ++i) {
+            for (uint256 j; j < receiptLists[i].length; ++j) {
+                if (receiptLists[i][j] == token) return true;
+            }
+        }
+        return false;
     }
 
     /// @dev Prices `amount` of `asset` in `quoteAsset`, surfacing staleness for BOTH sides.

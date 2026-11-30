@@ -2,36 +2,36 @@
   {
     "type": "aave-v3-borrow",
     "step": "addPosition",
-    "gas": 1124919
+    "gas": 1283663
   },
   {
     "type": "aave-v3-borrow",
     "step": "borrow",
-    "gas": 239934
+    "gas": 362186
   },
   {
     "type": "aave-v3-borrow",
     "step": "repay",
-    "gas": 81125
+    "gas": 229997
   },
   {
     "type": "aave-v3-borrow",
     "step": "removePosition",
-    "gas": 134932
+    "gas": 408541
   },
   {
     "type": "uniswap-v3-swap",
     "step": "addPosition",
-    "gas": 1985798
+    "gas": 2017242
   },
   {
     "type": "uniswap-v3-swap",
     "step": "approve",
-    "gas": 54356
+    "gas": 110672
   },
   {
     "type": "uniswap-v3-swap",
     "step": "exactInputSingle",
-    "gas": 183523
+    "gas": 256783
   }
 ]

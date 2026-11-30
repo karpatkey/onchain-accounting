@@ -99,18 +99,17 @@ before repay-all, because Aave's max-repay debt rounds up. The test does that to
 
 ## Gas
 
-Measured with `vm.lastCallGas().gasTotalUsed` on the fork, cold storage. Values are deterministic across the
-tests that emit them. They are not comparable to the anvil numbers in the frozen gas harness.
+Fresh-transaction figures (`forge test --isolate`, each top-level call its own transaction), measured with `vm.lastCallGas().gasTotalUsed` on the fork. Values are deterministic across the tests that emit them. They are not comparable to the anvil numbers in the frozen gas harness.
 
 | Type | Step | Gas |
 |---|---|---|
-| aave-v3-borrow | addPosition (validate, permissions, accounting) | 479,332 |
-| aave-v3-borrow | borrow via Roles | 239,934 |
-| aave-v3-borrow | repay via Roles (max) | 81,125 |
-| aave-v3-borrow | removePosition (after repay) | 1,172,408 |
-| uniswap-v3-swap | addPosition (validate, permissions) | 834,575 |
-| uniswap-v3-swap | approve via Roles | 54,356 |
-| uniswap-v3-swap | exactInputSingle via Roles | 183,523 |
+| aave-v3-borrow | addPosition (validate, permissions, accounting) | 1,283,663 |
+| aave-v3-borrow | borrow via Roles | 362,186 |
+| aave-v3-borrow | repay via Roles (max) | 229,997 |
+| aave-v3-borrow | removePosition (after repay) | 408,541 |
+| uniswap-v3-swap | addPosition (validate, permissions) | 2,017,242 |
+| uniswap-v3-swap | approve via Roles | 110,672 |
+| uniswap-v3-swap | exactInputSingle via Roles | 256,783 |
 
 The JSON is `docs/research/fund-infra/gas-complex-debt-swap.json`, a flat `[{type, step, gas}]` list.
 
@@ -120,6 +119,6 @@ The JSON is `docs/research/fund-infra/gas-complex-debt-swap.json`, a flat `[{typ
 2. Swap valuation is spot. No execution-price or slippage bound beyond the caller's `amountOutMinimum`.
 3. Multi-hop swaps are not permitted.
 4. Approve merging across pool instances that share a token is not tested.
-5. Gas after the review fixes (`gas-complex-debt-swap.json`): borrow `addPosition` 1,124,919 (persisting the installed leaves, receipt-overlap check; was 479,332), borrow `removePosition` 134,932 (revokes the persisted leaves and reads only the debt leg; was 1,172,408), swap `addPosition` 1,985,798 (was 834,575).
+5. Gas table above reflects the review fixes (persisted installed leaves, receipt-overlap check, and removal revoking persisted leaves while reading only the debt leg), re-measured as fresh transactions.
 
 (The former "borrow removal guard is per asset" gap is fixed: supply and borrow carry per-leg accounting filters, so the borrow's removal guard checks only its leg.)

@@ -504,8 +504,10 @@ contract FundConfigForkTest is TestEnvConfigurator {
     }
 
     /// @notice T12: fundNav survives a declared but unpriced wallet asset. A mock module lists 3CRV (a real
-    ///         token the NAV has no feed for); holding 1 wei of it leaves the value unchanged and flags stale,
-    ///         instead of reverting `calculateValue`/`latestPrice` for every reader.
+    ///         token the NAV has no feed for); the declaration flags `stale` immediately — at a zero wallet
+    ///         balance too, since unclaimed rewards in the token are dropped by the adapter and would otherwise
+    ///         be invisible — and holding 1 wei of it still leaves the value unchanged, instead of reverting
+    ///         `calculateValue`/`latestPrice` for every reader.
     function test_T12_unregisteredWalletAssetFlagsStale() public {
         (address safe, FundConfig fc,) = _newFund(84);
         NoPositionAdapter noPosition = new NoPositionAdapter();
@@ -517,7 +519,7 @@ contract FundConfigForkTest is TestEnvConfigurator {
 
         deal(USDC, safe, 100e6);
         (int256 navBefore, bool staleBefore) = fc.fundNav(USDC);
-        assertFalse(staleBefore);
+        assertTrue(staleBefore, "declared-but-unpriced asset flags stale even at a zero wallet balance");
         assertEq(navBefore, _calcValue(USDC, 100e6));
 
         deal(THREE_CRV, safe, 1);

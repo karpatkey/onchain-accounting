@@ -51,8 +51,11 @@ interface IAavePoolAddressesProviderNavGas {
 
 /// @notice NAV-read gas on a mainnet fork: `fundNav` (FundConfig) and `getAccountNav` (NAVCalculator, production
 ///         accounts), plus the CRV staleness control for findings-curve-crv.md section 2.
-/// @dev Cold = every address the read touches that we can name is `vm.cool`ed right before the call. Feed contracts are
-///      not named, so they keep whatever warmth the fork gives them. Warm = the identical call repeated.
+/// @dev The first `fundNav` call is logged as `cold`, the immediate repeat as `warm`. Fresh-transaction (cold) figures
+///      come from running this file with `--isolate`, where every top-level call gets its own access list (so `cold`
+///      = `warm` there). In the default run the named addresses are `vm.cool`ed before the first call, but feeds,
+///      modules and other unnamed accounts stay warm from setup, so its `cold` is only partially cold; use its `warm`
+///      (the in-transaction repeat). The production `getAccountNav` figures are measured the same way.
 contract FundConfigNavGasForkTest is TestEnvConfigurator {
     uint256 internal constant FORK_BLOCK = 26_500_000;
     uint256 internal constant PROD_BLOCK = 26_500_000; // NAV proxy absent at 25_735_412; same block as FORK_BLOCK

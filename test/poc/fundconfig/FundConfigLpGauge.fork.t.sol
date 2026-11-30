@@ -11,6 +11,7 @@ import {FundConfig} from "poc/fundconfig/FundConfig.sol";
 import {UniswapV3LpModule} from "poc/fundconfig/modules/UniswapV3LpModule.sol";
 import {CurvePoolModule} from "poc/fundconfig/modules/CurvePoolModule.sol";
 import {CurveGaugeModule} from "poc/fundconfig/modules/CurveGaugeModule.sol";
+import {MorphoVaultModule} from "poc/fundconfig/modules/MorphoVaultModule.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 
 interface ISafeFork {
@@ -101,6 +102,10 @@ interface ICurveGaugeFork {
     function balanceOf(address account) external view returns (uint256);
 }
 
+interface IERC4626GaugeFork {
+    function deposit(uint256 assets, address receiver) external returns (uint256);
+}
+
 contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
     uint256 internal constant FORK_BLOCK = 26_500_000;
 
@@ -123,6 +128,12 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
     address internal constant THREE_POOL = 0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7;
     address internal constant THREE_CRV = 0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490;
     address internal constant GAUGE = 0xbFcF63294aD7105dEa65aA58F8AE5BE2D9d0952A;
+
+    // Morpho vault (kpk_USDC_Prime) + canonical factories, for the receipt-drift fundNav control.
+    address internal constant MORPHO_VAULT = 0xe108fbc04852B5df72f9E44d7C29F47e7A993aDd;
+    address internal constant MORPHO_ADAPTER = 0x72a012B30b240458C3f79fd20E5c2A907d77e54f; // MorphoVaultsMeta
+    address internal constant META_MORPHO_FACTORY = 0x1897A8997241C1cD4bD0698647e4EB7213535c24;
+    address internal constant VAULT_V2_FACTORY = 0xA1D94F746dEfa1928926b84fB2596c06926C0405;
 
     // ETH/stETH pool (Curve Main Registry): its coins include Curve's native-ETH sentinel.
     address internal constant STETH_POOL = 0xDC24316b9AE028F1497c275EB9192a3Ea0f67022;
@@ -159,6 +170,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
     UniswapV3LpModule internal uniModule;
     CurvePoolModule internal curvePoolModule;
     CurveGaugeModule internal curveGaugeModule;
+    MorphoVaultModule internal morphoModule;
 
     function setUp() public {
         createSelectForkWithCadence(getAlchemyUrl("eth-mainnet"), FORK_BLOCK);
@@ -170,9 +182,11 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         uniModule = new UniswapV3LpModule(UNI_ADAPTER, NPM, UNI_FACTORY);
         curvePoolModule = new CurvePoolModule(CURVE_POOL_ADAPTER);
         curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
+        morphoModule = new MorphoVaultModule(MORPHO_ADAPTER, META_MORPHO_FACTORY, VAULT_V2_FACTORY);
         registry.register(uniModule);
         registry.register(curvePoolModule);
         registry.register(curveGaugeModule);
+        registry.register(morphoModule);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -552,6 +566,34 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         assertGt(IERC20(CRV_TOKEN).balanceOf(safe), 0);
     }
 
+    /// @notice Read-time receipt exclusion: once a gauge's live `reward_tokens` drifts onto a declared
+    ///         position's receipt (here the Morpho vault share, mocked into the gauge's first free reward
+    ///         slot), that token stays out of the wallet sum — its value is already counted through the vault
+    ///         position's adapter — and it must not flag `stale` through the unpriced-wallet-asset route
+    ///         either. `fundNav` is unchanged.
+    function test_NAV_gaugeRewardListingOfReceiptIsExcluded() public {
+        (address safe, FundConfig fc, IRolesV2 roles) = _newFund(25);
+        deal(USDC, safe, 100_000e6);
+        _addPosition(fc, morphoModule, _addr(MORPHO_VAULT));
+        _addPosition(fc, curveGaugeModule, _addr(GAUGE));
+        _manager(fc);
+
+        _approve(roles, USDC, MORPHO_VAULT, 100_000e6);
+        _exec(roles, MORPHO_VAULT, abi.encodeCall(IERC4626GaugeFork.deposit, (100_000e6, safe)), CALL);
+        assertGt(IERC20(MORPHO_VAULT).balanceOf(safe), 0);
+
+        (int256 navBefore, bool staleBefore) = fc.fundNav(USDC);
+        assertGt(navBefore, 0);
+        assertFalse(staleBefore);
+
+        // The 3pool gauge lists no reward slots, so slot 0 is the first free one. The vault share sits in the
+        // wallet: counted a second time it would inflate the NAV (or flag stale via the unpriced route).
+        vm.mockCall(GAUGE, abi.encodeWithSignature("reward_tokens(uint256)", uint256(0)), abi.encode(MORPHO_VAULT));
+        (int256 navAfter, bool staleAfter) = fc.fundNav(USDC);
+        assertEq(navAfter, navBefore, "receipt listed as a drifted wallet asset must not change the NAV");
+        assertFalse(staleAfter, "excluded receipt must not flag stale via the wallet route");
+    }
+
     /// @notice Per-leg removal guard. The gauge leg is blocked while staked. The 3pool wallet leg is NOT guarded: the
     ///         upstream CurvePoolsMeta cannot decompose classic 3pool LP (CurvePoolLib.getLpToken falls through), so the
     ///         pool position is removable while LP is held. This test characterizes that gap.
@@ -658,7 +700,10 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
 
     /// @notice Extra rewards hold the gauge: the adapter values `claimable_reward` legs, so a nonzero claimable
     ///         extra reward blocks removal even with zero staked LP and no unclaimed CRV. The reward is mocked
-    ///         onto the real V2+ gauge (the real value is 0 for a fresh Safe, asserted first).
+    ///         onto the real V2+ gauge (the real value is 0 for a fresh Safe, asserted first). sdCRV, the gauge's
+    ///         listed extra reward, is unpriced on the NAV, so `fundNav` flags `stale` from the declaration on —
+    ///         with every balance at zero too, because unclaimed sdCRV rewards are dropped by the adapter and
+    ///         would otherwise be invisible to the value sum.
     function test_CRV_gaugeExtraRewardBlocksRemoval() public {
         (address safe, FundConfig fc,) = _newFund(22);
         _addPosition(fc, curveGaugeModule, _addr(EXTRA_REWARD_GAUGE));
@@ -667,6 +712,9 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         // Real reads: a fresh Safe has zero stake, zero CRV accrual, zero claimable extras.
         vm.prank(curator);
         assertFalse(curveGaugeModule.hasHolding(_addr(EXTRA_REWARD_GAUGE), safe));
+
+        (, bool staleZero) = fc.fundNav(USDC);
+        assertTrue(staleZero, "unpriced declared reward token flags stale with all balances at zero");
 
         vm.mockCall(
             EXTRA_REWARD_GAUGE,

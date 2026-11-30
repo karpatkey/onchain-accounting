@@ -60,6 +60,11 @@ contract ClaimingFactory {
 
 /// @notice Gas profile for `FundConfig.addPosition`: T6 pair orderings, cold-access controls, and an N=1..8 scaling series.
 /// @dev Emits `GASPROF <key> <gas>` lines via console2 for `docs/research/fund-infra/gas-profile.json`.
+///      Run it twice. With `--isolate`, every top-level call is its own transaction with a fresh access list, so
+///      each figure is the real fresh-transaction cost and AB = ALLCOOL = SECOOL (the AB gap is pure Roles
+///      condition-buffer dedupe). The default run shares one access list across the test, so the AB gap there also
+///      includes warm-access savings; the difference between the two gaps is that warm-access share. `vm.cool` cannot
+///      replace `--isolate`: it covers only the contracts named here, not e.g. the Roles condition-buffer pointers.
 contract FundConfigGasForkTest is TestEnvConfigurator {
     uint256 internal constant FORK_BLOCK = 26_500_000;
 
@@ -198,13 +203,14 @@ contract FundConfigGasForkTest is TestEnvConfigurator {
         _pair(61, 60, "BA", false, false);
     }
 
-    /// @notice Every add cools all shared contracts the add path touches, including the claiming factory and the Aave
-    ///         PoolAddressesProvider, so the second fund's savings come only from Roles blob reuse.
+    /// @notice Cools the named shared contracts before every add. Partial in the default run (unnamed accounts such as
+    ///         Roles condition-buffer pointers stay warm); under `--isolate` it equals AB.
     function test_profile_T6_allCooled() public {
         _pair(60, 61, "ALLCOOL", true, true);
     }
 
-    /// @notice Only the second fund is cooled: the gap to AB is warm-access effect.
+    /// @notice Only the second fund's named shared contracts are cooled; partial in the default run, equal to AB under
+    ///         `--isolate`.
     function test_profile_T6_secondCooled() public {
         _pair(60, 61, "SECOOL", false, true);
     }

@@ -2,51 +2,51 @@
   {
     "type": "uniswap-v3-lp",
     "step": "increaseLiquidity",
-    "gas": 126646
+    "gas": 287090
   },
   {
     "type": "uniswap-v3-lp",
     "step": "decreaseLiquidity",
-    "gas": 129867
+    "gas": 252659
   },
   {
     "type": "uniswap-v3-lp",
     "step": "collect",
-    "gas": 96745
+    "gas": 223801
   },
   {
     "type": "uniswap-v3-lp",
     "step": "custom-check-direct (approx)",
-    "gas": 9855
+    "gas": 48355
   },
   {
     "type": "curve-3pool-gauge",
     "step": "add_liquidity",
-    "gas": 180443
+    "gas": 224875
   },
   {
     "type": "curve-3pool-gauge",
     "step": "gauge deposit (enter/exit test)",
-    "gas": 480002
+    "gas": 524622
   },
   {
     "type": "curve-3pool-gauge",
     "step": "gauge deposit (claim test)",
-    "gas": 486502
+    "gas": 524622
   },
   {
     "type": "curve-3pool-gauge",
     "step": "gauge withdraw",
-    "gas": 147939
+    "gas": 392459
   },
   {
     "type": "curve-3pool-gauge",
     "step": "remove_liquidity",
-    "gas": 135612
+    "gas": 225616
   },
   {
     "type": "curve-3pool-gauge",
     "step": "minter mint(gauge)",
-    "gas": 230155
+    "gas": 474007
   }
 ]

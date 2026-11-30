@@ -155,26 +155,46 @@ contract CurveGaugeModule is IPositionModule {
     }
 
     /// @inheritdoc IPositionModule
-    /// @dev CRV always; each extra reward token the gauge lists is declared too, priced or not. An unlisted
-    ///      token would escape both the `removePosition` balance guard and `fundNav`'s wallet sum, so its
-    ///      balance could be stranded invisibly. `fundNav` already tolerates unpriced wallet assets (it skips
-    ///      them and flags stale only when one holds a balance). CRV duplicates in the reward list are skipped:
-    ///      it is already declared.
+    /// @dev CRV, each extra reward token the gauge lists (priced or not), and the staked principal's assets: the
+    ///      underlying pool's coins, or the LP token itself when the pool cannot be resolved, mirroring how
+    ///      `CurveGaugesMetaBalanceAdapter` decomposes the staked leg. Listing them lets `fundNav` flag the NAV
+    ///      incomplete when any of them has no price feed (the adapter silently drops such legs) and keeps every
+    ///      reward under the `removePosition` balance guard. Duplicates are skipped.
     function assets(bytes32 instance) external view returns (address[] memory out) {
         address gauge = _gauge(instance);
-        address[] memory tmp = new address[](MAX_REWARDS + 1);
+        address lp = CurvePoolLib.gaugeLpToken(gauge);
+        address pool = CurvePoolLib.getPool(lp);
+        address[] memory principal;
+        if (pool != address(0)) {
+            principal = CurvePoolLib.getCoins(pool);
+        } else {
+            principal = new address[](1);
+            principal[0] = lp;
+        }
+
+        address[] memory tmp = new address[](MAX_REWARDS + 1 + principal.length);
         uint256 n;
         tmp[n++] = CRV;
         for (uint256 i; i < MAX_REWARDS; ++i) {
             address token = CurvePoolLib.rewardToken(gauge, i);
             if (token == address(0)) break;
-            if (token == CRV) continue;
-            tmp[n++] = token;
+            n = _pushUnique(tmp, n, token);
+        }
+        for (uint256 i; i < principal.length; ++i) {
+            n = _pushUnique(tmp, n, principal[i]);
         }
         out = new address[](n);
         for (uint256 i; i < n; ++i) {
             out[i] = tmp[i];
         }
+    }
+
+    function _pushUnique(address[] memory list, uint256 n, address token) private pure returns (uint256) {
+        for (uint256 i; i < n; ++i) {
+            if (list[i] == token) return n;
+        }
+        list[n] = token;
+        return n + 1;
     }
 
     /// @inheritdoc IPositionModule

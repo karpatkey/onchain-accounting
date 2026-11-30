@@ -13,6 +13,7 @@ import {CurvePoolModule} from "poc/fundconfig/modules/CurvePoolModule.sol";
 import {CurveGaugeModule} from "poc/fundconfig/modules/CurveGaugeModule.sol";
 import {MorphoVaultModule} from "poc/fundconfig/modules/MorphoVaultModule.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {IPrices} from "src/prices/IPrices.sol";
 
 interface ISafeFork {
     function setup(
@@ -100,6 +101,7 @@ interface IUniswapV3PoolPairFork {
 
 interface ICurveGaugeFork {
     function balanceOf(address account) external view returns (uint256);
+    function deposit(uint256 value) external;
 }
 
 interface IERC4626GaugeFork {
@@ -587,11 +589,20 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         assertFalse(staleBefore);
 
         // The 3pool gauge lists no reward slots, so slot 0 is the first free one. The vault share sits in the
-        // wallet: counted a second time it would inflate the NAV (or flag stale via the unpriced route).
+        // wallet: counted a second time it would inflate the NAV. A non-zero unclaimed reward in that share is
+        // invisible to the Morpho adapter (it values held shares only), so if the share has no price feed the
+        // gauge adapter drops it too and the NAV must say it is incomplete.
         vm.mockCall(GAUGE, abi.encodeWithSignature("reward_tokens(uint256)", uint256(0)), abi.encode(MORPHO_VAULT));
+        vm.mockCall(
+            GAUGE, abi.encodeWithSignature("claimable_reward(address,address)", safe, MORPHO_VAULT), abi.encode(1e18)
+        );
         (int256 navAfter, bool staleAfter) = fc.fundNav(USDC);
         assertEq(navAfter, navBefore, "receipt listed as a drifted wallet asset must not change the NAV");
-        assertFalse(staleAfter, "excluded receipt must not flag stale via the wallet route");
+        assertEq(
+            staleAfter,
+            IPrices(NAV_PROXY).getPriceFeedCount(MORPHO_VAULT) == 0,
+            "an unpriced receipt listed as a reward must flag the NAV incomplete"
+        );
     }
 
     /// @notice Per-leg removal guard. The gauge leg is blocked while staked. The 3pool wallet leg is NOT guarded: the
@@ -755,6 +766,33 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, gaugeModuleId, _addr(GAUGE)));
         fc.removePosition(gaugeModuleId, _addr(GAUGE));
+    }
+
+    /// @notice A gauge declared without its pool still lists the staked principal's coins, so a coin with no price
+    ///         feed (which the gauge adapter silently drops from the staked leg) flags the NAV incomplete.
+    function test_NAV_gaugeOnlyUnpricedPrincipalCoinFlagsStale() public {
+        (address safe, FundConfig fc,) = _newFund(26);
+        _addPosition(fc, curveGaugeModule, _addr(GAUGE));
+
+        address[] memory declared = curveGaugeModule.assets(_addr(GAUGE));
+        bool listsDai;
+        for (uint256 i; i < declared.length; ++i) {
+            if (declared[i] == DAI) listsDai = true;
+        }
+        assertTrue(listsDai, "gauge assets include the 3pool coins");
+
+        deal(THREE_CRV, safe, 1_000e18);
+        vm.prank(safe);
+        IERC20(THREE_CRV).approve(GAUGE, 1_000e18);
+        vm.prank(safe);
+        ICurveGaugeFork(GAUGE).deposit(1_000e18);
+
+        (, bool staleBefore) = fc.fundNav(USDC);
+        assertFalse(staleBefore, "all 3pool coins priced at the fork block");
+
+        vm.mockCall(NAV_PROXY, abi.encodeCall(IPrices.getPriceFeedCount, (DAI)), abi.encode(uint256(0)));
+        (, bool staleAfter) = fc.fundNav(USDC);
+        assertTrue(staleAfter, "unpriced principal coin must flag the NAV incomplete");
     }
 }
 

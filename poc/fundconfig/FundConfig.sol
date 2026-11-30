@@ -208,13 +208,13 @@ contract FundConfig {
     /// @dev Adapter positions are priced via `NAV_CALCULATOR.calculateValue` and signed by `isDebt`. Wallet balances are
     ///      counted for the deduplicated union of `assets()` across declared positions minus every declared position's
     ///      `receipts()` tokens (see `_walletTokens`). Tokens the Safe holds that are not declared by any position are
-    ///      excluded. A listed-but-unpriced asset is skipped and flags `stale` — at a zero wallet balance too, because
-    ///      unclaimed rewards in it are dropped by the adapter before this read sees them: the NAV is incomplete rather
-    ///      than reverted.
+    ///      excluded. A listed-but-unpriced asset is skipped and flags `stale` — at a zero wallet balance too, and
+    ///      even when it is a receipt excluded from the wallet sum, because unclaimed rewards in it are dropped by the
+    ///      adapter before this read sees them: the NAV is incomplete rather than reverted.
     /// @return value Signed NAV in `quoteAsset` units.
     /// @return stale True if any price used is stale.
     function fundNav(address quoteAsset) external view returns (int256 value, bool stale) {
-        address[] memory tokens = _walletTokens();
+        (address[] memory tokens, bool[] memory isReceipt) = _walletTokens();
         for (uint256 t; t < tokens.length; ++t) {
             if (!_isRegistered(tokens[t])) {
                 // A module can list a token nobody registered a feed for; pricing it reverts and would take the
@@ -225,6 +225,10 @@ contract FundConfig {
                 stale = true;
                 continue;
             }
+            // Completeness is checked above for every declared asset, receipts included (a gauge can list a declared
+            // vault's share as an unclaimed reward the share's own adapter never sees); only the wallet sum skips
+            // receipts, whose held balance is already valued through their position.
+            if (isReceipt[t]) continue;
             uint256 bal = tokens[t] == NATIVE_ETH ? AVATAR.balance : IERC20Min(tokens[t]).balanceOf(AVATAR);
             if (bal == 0) continue;
             (int256 v, bool s) = _price(tokens[t], bal, quoteAsset);
@@ -460,13 +464,13 @@ contract FundConfig {
         }
     }
 
-    /// @dev Deduplicated union of `assets()` across declared positions, minus every declared position's
-    ///      `receipts()` tokens. The add-time overlap check only validated the sets as of each declaration; a
-    ///      module's live `assets()` can drift onto another position's receipt afterwards (e.g. a Curve gauge
-    ///      whose `reward_tokens` starts listing a vault share the fund holds). That receipt is already valued
-    ///      through its own position's adapter, so excluding it at read time keeps the wallet sum from counting
-    ///      the same balance twice in `fundNav`.
-    function _walletTokens() internal view returns (address[] memory tokens) {
+    /// @dev Deduplicated union of `assets()` across declared positions, each flagged if it is any declared position's
+    ///      `receipts()` token. The add-time overlap check only validated the sets as of each declaration; a module's
+    ///      live `assets()` can drift onto another position's receipt afterwards (e.g. a Curve gauge whose
+    ///      `reward_tokens` starts listing a vault share the fund holds). That receipt's held balance is already valued
+    ///      through its own position's adapter, so `fundNav` skips flagged tokens in the wallet sum while still checking
+    ///      their price registration.
+    function _walletTokens() internal view returns (address[] memory tokens, bool[] memory isReceipt) {
         uint256 cap;
         address[][] memory perPosition = new address[][](_positions.length);
         for (uint256 i; i < _positions.length; ++i) {
@@ -483,7 +487,6 @@ contract FundConfig {
         for (uint256 i; i < perPosition.length; ++i) {
             for (uint256 j; j < perPosition[i].length; ++j) {
                 address token = perPosition[i][j];
-                if (_isAnyReceipt(receiptLists, token)) continue;
                 bool seen;
                 for (uint256 k; k < n; ++k) {
                     if (buf[k] == token) {
@@ -496,8 +499,10 @@ contract FundConfig {
         }
 
         tokens = new address[](n);
+        isReceipt = new bool[](n);
         for (uint256 k; k < n; ++k) {
             tokens[k] = buf[k];
+            isReceipt[k] = _isAnyReceipt(receiptLists, buf[k]);
         }
     }
 

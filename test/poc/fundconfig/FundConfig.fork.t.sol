@@ -83,6 +83,8 @@ contract FundConfigForkTest is TestEnvConfigurator {
     address internal constant NATIVE_ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
     address internal constant EETH = 0x35fA164735182de50811E8e2E824cFb9B6118ac2;
     address internal constant EETH_WHALE = 0xCd5fE23C85820F7B72D0926FC9b05b43E359b7ee;
+    // Curve 3pool LP: a real ERC20 the NAV has no price feed for at the fork block.
+    address internal constant THREE_CRV = 0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490;
     address internal constant NAV_PROXY = 0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214;
 
     address internal constant ROLES_MASTERCOPY = 0x9646fDAD06d3e24444381f44362a3B0eB343D337;
@@ -498,6 +500,29 @@ contract FundConfigForkTest is TestEnvConfigurator {
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(MorphoVaultModule.InvalidInstance.selector, _addr(address(lookalike))));
         fc.addPosition(moduleId, _addr(address(lookalike)));
+    }
+
+    /// @notice T12: fundNav survives a declared but unpriced wallet asset. A mock module lists 3CRV (a real
+    ///         token the NAV has no feed for); holding 1 wei of it leaves the value unchanged and flags stale,
+    ///         instead of reverting `calculateValue`/`latestPrice` for every reader.
+    function test_T12_unregisteredWalletAssetFlagsStale() public {
+        (address safe, FundConfig fc,) = _newFund(84);
+        NoPositionAdapter noPosition = new NoPositionAdapter();
+        MutablePermissionModule mock = new MutablePermissionModule(address(noPosition));
+        mock.setTarget(THREE_CRV);
+        registry.register(mock);
+        _addPosition(fc, mock, bytes32(uint256(1)));
+        _addPosition(fc, aave, _addr(USDC));
+
+        deal(USDC, safe, 100e6);
+        (int256 navBefore, bool staleBefore) = fc.fundNav(USDC);
+        assertFalse(staleBefore);
+        assertEq(navBefore, _calcValue(USDC, 100e6));
+
+        deal(THREE_CRV, safe, 1);
+        (int256 navAfter, bool staleAfter) = fc.fundNav(USDC);
+        assertTrue(staleAfter);
+        assertEq(navAfter, navBefore);
     }
 
     /// @dev Single-leg USD value through the same NAV calculator fundNav prices with.

@@ -395,7 +395,7 @@ function navReadHtml(): string {
     ...Object.entries(navGas.today.prodGetAccountNav).map<[string, number]>(([k, v]) => [`getAccountNav, production ${k} (today)`, v.cold]),
     ["fundNav, 1 funded Aave V3 position", navGas.perType.aaveFundedUsdc.cold],
     ["fundNav, 1 funded Morpho vault", navGas.perType.morphoFundedN1.cold],
-    [`fundNav, ${coldFit.maxNUnderCap} empty Morpho, standalone (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNUnderCap],
+    [`fundNav, ${coldFit.maxNUnderCap} empty Morpho, standalone tx (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNUnderCap + 21_000],
     [`fundNav, ${coldFit.maxNNested} empty Morpho, nested in vault (fit)`, coldFit.aGas + coldFit.bGasPerPosition * coldFit.maxNNested],
   ];
   const max = Math.max(CAP, ...rows.map(([, g]) => g)) * 1.05;
@@ -482,12 +482,12 @@ ${standardHtml}
 <p class="muted"><b>before → after</b> is the gas optimisation of the original POC. <b>current</b> is the same harness after the review fixes: FundConfig now persists each declaration's installed leaves (so removal revokes exactly what was granted) and modules verify instances against canonical registries. That roughly doubles the first <code>addPosition</code> and makes removal cheaper. Per-step breakdowns are from the optimisation commit and were not re-traced.</p>
 <div class="kpi">
   <div><span class="muted">Fund A, 2 positions (current)</span><b>${fmt(profile.current.fundA.total)}</b><span class="muted">optimisation: ${fmt(profile.per_step.before["fundA.morpho"].total + profile.per_step.before["fundA.aave"].total)} → ${fmt(profile.per_step.after["fundA.morpho"].total + profile.per_step.after["fundA.aave"].total)} gas</span></div>
-  <div><span class="muted">Marginal position (N≥3, current)</span><b>~${fmt(Math.round(profile.current.delta.N7_to_N8 / 1000))}k</b><span class="muted">optimisation: ~${fmt(Math.round(profile.scaling.delta_before.N7_to_N8 / 1000))}k → ~${fmt(Math.round(profile.scaling.delta_after.N7_to_N8 / 1000))}k gas</span></div>
+  <div><span class="muted">Per-call growth on a shared key (N≥3, current)</span><b>+~${fmt(Math.round(profile.current.delta.N7_to_N8 / 1000))}k</b><span class="muted">each addPosition vs the previous one; optimisation: ~${fmt(Math.round(profile.scaling.delta_before.N7_to_N8 / 1000))}k → ~${fmt(Math.round(profile.scaling.delta_after.N7_to_N8 / 1000))}k</span></div>
   <div><span class="muted">Second identical fund saves (current)</span><b>${fmt(profile.current.gap_first_minus_second_AB)}</b><span class="muted">mostly Roles condition-tree reuse</span></div>
 </div>
 <h3>addPosition gas per step (optimisation: before → after)</h3>
 ${stackedBars()}
-<h3>Scaling: Nth position sharing one approve key</h3>
+<h3>Scaling: gas of the Nth addPosition call, all sharing one approve key</h3>
 ${scalingChart()}
 <h3>Why the second fund is cheaper (at the optimisation commit)</h3>
 ${gapWaterfall()}

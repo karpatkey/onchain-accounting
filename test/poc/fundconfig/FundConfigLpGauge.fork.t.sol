@@ -76,6 +76,8 @@ interface INonfungiblePositionManagerFork {
     function increaseLiquidity(IncreaseParams calldata p) external payable returns (uint128, uint256, uint256);
     function decreaseLiquidity(DecreaseParams calldata p) external payable returns (uint256, uint256);
     function collect(CollectParams calldata p) external payable returns (uint256, uint256);
+    /// @dev The deployed NPM answers `positions` as a 12-field tuple — no `tickSpacing` — so `liquidity` is
+    ///      index 7 and `tokensOwed0/1` are 10/11.
     function positions(uint256 tokenId)
         external
         view
@@ -122,6 +124,12 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
     address internal constant THREE_CRV = 0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490;
     address internal constant GAUGE = 0xbFcF63294aD7105dEa65aA58F8AE5BE2D9d0952A;
 
+    // ETH/stETH pool (Curve Main Registry): its coins include Curve's native-ETH sentinel.
+    address internal constant STETH_POOL = 0xDC24316b9AE028F1497c275EB9192a3Ea0f67022;
+    // V2+ gauge with extra rewards at the fork block: reward_tokens lists sdCRV (unregistered on the NAV).
+    address internal constant EXTRA_REWARD_GAUGE = 0x9D81d64A0e17d02EA8FD962FA13F4B89146d9a43;
+    address internal constant SD_CRV = 0x865377367054516e17014CcdED1e7d814EDC9ce4;
+
     address internal constant NAV_PROXY = 0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214;
     address internal constant ROLES_MASTERCOPY = 0x9646fDAD06d3e24444381f44362a3B0eB343D337;
     address internal constant MODULE_FACTORY = 0x000000000000aDdB49795b0f9bA5BC298cDda236;
@@ -161,7 +169,7 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         registry = new ModuleRegistry(address(this));
         uniModule = new UniswapV3LpModule(UNI_ADAPTER, NPM, UNI_FACTORY);
         curvePoolModule = new CurvePoolModule(CURVE_POOL_ADAPTER);
-        curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER);
+        curveGaugeModule = new CurveGaugeModule(CURVE_GAUGE_ADAPTER, CURVE_GAUGE_CONTROLLER, INAVCalculator(NAV_PROXY));
         registry.register(uniModule);
         registry.register(curvePoolModule);
         registry.register(curveGaugeModule);
@@ -401,6 +409,72 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.mint, (mp)), CALL);
     }
 
+    /// @notice A fully exited NFT does not block removal: after decrease-to-zero + collect the Safe still owns
+    ///         the NFT, but with zero liquidity and nothing owed there is nothing left to manage and the module
+    ///         grants no burn — an empty NFT must not strand the declaration forever. Liquidity (or uncollected
+    ///         tokens) keeps removal blocked.
+    function test_UNI_exitedNftRemovalSucceeds() public {
+        (address safe, FundConfig fc, IRolesV2 roles) = _newFund(21);
+        deal(USDC, safe, 2_000e6);
+        deal(WETH, safe, 2 ether);
+        _addPosition(fc, uniModule, _addr(POOL_500));
+        _manager(fc);
+        bytes32 moduleId = uniModule.moduleId();
+
+        _approve(roles, USDC, NPM, type(uint256).max);
+        _approve(roles, WETH, NPM, type(uint256).max);
+        MintParams memory mp = _mintParams(POOL_500, 500, safe);
+        _exec(roles, NPM, abi.encodeCall(INonfungiblePositionManagerFork.mint, (mp)), CALL);
+        uint256 tokenId = _lastNftOf(safe);
+
+        // Liquidity in the position: blocked.
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, moduleId, _addr(POOL_500)));
+        fc.removePosition(moduleId, _addr(POOL_500));
+
+        (,,,,,,, uint128 liq,,,,) = INonfungiblePositionManagerFork(NPM).positions(tokenId);
+        _exec(
+            roles,
+            NPM,
+            abi.encodeCall(
+                INonfungiblePositionManagerFork.decreaseLiquidity,
+                (DecreaseParams(tokenId, liq, 0, 0, block.timestamp + 1 hours))
+            ),
+            CALL
+        );
+
+        // Liquidity gone but the underlying tokens are still owed: blocked.
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, moduleId, _addr(POOL_500)));
+        fc.removePosition(moduleId, _addr(POOL_500));
+
+        _exec(
+            roles,
+            NPM,
+            abi.encodeCall(
+                INonfungiblePositionManagerFork.collect,
+                (CollectParams(tokenId, safe, type(uint128).max, type(uint128).max))
+            ),
+            CALL
+        );
+        (,,,,,,, uint128 liqAfter,,, uint128 owed0, uint128 owed1) =
+            INonfungiblePositionManagerFork(NPM).positions(tokenId);
+        assertEq(liqAfter, 0);
+        assertEq(owed0, 0);
+        assertEq(owed1, 0);
+
+        // Sweep the proceeds: the wallet-asset guard must not re-block an emptied position.
+        address sink = makeAddr("uniExitSink");
+        vm.startPrank(safe);
+        IERC20(USDC).transfer(sink, IERC20(USDC).balanceOf(safe));
+        IERC20(WETH).transfer(sink, IERC20(WETH).balanceOf(safe));
+        vm.stopPrank();
+
+        vm.prank(curator);
+        fc.removePosition(moduleId, _addr(POOL_500));
+        assertEq(fc.positions().length, 0);
+    }
+
     // ---------------------------------------------------------------- Curve pool + gauge
 
     /// @notice enter (add_liquidity -> LP -> gauge deposit) and exit (withdraw -> remove_liquidity) through Roles;
@@ -533,6 +607,16 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         fc.addPosition(moduleId, _addr(address(fake)));
     }
 
+    /// @notice An ETH pool (coins include Curve's native-ETH sentinel) is rejected: the sentinel takes no
+    ///         ERC20 approve and its `add_liquidity` is payable, so declaring the pool is out of POC scope.
+    function test_CRV_ethPoolRejected() public {
+        (, FundConfig fc,) = _newFund(24);
+        bytes32 moduleId = curvePoolModule.moduleId();
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(CurvePoolModule.InvalidInstance.selector, _addr(STETH_POOL)));
+        fc.addPosition(moduleId, _addr(STETH_POOL));
+    }
+
     /// @notice A gauge that exposes an LP token but is unknown to Curve's GaugeController is rejected.
     function test_CRV_unregisteredGaugeRejected() public {
         (, FundConfig fc,) = _newFund(19);
@@ -567,6 +651,59 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
         vm.prank(curator);
         assertTrue(curveGaugeModule.hasHolding(_addr(GAUGE), safe));
 
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, gaugeModuleId, _addr(GAUGE)));
+        fc.removePosition(gaugeModuleId, _addr(GAUGE));
+    }
+
+    /// @notice Extra rewards hold the gauge: the adapter values `claimable_reward` legs, so a nonzero claimable
+    ///         extra reward blocks removal even with zero staked LP and no unclaimed CRV. The reward is mocked
+    ///         onto the real V2+ gauge (the real value is 0 for a fresh Safe, asserted first).
+    function test_CRV_gaugeExtraRewardBlocksRemoval() public {
+        (address safe, FundConfig fc,) = _newFund(22);
+        _addPosition(fc, curveGaugeModule, _addr(EXTRA_REWARD_GAUGE));
+        bytes32 moduleId = curveGaugeModule.moduleId();
+
+        // Real reads: a fresh Safe has zero stake, zero CRV accrual, zero claimable extras.
+        vm.prank(curator);
+        assertFalse(curveGaugeModule.hasHolding(_addr(EXTRA_REWARD_GAUGE), safe));
+
+        vm.mockCall(
+            EXTRA_REWARD_GAUGE,
+            abi.encodeWithSignature("claimable_reward(address,address)", safe, SD_CRV),
+            abi.encode(5e18)
+        );
+        assertTrue(curveGaugeModule.hasHolding(_addr(EXTRA_REWARD_GAUGE), safe));
+        vm.prank(curator);
+        vm.expectRevert(
+            abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, moduleId, _addr(EXTRA_REWARD_GAUGE))
+        );
+        fc.removePosition(moduleId, _addr(EXTRA_REWARD_GAUGE));
+    }
+
+    /// @notice Unstaked LP blocks gauge removal: after `add_liquidity` the Safe holds the gauge's LP token in
+    ///         its wallet with zero stake, and the gauge cannot be dropped while that balance remains.
+    function test_CRV_gaugeWalletLpBlocksRemoval() public {
+        (address safe, FundConfig fc, IRolesV2 roles) = _newFund(23);
+        deal(USDC, safe, 1_000e6);
+        _addPosition(fc, curvePoolModule, _addr(THREE_POOL));
+        _addPosition(fc, curveGaugeModule, _addr(GAUGE));
+        _manager(fc);
+        bytes32 gaugeModuleId = curveGaugeModule.moduleId();
+
+        // Zero stake, no wallet LP, no rewards: not holding.
+        vm.prank(curator);
+        assertFalse(curveGaugeModule.hasHolding(_addr(GAUGE), safe));
+
+        _approve(roles, USDC, THREE_POOL, 1_000e6);
+        uint256[3] memory amounts;
+        amounts[1] = 1_000e6;
+        _exec(roles, THREE_POOL, abi.encodeWithSelector(ADD3, amounts, uint256(0)), CALL);
+        assertGt(IERC20(THREE_CRV).balanceOf(safe), 0);
+        assertEq(ICurveGaugeFork(GAUGE).balanceOf(safe), 0);
+
+        // Zero stake and zero CRV, but the gauge's LP token sits in the wallet: holding.
+        assertTrue(curveGaugeModule.hasHolding(_addr(GAUGE), safe));
         vm.prank(curator);
         vm.expectRevert(abi.encodeWithSelector(FundConfig.PositionNotEmpty.selector, gaugeModuleId, _addr(GAUGE)));
         fc.removePosition(gaugeModuleId, _addr(GAUGE));

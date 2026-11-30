@@ -4,7 +4,7 @@
 ## Summary
 
 - **Accounting registry is global per chain.** One `NAVCalculator` proxy holds one adapter set, one meta-instance set per meta-adapter, and one claimant per coordinate. The `account` argument only filters positions. Nothing in `src/` or `script/` is per-account for adapters or instances.
-- **Per-account state exists only in the assisted caches.** `AssistedCoordCache` keys coordinates by account (`coordsOf(account)`). No other per-account config exists.
+- **Per-account state exists only in two adapter caches.** `AssistedCoordCache` keys position coordinates by account (`coordsOf(account)`), never amounts. `AttestedValueCache` (`src/balances/AttestedBalanceAdapters/AttestedValueCache.sol`, used by `MerklRewardsAttestedBalanceAdapter`) stores proof-attested values and an asset list per account: an amount, not a coordinate, which matters when judging per-fund coverage and trust (ADR 0022). No other per-account config exists.
 - **Permission data is absent from the repo.** Zodiac Roles appears only in the fork test harness (`test/utils/AssistantSafeRolesForkBase.sol`) and in docs and ADRs. No `allowTarget` / `scopeAllowFunction` / `FundConfig` / protocol-registry / permission-blueprint / fund-factory hits exist in `src/`, `script/`, or `test/utils/`. Searches covered `src`, `script`, `test/utils`, `script/config`, `script/deploy/preflight`, and `docs/decisions` + `docs/howto`.
 - **Consistency today is by convention.** ADR 0015 / 0018 / 0030 state that the roles allow-list permits protocol entries only through the assistants. That is enforced outside this repo.
 

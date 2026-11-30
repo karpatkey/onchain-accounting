@@ -205,7 +205,8 @@ contract FundConfig {
     /// @notice Fund NAV in `quoteAsset`: signed sum of declared positions plus the Safe's wallet balances of their assets.
     /// @dev Adapter positions are priced via `NAV_CALCULATOR.calculateValue` and signed by `isDebt`. Wallet balances are
     ///      counted for the deduplicated union of `assets()` across declared positions. Tokens the Safe holds that are
-    ///      not declared by any position are excluded.
+    ///      not declared by any position are excluded. A listed-but-unpriced asset is skipped and flags `stale`: the NAV
+    ///      is incomplete rather than reverted.
     /// @return value Signed NAV in `quoteAsset` units.
     /// @return stale True if any price used is stale.
     function fundNav(address quoteAsset) external view returns (int256 value, bool stale) {
@@ -213,6 +214,12 @@ contract FundConfig {
         for (uint256 t; t < tokens.length; ++t) {
             uint256 bal = tokens[t] == NATIVE_ETH ? AVATAR.balance : IERC20Min(tokens[t]).balanceOf(AVATAR);
             if (bal == 0) continue;
+            if (!_isRegistered(tokens[t])) {
+                // A module can list a token nobody registered a feed for; pricing it reverts and would take the
+                // whole NAV down for every reader. Skip its value and flag the NAV incomplete instead.
+                stale = true;
+                continue;
+            }
             (int256 v, bool s) = _price(tokens[t], bal, quoteAsset);
             value += v;
             stale = stale || s;
@@ -222,6 +229,10 @@ contract FundConfig {
             INAVCalculator.PositionBalance[] memory balances = _balances(_moduleAt(i), _positions[i].instance);
             for (uint256 j; j < balances.length; ++j) {
                 if (balances[j].amount == 0) continue;
+                if (!_isRegistered(balances[j].balanceAsset.asset)) {
+                    stale = true;
+                    continue;
+                }
                 (int256 v, bool s) = _price(balances[j].balanceAsset.asset, balances[j].amount, quoteAsset);
                 value += balances[j].isDebt ? -v : v;
                 stale = stale || s;
@@ -461,5 +472,12 @@ contract FundConfig {
         (int256 value, bool quoteStale) = NAV_CALCULATOR.calculateValue(assets, amounts, quoteAsset);
         (,, bool assetStale,) = IPrices(address(NAV_CALCULATOR)).latestPrice(asset);
         return (value, quoteStale || assetStale);
+    }
+
+    /// @dev True if the NAV prices `asset` at all: `calculateValue`/`latestPrice` revert on an unregistered
+    ///      asset. The wallet route can legitimately hit one (a module's `assets()` has no registry of its
+    ///      own); the adapter-leg route keeps the same guard rather than assume every adapter pre-filters.
+    function _isRegistered(address asset) internal view returns (bool) {
+        return IPrices(address(NAV_CALCULATOR)).getPriceFeedCount(asset) != 0;
     }
 }

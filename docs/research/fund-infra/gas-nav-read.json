@@ -41,22 +41,22 @@
       "warm": 1697
     },
     "morphoZeroN1": {
-      "cold": 302928,
-      "warm": 125928
+      "cold": 302931,
+      "warm": 125931
     },
     "morphoFundedN1": {
-      "cold": 352603,
-      "warm": 235603,
+      "cold": 354754,
+      "warm": 237754,
       "valueUsd8dp": 99999999998
     },
     "aaveFundedUsdc": {
-      "cold": 1197921,
-      "warm": 557421,
+      "cold": 1200071,
+      "warm": 559571,
       "valueUsd8dp": 99999999998
     },
     "curveGaugeZero": {
-      "cold": 59830,
-      "warm": 36330
+      "cold": 61899,
+      "warm": 38399
     }
   },
   "scaling": {
@@ -66,24 +66,24 @@
         "warm": 1697
       },
       "N1": {
-        "cold": 302928,
-        "warm": 125928
+        "cold": 302931,
+        "warm": 125931
       },
       "N2": {
-        "cold": 278382,
-        "warm": 185882
+        "cold": 278385,
+        "warm": 185885
       },
       "N4": {
-        "cold": 823976,
-        "warm": 452476
+        "cold": 823982,
+        "warm": 452482
       },
       "N8": {
-        "cold": 1160693,
-        "warm": 713693
+        "cold": 1160705,
+        "warm": 713705
       },
       "N12": {
-        "cold": 1610114,
-        "warm": 1017114
+        "cold": 1610129,
+        "warm": 1017129
       }
     }
   },
@@ -96,9 +96,9 @@
         8,
         12
       ],
-      "aGas": 60982,
-      "bGasPerPosition": 81118,
-      "maxNUnderCap": 206,
+      "aGas": 60984,
+      "bGasPerPosition": 81119,
+      "maxNUnderCap": 205,
       "maxNNested": 202
     },
     "cold": {
@@ -108,15 +108,15 @@
         8,
         12
       ],
-      "aGas": 165816,
-      "bGasPerPosition": 123458,
+      "aGas": 165817,
+      "bGasPerPosition": 123459,
       "maxNUnderCap": 134,
       "maxNNested": 132,
       "note": "N=1 cold is a first-touch outlier and is excluded"
     },
     "method": {
-      "fit": "ordinary least squares over the listed N",
-      "maxNUnderCap": "floor((cap - a) / b): a standalone fundNav call (eth_call or a tx whose only work is the read)",
+      "fit": "ordinary least squares over the listed N (call gas from vm.lastCallGas, which excludes intrinsic gas)",
+      "maxNUnderCap": "floor((cap - 21000 - a) / b) = floor((16756216 - a) / b): a transaction whose only work is the fundNav call, reserving the 21,000 intrinsic (calldata adds a little more)",
       "maxNNested": "floor((floor(63 * (cap - 21000) / 64) - a) / b) = floor((16494400 - a) / b): upper bound when a vault calls fundNav (EIP-150 forwards at most 63/64 of the gas left after intrinsic 21,000); the vault's own mint/deposit work lowers it further"
     }
   },
@@ -135,7 +135,7 @@
     "sync": {
       "feasible": true,
       "maxPositions": 132,
-      "basis": "fundNav cold, Morpho-type zero-balance positions (fit, N>=2), nested-call bound; standalone read 134 cold / 206 warm. Gas cost only: not a valuation-safety verdict (live LP prices, ADR 0017).",
+      "basis": "fundNav cold, Morpho-type zero-balance positions (fit, N>=2), nested-call bound; a standalone tx fits 134 cold / 205 warm. Gas cost only: not a valuation-safety verdict (live LP prices, ADR 0017).",
       "productionGetAccountNav": {
         "feasible": false,
         "coldGas": [

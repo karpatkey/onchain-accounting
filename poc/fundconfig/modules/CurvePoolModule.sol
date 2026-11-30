@@ -36,6 +36,12 @@ contract CurvePoolModule is IPositionModule {
     ///      the same pinned constant `CurvePoolLib` reads.
     address internal constant CURVE_ADDRESS_PROVIDER = 0x0000000022D53366457F9d5E68Ec105046FC4383;
 
+    /// @dev Native ETH pseudo-address (the sentinel FundConfig values wallet ETH under). Curve's ETH pools list
+    ///      it as a coin; declaring such a pool is out of POC scope: there is no ERC20 approve to grant on the
+    ///      sentinel, and `add_liquidity` on an ETH pool is payable, which the POC's zero-value exec path
+    ///      cannot express.
+    address internal constant NATIVE_ETH = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
+
     bytes4 private constant SEL_APPROVE = bytes4(keccak256("approve(address,uint256)"));
 
     /// @notice Meta adapter that values this module's positions.
@@ -54,7 +60,11 @@ contract CurvePoolModule is IPositionModule {
     function validate(bytes32 instance) external view {
         address pool = _pool(instance);
         _registeredLp(pool, instance);
-        _coinCount(CurvePoolLib.getCoins(pool).length, instance);
+        address[] memory coins = CurvePoolLib.getCoins(pool);
+        _coinCount(coins.length, instance);
+        for (uint256 i; i < coins.length; ++i) {
+            if (coins[i] == NATIVE_ETH) revert InvalidInstance(instance);
+        }
     }
 
     /// @inheritdoc IPositionModule

@@ -9,6 +9,8 @@ interface INonfungiblePositionManagerMin {
     function ownerOf(uint256 tokenId) external view returns (address);
     function balanceOf(address owner) external view returns (uint256);
     function tokenOfOwnerByIndex(address owner, uint256 index) external view returns (uint256);
+    /// @dev The deployed NonfungiblePositionManager answers `positions` as a 12-field tuple — no `tickSpacing`
+    ///      member — so `liquidity` sits at index 7 and `tokensOwed0/1` at 10/11.
     function positions(uint256 tokenId)
         external
         view
@@ -136,16 +138,22 @@ contract UniswapV3LpModule is IPositionModule {
     /// @inheritdoc IPositionModule
     /// @dev Strict: the Safe's LP NFTs are enumerated through the NonfungiblePositionManager's own
     ///      ERC721Enumerable index, and each token is bound to this instance's pool the same way the Custom
-    ///      condition binds calls. A failing enumeration reverts instead of reading as empty.
+    ///      condition binds calls. A failing enumeration reverts instead of reading as empty. A fully exited
+    ///      NFT (zero liquidity, nothing owed) does not count: there is nothing left to manage and the module
+    ///      grants no burn, so counting it would block removal forever.
     function hasHolding(bytes32 instance, address account) external view returns (bool) {
         address pool = _pool(instance);
         bytes12 binding = _poolExtra(pool);
         uint256 balance = INonfungiblePositionManagerMin(NPM).balanceOf(account);
         for (uint256 i; i < balance; ++i) {
             uint256 tokenId = INonfungiblePositionManagerMin(NPM).tokenOfOwnerByIndex(account, i);
-            (,, address t0, address t1, uint24 fee,,,,,,,) = INonfungiblePositionManagerMin(NPM).positions(tokenId);
+            (,, address t0, address t1, uint24 fee,,, uint128 liquidity,,, uint128 owed0, uint128 owed1) =
+                INonfungiblePositionManagerMin(NPM).positions(tokenId);
             address tokenPool = IUniswapV3FactoryMin(FACTORY).getPool(t0, t1, fee);
-            if (tokenPool != address(0) && _poolExtra(tokenPool) == binding) return true;
+            if (
+                tokenPool != address(0) && _poolExtra(tokenPool) == binding
+                    && (liquidity != 0 || owed0 != 0 || owed1 != 0)
+            ) return true;
         }
         return false;
     }

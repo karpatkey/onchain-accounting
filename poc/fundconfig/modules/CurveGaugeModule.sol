@@ -5,6 +5,8 @@ import {ConditionFlat, ExecutionOptions} from "poc/fundconfig/vendor/RolesV2.sol
 import {Accounting, IPositionModule, LegFilter, PermissionLeaf} from "poc/fundconfig/IPositionModule.sol";
 import {Cond} from "poc/fundconfig/PermissionMerge.sol";
 import {CurvePoolLib} from "src/balances/MetaBalanceAdapters/curve/CurvePoolLib.sol";
+import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {IPrices} from "src/prices/IPrices.sol";
 import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 
 interface IERC20BalanceMin {
@@ -28,6 +30,11 @@ interface ICurveGaugeRewardsMin {
     function integrate_fraction(address account) external view returns (uint256);
 }
 
+/// @notice LiquidityGauge V2+: `claimable_reward(account, token)` is the unclaimed amount of one extra reward.
+interface ICurveGaugeClaimableRewardMin {
+    function claimable_reward(address account, address token) external view returns (uint256);
+}
+
 /// @notice Position module for one Curve gauge (`CurveGaugesMetaBalanceAdapter`).
 /// @dev Instance = gauge address widened to bytes32, verified against Curve's canonical on-chain state: the
 ///      GaugeController must know the gauge (`gauge_types` answers instead of reverting) and the gauge must
@@ -42,9 +49,13 @@ contract CurveGaugeModule is IPositionModule {
 
     bytes32 public constant MODULE_ID = keccak256("curve-gauges");
 
-    /// @dev Mainnet CRV, the gauge minter reward token. Extra gauge reward tokens are valued by the adapter but not
-    ///      declared as assets (the POC declares only CRV as the wallet asset).
+    /// @dev Mainnet CRV, the gauge minter reward token. Extra gauge reward tokens are valued by the adapter;
+    ///      the price-registered ones are also declared as wallet assets (see `assets`).
     address public constant CRV = 0xD533a949740bb3306d119CC777fa900bA034cd52;
+
+    /// @dev Reward-slot bound, mirroring `CurvePoolLib.MAX_COINS`: the adapter enumerates extra rewards over the
+    ///      same window, and Vyper gauges size their reward arrays at 8.
+    uint256 private constant MAX_REWARDS = 8;
 
     /// @dev Mainnet CRV Minter. `mint(gauge)` claims the gauge's accrued CRV to the caller.
     address public constant CRV_MINTER = 0xd061D61a4d941c39E5453435B6345Dc261C2fcE0;
@@ -60,9 +71,14 @@ contract CurveGaugeModule is IPositionModule {
     /// @notice Curve GaugeController that canonically registers gauges.
     address public immutable GAUGE_CONTROLLER;
 
-    constructor(address adapter_, address gaugeController_) {
+    /// @notice NAV calculator whose asset registry decides which extra reward tokens are declared as wallet
+    ///      assets. Same contract as `FundConfig.NAV_CALCULATOR`; `NAVCalculator` extends `IPrices`.
+    INAVCalculator public immutable NAV;
+
+    constructor(address adapter_, address gaugeController_, INAVCalculator nav_) {
         ADAPTER = adapter_;
         GAUGE_CONTROLLER = gaugeController_;
+        NAV = nav_;
     }
 
     /// @inheritdoc IPositionModule
@@ -111,25 +127,61 @@ contract CurveGaugeModule is IPositionModule {
 
     /// @inheritdoc IPositionModule
     /// @dev Strict: staked LP is the gauge's own `balanceOf`; unclaimed CRV is the same lower bound the gauge
-    ///      adapter uses (`integrate_fraction − minter.minted`). If the reward reads fail, the position's
-    ///      reward state is UNKNOWN, and unknown cannot read as empty — the read reverts.
+    ///      adapter uses (`integrate_fraction − minter.minted`); extra rewards read `claimable_reward` per
+    ///      listed token, enumerated exactly like `CurveGaugesMetaBalanceAdapter` — `reward_tokens(i)` up to
+    ///      `MAX_REWARDS`, stopping at the first zero or absent slot, CRV skipped (accounted via the minter).
+    ///      A gauge without the reward system ends that loop on a failed slot read: structural absence, not
+    ///      unknown state. A listed token whose `claimable_reward` read FAILS is unknown, and unknown cannot
+    ///      read as empty — the read reverts. Wallet-held LP also holds: `withdraw` mints it back into the
+    ///      Safe, so the gauge cannot be dropped while the exit path's unstaked LP sits there. If any of
+    ///      these reads fails, the position's state is UNKNOWN — the read reverts.
     function hasHolding(bytes32 instance, address account) external view returns (bool) {
         address gauge = _gauge(instance);
         if (IERC20BalanceMin(gauge).balanceOf(account) != 0) return true;
+        address lp = CurvePoolLib.gaugeLpToken(gauge);
+        if (lp != address(0) && IERC20BalanceMin(lp).balanceOf(account) != 0) return true;
         (bool okFrac, bytes memory fracRet) =
             gauge.staticcall(abi.encodeWithSelector(ICurveGaugeRewardsMin.integrate_fraction.selector, account));
         if (!okFrac || fracRet.length < 32) revert InvalidInstance(instance);
         (bool okMinted, bytes memory mintedRet) =
             CRV_MINTER.staticcall(abi.encodeWithSelector(ICurveMinterMin.minted.selector, account, gauge));
         if (!okMinted || mintedRet.length < 32) revert InvalidInstance(instance);
-        return abi.decode(fracRet, (uint256)) > abi.decode(mintedRet, (uint256));
+        if (abi.decode(fracRet, (uint256)) > abi.decode(mintedRet, (uint256))) return true;
+
+        for (uint256 i; i < MAX_REWARDS; ++i) {
+            address token = CurvePoolLib.rewardToken(gauge, i);
+            if (token == address(0)) break;
+            if (token == CRV) continue;
+            (bool okClaim, bytes memory claimRet) = gauge.staticcall(
+                abi.encodeWithSelector(ICurveGaugeClaimableRewardMin.claimable_reward.selector, account, token)
+            );
+            if (!okClaim || claimRet.length < 32) revert InvalidInstance(instance);
+            if (abi.decode(claimRet, (uint256)) != 0) return true;
+        }
+        return false;
     }
 
     /// @inheritdoc IPositionModule
+    /// @dev CRV always; each extra reward token the gauge lists only while the NAV prices it
+    ///      (`getPriceFeedCount > 0`) — an unpriced wallet asset would make `fundNav` flag itself stale or,
+    ///      before that guard existed, revert outright. CRV duplicates in the reward list are skipped: it is
+    ///      already declared.
     function assets(bytes32 instance) external view returns (address[] memory out) {
-        _gauge(instance);
-        out = new address[](1);
-        out[0] = CRV;
+        address gauge = _gauge(instance);
+        address[] memory tmp = new address[](MAX_REWARDS + 1);
+        uint256 n;
+        tmp[n++] = CRV;
+        for (uint256 i; i < MAX_REWARDS; ++i) {
+            address token = CurvePoolLib.rewardToken(gauge, i);
+            if (token == address(0)) break;
+            if (token == CRV) continue;
+            if (IPrices(address(NAV)).getPriceFeedCount(token) == 0) continue;
+            tmp[n++] = token;
+        }
+        out = new address[](n);
+        for (uint256 i; i < n; ++i) {
+            out[i] = tmp[i];
+        }
     }
 
     function _gauge(bytes32 instance) private view returns (address gauge) {

@@ -34,7 +34,7 @@ Files: `poc/fundconfig/modules/{UniswapV3LpModule,CurvePoolModule,CurveGaugeModu
 ### Wallet-LP gap (upstream, out of scope): NAV still does not see 3pool wallet LP
 - `src/balances/MetaBalanceAdapters/curve/CurvePoolLib.sol` `getLpToken` falls through to "pool is the LP token" when `lp_token()` reverts. 3pool's `lp_token()` reverts, so the logic is wrong for classic 3pool.
 - `CurvePoolsMetaBalanceAdapter._instancePositions` then returns `[]`. The wallet LP is invisible to NAV — that upstream `src/` gap remains open.
-- FundConfig-side removal is no longer exposed to it: `removePosition` re-checks the persisted installed leaves with a fail-closed emptiness read and refuses while the Safe holds a wallet asset whose last declaration is being removed, so the 3pool position cannot be dropped while 3Crv is held.
+- FundConfig-side removal is no longer exposed to it: `CurvePoolModule.hasHolding` resolves the registry LP token (3Crv) and reads the Safe's balance of it strictly, so `removePosition` reverts while 3Crv is held. 3Crv is not a declared wallet asset (`assets()` returns the pool's coins), so the wallet-asset guard plays no part here, and held 3Crv is still not counted in `fundNav`.
 - Options for Main: (a) fix `CurvePoolLib` in a separate upstream PR; (b) switch to a StableSwap-NG pool that exposes `lp_token()`. The spec keeps 3pool, so this is open.
 
 ### Single-Accounting limitation

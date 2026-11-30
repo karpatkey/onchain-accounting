@@ -29,29 +29,29 @@ No stale price assets, and `quoteAssetStale` is false for all three. All three e
 | Case | Cold | Warm | Value / stale |
 |---|---|---|---|
 | Empty fund (no positions) | 3,697 | 1,697 | 0, not stale |
-| Morpho, zero balance (N=1) | 302,928 | 125,928 | 0 |
-| Morpho, funded (100k USDC) | 352,603 | 235,603 | 100,000 USDC, not stale |
-| Aave V3 USDC, funded (100k) | 1,197,921 | 557,421 | 100,000 USDC, not stale |
-| Curve gauge, zero balance | 59,830 | 36,330 | 0 |
+| Morpho, zero balance (N=1) | 302,931 | 125,931 | 0 |
+| Morpho, funded (100k USDC) | 354,754 | 237,754 | 100,000 USDC, not stale |
+| Aave V3 USDC, funded (100k) | 1,200,071 | 559,571 | 100,000 USDC, not stale |
+| Curve gauge, zero balance | 61,899 | 38,399 | 0 |
 
-Aave funded cold is about 1.20M for a single position. Its per-position marginal is much larger than Morpho's. Funded rows include one extra `latestPrice` read per priced leg, which `fundNav` now makes so a stale priced asset flags the NAV stale (`calculateValue` alone surfaces only the quote's staleness).
+Aave funded cold is about 1.20M for a single position. Its per-position marginal is much larger than Morpho's. Each priced wallet token or leg costs a `getPriceFeedCount` check (an unregistered asset is skipped and flags the NAV stale instead of reverting the read), a `calculateValue` and a `latestPrice` read, so a stale priced asset flags the NAV stale (`calculateValue` alone surfaces only the quote's staleness).
 
 ## fundNav scaling, zero-balance Morpho positions
 
 | N | Cold | Warm |
 |---|---|---|
 | 0 | 3,697 | 1,697 |
-| 1 | 302,928 | 125,928 |
-| 2 | 278,382 | 185,882 |
-| 4 | 823,976 | 452,476 |
-| 8 | 1,160,693 | 713,693 |
-| 12 | 1,610,114 | 1,017,114 |
+| 1 | 302,931 | 125,931 |
+| 2 | 278,385 | 185,885 |
+| 4 | 823,982 | 452,482 |
+| 8 | 1,160,705 | 713,705 |
+| 12 | 1,610,129 | 1,017,129 |
 
-Fits (`gas = a + b·N`), ordinary least squares of the listed points (`fit` in `gas-nav-read.json`):
+Fits (`gas = a + b·N`), ordinary least squares of the listed points (`fit` in `gas-nav-read.json`). The points are call gas (`vm.lastCallGas`), which excludes the transaction's 21,000 intrinsic gas, so transaction bounds reserve it:
 
-- **Warm, standalone call**, N ∈ {1,2,4,8,12}: a ≈ 60,982, b ≈ 81,118 per position. Max N under cap: **206** (16,771,290 at 206).
-- **Cold, standalone call**, N ∈ {2,4,8,12}: a ≈ 165,816, b ≈ 123,458 per position. Max N under cap: **134** (16,709,188 at 134). N=1 cold (303k) is a first-touch outlier and is excluded.
-- **Nested call** (a vault's subscription path calling `fundNav`): EIP-150 forwards at most 63/64 of the gas left, so from a tx at the 16,777,216 cap, after the 21,000 intrinsic, `fundNav` receives at most ⌊63·(16,777,216 − 21,000)/64⌋ = **16,494,400**. Cold max N: **132** (16,462,272); warm: **202**. This is an upper bound: the vault's own mint/deposit work before the call lowers it further.
+- **Warm, standalone transaction**, N ∈ {1,2,4,8,12}: a ≈ 60,984, b ≈ 81,119 per position. Max N: **205** (16,711,379 including intrinsic at 205; 206 would need 16,792,498).
+- **Cold, standalone transaction**, N ∈ {2,4,8,12}: a ≈ 165,817, b ≈ 123,459 per position. Max N: **134** (16,730,323 including intrinsic). N=1 cold (303k) is a first-touch outlier and is excluded. Calldata adds a little more on top.
+- **Nested call** (a vault's subscription path calling `fundNav`): EIP-150 forwards at most 63/64 of the gas left, so from a tx at the 16,777,216 cap, after the 21,000 intrinsic, `fundNav` receives at most ⌊63·(16,777,216 − 21,000)/64⌋ = **16,494,400**. Cold max N: **132** (16,462,405); warm: **202**. This is an upper bound: the vault's own mint/deposit work before the call lowers it further.
 
 ## CRV staleness control
 
@@ -68,7 +68,7 @@ The +1 day warp stales the USDC path too. The held-CRV result therefore does not
 Verdict: **sync (1) works for small funds only. Async (2) has the same per-tx ceiling. Oracle (3) is the fallback, and is not optimal.**
 
 1. **Sync (NAV computed inside each subscription/redemption tx).**
-   - **Gas fit, not a safety verdict.** Called nested from a vault, `fundNav` fits at most **132 cold** Morpho-type positions (202 warm); as a standalone read, 134 cold / 206 warm. The subscription tx must still fund the mint/deposit path and the settlement logic on top, so treat these as ceilings with headroom, not budgets.
+   - **Gas fit, not a safety verdict.** Called nested from a vault, `fundNav` fits at most **132 cold** Morpho-type positions (202 warm); as a standalone transaction, 134 cold / 205 warm. The subscription tx must still fund the mint/deposit path and the settlement logic on top, so treat these as ceilings with headroom, not budgets.
    - **These measurements establish cost only.** The adapters value LP positions at instantaneous reserves, and the Uniswap V3 adapter reads live `slot0`, so a same-transaction manipulator can skew them. ADR 0017 explicitly requires revisiting LP valuation before NAV is consumed atomically on-chain. Before recommending synchronous settlement: manipulation-resistant LP valuation (ADR 0017's revisit options) or a non-atomic snapshot — a read recorded at its valuation block (on-chain at that block, or off-chain block-pinned and submitted through an authorized/proof-verified snapshot path, `settlement-and-threats.md` §2.3). `fundNav`'s fail-open stipends make it a diagnostic read; settlement must reject incomplete reads.
    - Does not work today for the production accounts: `getAccountNav` is 17.5–18.9M cold for ACCOUNT_2/9/10, all over the cap.
    - Aave-heavy funds reach the cap much sooner: one funded Aave position costs 1.20M cold.
@@ -91,7 +91,7 @@ Verdict: **sync (1) works for small funds only. Async (2) has the same per-tx ce
 ## Caveats
 
 - Feed contracts are not cooled. Their warmth is whatever the fork gives them, so cold may understate the feed component. Not measured separately.
-- Fail-open stipends mean a failing adapter adds a stipend-capped cost, not a revert. Not separately measured.
+- Failure paths are not uniform. `_balances` calls the adapter directly, with no gas limit or catch, so an adapter-level revert reverts `fundNav`; only the meta-adapter's internal per-instance reads fail open (stipend-capped, reported as empty). Neither path is separately measured.
 - [INFERENCE] Price-feed reads likely dominate the production totals; not measured. The per-type costs above are not a production composition.
 - Unmeasured: EtherFi, UniswapV3 LP, funded Curve pool/gauge, Aave borrow, and the other meta families. Production composition at 26.5M was not broken down by type.
 - The `subscription` verdict uses the fit values and the production totals above. Per-position costs for production mixes are not derived.

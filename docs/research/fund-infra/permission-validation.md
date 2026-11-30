@@ -58,7 +58,7 @@ Counts (from `out/permission-validation/*.json`, assembled into `permission-vali
    - Declared selector on an undeclared target.
 6. **Removal.** `FundConfig.removePosition` on an unfunded position, then the USDC `approve(DEAD)` probe before and after. Removed leaves must become rejected, and remaining leaves must stay accepted. Removing a funded position must revert with `PositionNotEmpty(moduleId, instance)`.
 7. **Isolation.** Each attempt runs inside `vm.snapshotState()` / `vm.revertToState()`, so attempts do not affect each other.
-8. **LP tokenId.** Taken from the NPM `Transfer(0, safe, tokenId)` log during funding. The Uniswap V3 NPM is not `ERC721Enumerable`.
+8. **LP tokenId.** Taken from the NPM `Transfer(0, safe, tokenId)` log during funding, which identifies the freshly minted NFT directly. (The NPM is `ERC721Enumerable`; `UniswapV3PoolsMetaBalanceAdapter` and `UniswapV3LpModule.hasHolding` discover positions with `balanceOf` + `tokenOfOwnerByIndex`.)
 
 ## Results by suite
 

@@ -180,13 +180,19 @@
   },
   "UniswapV3PoolsMeta": {
     "enabled": true,
-    "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every configured Uniswap V3 pool. The NPM is ERC721Enumerable, so per-account NFT positions are discovered fully on-chain (balanceOf/tokenOfOwnerByIndex/positions) — no agent-fed cache (this reverts the interim assisted UniswapV3PoolsAssisted). The active pool set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below — each entry is a pool address). Both pool tokens must be registered (else the pool is dropped), so only pools whose pair is fully priced are listed: USDC/WETH 0.05% (0x88e6A0c2), WBTC/WETH 0.3% (0xCBCdF962), WETH/USDT 0.3% (0x4e68Ccd3), USDC/RWIV 0.05% (0x764D5075 — RWIV priced via its ERC4626 feed; LP held by the Nexus Safe, previously covered by the open-universe assisted adapter). COW/sETH2 pools are intentionally omitted (COW is unpriced and not registered, sETH2 untracked). Unlike the open-universe assisted adapter, this list must enumerate every pool a tracked account LPs in — keep it in sync with live holdings. positionId = pool; NFT id in positionInstanceId; legs Supplied (in-range liquidity) + Fees (unclaimed).",
+    "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every configured Uniswap V3 pool. The NPM is ERC721Enumerable, so per-account NFT positions are discovered fully on-chain (balanceOf/tokenOfOwnerByIndex/positions) — no agent-fed cache (this reverts the interim assisted UniswapV3PoolsAssisted). The active pool set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below — each entry is a pool address). Both pool tokens must be registered (else the pool is dropped), so only pools whose pair is fully priced are listed: USDC/WETH 0.05% (0x88e6A0c2), WBTC/WETH 0.3% (0xCBCdF962), WETH/USDT 0.3% (0x4e68Ccd3), USDC/RWIV 0.05% (0x764D5075 — RWIV priced via its ERC4626 feed; LP held by the Nexus Safe, previously covered by the open-universe assisted adapter), and five 0.3% pools UNI/USDT (0x3470447f), LINK/USDC (0xFAD57d20), AAVE/WETH (0x5aB53EE1), UNI/WETH (0x1d42064F), LINK/WETH (0xa6Cc3C25) — see $instanceComment_uniLinkAavePools. COW/sETH2 pools are intentionally omitted (COW is unpriced and not registered, sETH2 untracked). Unlike the open-universe assisted adapter, this list must enumerate every pool a tracked account LPs in — keep it in sync with live holdings. positionId = pool; NFT id in positionInstanceId; legs Supplied (in-range liquidity) + Fees (unclaimed).",
     "instances": [
       "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
       "0xCBCdF9626bC03E24f779434178A73a0B4bad62eD",
       "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36",
-      "0x764D50759FF278b7CfB2E0e8464B742E9aB40C97"
-    ]
+      "0x764D50759FF278b7CfB2E0e8464B742E9aB40C97",
+      "0x3470447f3CecfFAc709D3e783A307790b0208d60",
+      "0xFAD57d2039C21811C8F2B5D5B65308aa99D31559",
+      "0x5aB53EE1d50eeF2C1DD3d5402789cd27bB52c1bB",
+      "0x1d42064Fc4Beb5F8aAF85F4617AE8b3b5B8Bd801",
+      "0xa6Cc3C2531FdaA6Ae1A3CA84c2855806728693e8"
+    ],
+    "$instanceComment_uniLinkAavePools": "The last five instances are Uniswap V3 0.3% pools: UNI/USDT 0x3470447f3CecfFAc709D3e783A307790b0208d60, LINK/USDC 0xFAD57d2039C21811C8F2B5D5B65308aa99D31559, AAVE/WETH 0x5aB53EE1d50eeF2C1DD3d5402789cd27bB52c1bB, UNI/WETH 0x1d42064Fc4Beb5F8aAF85F4617AE8b3b5B8Bd801, LINK/WETH 0xa6Cc3C2531FdaA6Ae1A3CA84c2855806728693e8. They are carried as one set, so moving liquidity between them needs no further NAV transaction. Each was read on-chain at block 26,537,619 (2026-12-01): token0/token1/fee() match the pair named here, and the Uniswap V3 factory 0x1F98431c8aD98523631AE4a59f267346ea31F984 getPool(token0, token1, 3000) returns the same address. All six tokens (UNI, LINK, AAVE, USDC, USDT, WETH) are already registered assets with Chainlink primaries (assets-and-price-feeds/1.json), so the adapter drops none of these pools. Registering a pool changes the NAV only of accounts that hold a NonfungiblePositionManager position in it."
   },
   "SymbioticVaultsMeta": {
     "enabled": true,

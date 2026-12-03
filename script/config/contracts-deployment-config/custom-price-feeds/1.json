@@ -371,5 +371,18 @@
       "syrupUsdt": "0x356B8d89c1e1239Cbbb9dE4815c39A1474d5BA7D",
       "baseAsset": "0xdAC17F958D2ee523a2206206994597C13D831ec7"
     }
+  },
+  "DeriveHypeSpot": {
+    "enabled": true,
+    "$comment": "ENABLED ONLY SO THE CONFIG IS COHERENT (preflight refuses an asset whose Custom feed is disabled); do NOT run 03 for it until the PR is reviewed and Derive has confirmed the blob layout (ADR 0031, 'A HYPE price from the same batch'). HYPE/USD for the Ethereum HYPE OFT, proven from Derive's Celestia batch blob (the engine's own HYPE spot, in the layout of a signed spot item: price, confidence 1e18, timestamp, deadline; nobody signed it) against VAPP.celestiaLastCommitment(), by anyone calling update(). Chainlink has no HYPE/USD feed on Ethereum. vapp/programVKey/verifier are the same triple DeriveCelestiaAttestedBalanceAdapter pins (re-read them onchain before enabling). `currency` is the entry's name in the blob (<= 16 ASCII bytes, zero padded by the deploy script). Heartbeat 3600 is the feed's own HEARTBEAT (nav-config registers it at exactly that).",
+    "$noNavDependencyReason": "Prices HYPE from a proof of Derive's Celestia batch blob against VAPP.celestiaLastCommitment(); it never reads the NAV, so BASE_ASSET() answers address(0) (as ETHPlus_CustomPriceFeed does).",
+    "constructor": {
+      "baseAsset": "0x0000000000000000000000000000000000000000",
+      "vapp": "0xd330145C17fB6EF2a21ACf1275Ce683A305F58BB",
+      "programVKey": "0x00bc954fe627a8c36173e608608795425e22b4134914c7da5bd233b4718c855b",
+      "verifier": "0x3B6041173B80E77f038f3F2C0f9744f04837185e",
+      "asset": "0x0762365e088Fb8D285b295d782BB7b23690713e2",
+      "currency": "HYPE"
+    }
   }
 }

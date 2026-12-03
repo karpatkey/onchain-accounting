@@ -76,7 +76,9 @@ tested on real batches and on a fork of mainnet.
      options and returns the signed spot of each non-cash collateral asset the adapter asks for (a constructor
      table `CollateralSpot[]` maps a Derive collateral asset id to the option market whose spot feed prices it:
      Derive marks HYPE collateral and HYPE options at one HYPE spot). A pure USDC borrow against HYPE needs the
-     spot item alone. It is split out so the adapter stays under the EIP-170 size limit. The signing scheme is not
+     spot item alone. It is split out so the adapter stays under the EIP-170 size limit. This pricer prices the
+     equity rule only; the price the NAV Calculator values a HYPE leg at is a separate feed read from the same
+     batch ("A HYPE price from the same batch" below). The signing scheme is not
      documented by Derive; it is Lyra v2's `BaseLyraFeed` scheme, recovered from live data: EIP-712
      `FeedData(bytes data,uint256 deadline,uint64 timestamp)`, domain name `Lyra{Spot,Forward,Rate,Vol}Feed`,
      version "1", chain 957, verifying contract = that feed's Derive-chain address (12 addresses for ETH, BTC, HYPE,
@@ -143,6 +145,55 @@ tested on real batches and on a fork of mainnet.
    - **Rejected for now:** relaying the attested value to HyperEVM over LayerZero (adds trust in its verifiers and a
      contract on each side) and proving Ethereum state there (no Ethereum light client on HyperEVM is known to us).
 
+## A HYPE price from the same batch
+
+The NAV Calculator values a leg only for a registered token, and Chainlink has no HYPE/USD feed on Ethereum, so the
+HYPE OFT leg this adapter reports was invisible until it had a price. Every Derive batch blob already carries one:
+the engine's own copy of its HYPE spot. **`DeriveCelestiaSpot_CustomPriceFeed`** (`src/prices/protocols/`) reads it out of
+the blob with the same share proof the adapter uses, so the calculator needs no second oracle and no new party
+beyond Derive's own batch. The price is in every batch, not only in batches that carry the fund's record.
+  **Nobody signed this number**: it is not one of the signed items `public/get_latest_signed_feeds` serves (measured
+  on 4 batches against a tick log of those items: 0 exact matches, the blob's timestamp is never served, and it sits
+  within 3.5 bp of the served items within ±3 s; inside the minute's index candle in all 70 batches).
+
+- **What the blob holds.** Near its end, one oracle-feed entry per currency, sorted by a 16-byte name; the entry is
+  the engine's own copy of its HYPE spot, stored in the layout of a signed spot item (price, confidence 1e18, the
+  entry's timestamp and a deadline = timestamp + 3600). Layout, decoded from 70 consecutive real batches (3 Dec 2026, about 9 hours) and the batch of 30 Nov 2026 the fork test uses,
+  from the start `o` of the 16-byte name, in bincode varints: `o-18..o` the previous entry's trailer (HEMIBTC's,
+  constant: `fd 004a4d220f000000 fd 00a0db215d000000`); the name (`HYPE` + 12 zero bytes); `01` (Some); the price
+  (`fe` u128 in all 70, `fd` u64 accepted), USD scaled 1e18; the confidence, always exactly 1e18; three `fc` u32
+  timestamps: t1 the item's own, t2 the deadline = t1 + 3600 exactly, t3 = t1 + 180. In all 70 batches t1 is 1 to 8 s
+  before the batch's proven `maxOpTimestamp`, and `maxOpTimestamp` advances 600 s per batch.
+- **What is proven.** The shares holding the entry verify against `VAPP.celestiaLastCommitment()` at their blob
+  indices (tree shape from the proven share count, as in decision 1). So the price is exactly the bytes Derive posted to
+  Celestia for the newest batch. **What is not:** the blob is not bound to `stateRoot()` (decision 2), and the entry
+  carries no signature, so none is checked: the batch is the trust, Derive's sequencer authors the blob, as for the
+  records.
+- **Layout dependence.** Derive publishes no layout and the entry is found by its offset, chosen by the submitter.
+  A submitter cannot alter the blob, but could present real bytes misaligned. The decode therefore pins about 60
+  bytes (the 18-byte trailer, the name, the Some tag, the price and confidence tags, confidence = 1e18, three `fc`
+  tags, t2 = t1 + 3600), so a misread needs that many attacker-controlled contiguous bytes in a blob the attacker
+  cannot write. A layout change makes `update` revert; it never stores a wrong price silently.
+- **Who chooses the price.** Derive's sequencer, once per batch. The submitter chooses only when to `update`, and
+  only among batches VAPP still holds: one commitment, so at most the newest batch, and a price must be newer than the
+  stored one (replay and older-price refusal). Derive's sequencer, or its owner turned hostile, can post any price;
+  the same trust as the records.
+- **Age rules.** The price's own timestamp t1 is the only age, never the block of the submit: `t1 <= lastOpTimestamp`
+  and `lastOpTimestamp - t1 <= 300 s`; the batch must be at most 30 minutes old (the adapter's limit); a zero price
+  is refused (price8 = price18 / 1e10 floored). A read is `stale` once t1 is 3600 s old and still returns the price
+  (ADR 0029); `latestRoundData` reports `updatedAt = t1`, never in the future, and `answer = 0` while stale. Register
+  the asset with heartbeat 3600, the feed's own (ADR 0025).
+- **No owner, no setter, no upgrade.** VAPP, the program key, the verifier, the asset and the currency name are
+  immutable; a program or verifier rotation makes `update` revert and the stored price ages out.
+- **Proof builder and checks.** `script/test/derive-celestia-price-proof.py` (offline on a recorded blob, or online
+  at an Ethereum block). Unit tests on real batches (the fund's fork block and three recorded batches), the other
+  currencies' real entries (KHYPE, HEMIBTC, ETH) refused as another market, and synthetic blobs breaking each rule; a
+  fork test on the real calculator and the fund's real record of subaccount 123861 at Ethereum block 26,528,462
+  (`test/prices/protocols/fork/`).
+- **Questions for Derive.** (1) Is the oracle-feed map of the blob a stable, documented format? (2) Does the SP1
+  program bind it to the state transition? (3) A share-proof endpoint, which removes the layout dependence on the
+  prover's offset.
+
 ## Alternatives considered
 
 - **Derive-signed wallet value.** Needs Derive to build and operate a signer; the trust moves to its keys.
@@ -197,8 +248,8 @@ tested on real batches and on a fork of mainnet.
 - Clears stay permissionless and stale-gated (0022): anyone can zero the leg after a batch. Under-report only.
 - Ethereum only, where VAPP is. A fund whose shares live on another chain combines the chains offchain (decision 7);
   the Derive leg itself is still read on Ethereum.
-- Collateral assets need an Ethereum price feed, unless the fund is denominated in the same asset. Options need none:
-  they are valued in USDC by the pricer. The pricer's `CollateralSpot[]` table (append-only at deployment) names the
+- Collateral assets need an Ethereum price feed, unless the fund is denominated in the same asset; for HYPE it is
+  `DeriveCelestiaSpot_CustomPriceFeed` (above). Options need none: they are valued in USDC by the pricer. The pricer's `CollateralSpot[]` table (append-only at deployment) names the
   collateral assets it can price at Derive's spot; a debt or an option in an asset outside it is refused
   (`UnmappedSpotAsset`).
 - Celestia retention is unknown; the keeper archives the blobs it proves against.
@@ -212,7 +263,8 @@ tested on real batches and on a fork of mainnet.
 
 `src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol` with `derive/CelestiaShareProof.sol`,
 `derive/DeriveRecord.sol`, `derive/DeriveOptionPricer.sol` (+ `IDeriveOptionPricer.sol`) and
-`derive/DeriveOptionMath.sol`. The pricer's constructor is `(OptionMarket[] markets, address[] signers, CollateralSpot[]
+`derive/DeriveOptionMath.sol`, and the HYPE price feed `src/prices/protocols/DeriveCelestiaSpot_CustomPriceFeed.sol`.
+The pricer's constructor is `(OptionMarket[] markets, address[] signers, CollateralSpot[]
 collateralSpots)`; `values(feeds, options, spotAssets)` returns the option values and the verified spots. Payload: `abi.encode(ShareProof, SubaccountProof[], bytes feeds)` with
 `feeds = abi.encode(IDeriveOptionPricer.Feeds)` (a nested `bytes`: decoding the feeds in the same tuple overflows the
 stack under via-IR). Proof builder: `script/test/derive-celestia-proof.py` (about 1 s for the newest batch: one
@@ -242,7 +294,11 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    the spot index, options at the mark) is the account's equity, with borrow interest accruing outside the record.
    If recourse exists, the adapter must require the full set of the fund's subaccounts in every submit, which needs
    an onchain list of them.
-5. Audit pass, deployment config and the settlement-guard integration.
+5. Audit pass, deployment config and the settlement-guard integration. The deployment config for the HYPE price is in
+   `custom-price-feeds/1.json` (`DeriveHypeSpot`) and `nav-config/assets-and-price-feeds/1.json` (`HYPE`); re-read
+   VAPP's `programVKey()` and `verifier()` onchain before `03` runs.
+5a. Derive's answers on the blob's oracle-feed layout (section "A HYPE price from the same batch"); until then the
+   price depends on a reverse-engineered layout.
 6. One deposit and one withdrawal of the fund's dust: record the queue-to-batch time, confirm the payout in a
    `submitBatch` transaction, and see the preflight exit 1 while each is pending, then 0. Ask Derive for a per-fund
    withdrawal bucket (`setBucketLimit`) sized to the fund's flows.

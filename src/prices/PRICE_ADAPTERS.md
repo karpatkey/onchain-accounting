@@ -344,6 +344,32 @@ Mostly stablecoin-denominated, but not exclusively: `spETH_Price` is WETH-denomi
 | `NXM_Price` **(base)** | NXM, wNXM (Mainnet) | Nexus Mutual RAMM `getInternalPrice()` (ETH-per-NXM, manipulation-resistant TWAP) × ETH/USD. NXM has no external market oracle by design. One instance per priced token: NXM, and wNXM (the 1:1 wrapper a Nexus member can unwrap to NXM, so book value is realizable — matches how aggregators price wNXM). |
 
 
+### Proof-fed spot: `DeriveCelestiaSpot_Price` (HYPE)
+
+`DeriveCelestiaSpot_CustomPriceFeed` is the one feed here that is **pushed by anyone with a proof**, not read from a
+protocol or an oracle. Chainlink has no HYPE/USD feed on Ethereum; every Derive batch blob carries the engine's own
+copy of its HYPE spot, stored in the layout of a signed spot item (price, confidence 1e18, timestamp, deadline =
+timestamp + 3600). Nobody signed this number, and it equals none of the signed items the public API serves (it is
+within a few bp of them). `update(ShareProof first, PriceProof p)`
+proves the shares holding that entry against `VAPP.celestiaLastCommitment()` (the same `CelestiaShareProof` the
+`DeriveCelestiaAttestedBalanceAdapter` uses; ADR 0031, "A HYPE price from the same batch"), decodes it, and stores
+`(price8, t1, epoch)`.
+
+| Property | Value |
+|---|---|
+| Price | `price18 / 1e10` floored to 8 decimals; zero refused |
+| Age | the price's own timestamp t1, never the submit's block: `t1 <= lastOpTimestamp`, `lastOpTimestamp - t1 <= 300 s`, batch at most 30 min old, `t1` strictly newer than the stored price (replay / older-price refusal) |
+| `getLatestPrice()` | the stored price; `stale` once `block.timestamp - t1 >= HEARTBEAT` (1 h) and still returns the price (ADR 0029); `(0, true)` before the first update |
+| `latestRoundData()` | `updatedAt = startedAt = t1`, never in the future (audit finding M-01); `answer = 0` while stale |
+| `governingFeedFreshness()` | `(t1, HEARTBEAT)` |
+| `BASE_ASSET()` | `address(0)`: no NAV dependency |
+| Register with | `registerAsset(asset, feed, PriceType.Custom, 3600)`: the feed's own heartbeat (ADR 0025) |
+| Immutables | VAPP, program key, verifier (all pinned; a rotation makes `update` revert), asset, 16-byte currency name |
+| Trust | The batch is the trust: Derive's sequencer authors the blob, as for the balance adapter. The blob is bound to Celestia, **not** to the state root, and its byte layout is reverse engineered from 70 batches (Derive publishes none). The submitter chooses only when to update; the sequencer chooses the price |
+
+Builder and fixtures: `script/test/derive-celestia-price-proof.py`, `test/integration/derive-celestia/spot_*.json`.
+Deploy config: `custom-price-feeds/1.json` `DeriveHypeSpot` and `nav-config/assets-and-price-feeds/1.json` `HYPE`.
+
 ### Built but intentionally not deployed
 
 Three feeds compile and are tested but are deployed on **no chain**. Two of them (`cbETH_Price`, `ETHPlus_Price`)

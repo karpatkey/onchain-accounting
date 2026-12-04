@@ -194,6 +194,10 @@ tested on real batches and on a fork of mainnet.
   the prover; the member requires the next record's head after it, or the previous record ending at it. Framing
   by the previous record needs that record's shares, and it may belong to anyone; the fund holds two adjacent
   subaccount ids and touches both, so each frames the other.
+- **A submit replaces the account's whole Derive figure.** Every token the account has cached is written again,
+  zero included, so a later submit that leaves a subaccount out reads that subaccount's legs as 0 instead of
+  keeping them from an earlier valuation in the same batch (which, mixed with the new legs, could exceed every
+  valuation).
 - Clears stay permissionless and stale-gated (0022): anyone can zero the leg after a batch. Under-report only.
 - Ethereum only, where VAPP is. A fund whose shares live on another chain combines the chains offchain (decision 7);
   the Derive leg itself is still read on Ethereum.

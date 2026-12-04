@@ -1150,6 +1150,33 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         assertEq(_cashLeg(alice), 5_000_000);
     }
 
+    /// @dev A submit writes every token the account has cached, so a later submit of only some subaccounts cannot
+    ///      keep another subaccount's legs from an earlier valuation in the same batch. alice: 100 holds 1 HYPE, −10
+    ///      USDC and a 50-call worth 10 (equity 60: HYPE whole, cash 0); 101 holds 100 USDC. Resubmitting only 101
+    ///      must read 100's HYPE as 0 (under-report), not keep it at 1 beside the new cash, a mix no valuation
+    ///      produced.
+    function test_partialResubmit_dropsLegsOfOmittedSubaccounts() public {
+        DeriveBlobBuilder.Rec[] memory recs = new DeriveBlobBuilder.Rec[](2);
+        recs[0] = _recWith(
+            100,
+            alice,
+            _coll2(_c(DERIVE_HYPE, 1e12), _c(DERIVE_SIX, -10e12)),
+            _opts1(_opt(OPT_HYPE, 50e8, true, 1e12, EXPIRED))
+        );
+        recs[1] = _rec(101, alice, DERIVE_SIX, 100e12);
+        DeriveBlobBuilder.Blob memory b = _blobOf(recs);
+        _submit(alice, b.payload(_proofsOf(b, 2), _expiredAndSpot(SPOT)));
+        assertEq(_hypeLeg(alice), 1 ether);
+        assertEq(_cashLeg(alice), 100_000_000);
+
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory only101 =
+            new DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[](1);
+        only101[0] = b.proof(1, 101, false);
+        _submit(alice, b.payload(only101, DeriveBlobBuilder.noFeeds()));
+        assertEq(_hypeLeg(alice), 0, "100's HYPE leg is not kept from the first submit");
+        assertEq(_cashLeg(alice), 100_000_000);
+    }
+
     /// @dev Live Black-76 call bought on credit: the option's value (from the pricer itself) pays down the USDC debt
     ///      and the HYPE leg gives up the rest.
     function test_cdp_liveLongCallWithUsdcDebt() public {

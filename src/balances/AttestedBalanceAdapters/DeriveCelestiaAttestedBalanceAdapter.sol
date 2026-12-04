@@ -53,10 +53,11 @@ interface IDeriveVerifiableApp {
 ///      (Derive auto-borrows USDC to buy an option) has its equity worked out in USD, 12 decimals: cash at 1, every
 ///      other collateral asset at the signed spot (positive balances rounded down, a debt rounded up), options as
 ///      above. **The equity must be at least 0 on its own** ({NegativeEquity}). A contract cannot prove the submitter
-///      showed every subaccount of the wallet, so this is what keeps omission safe: leaving a subaccount out can only
-///      lower the figure. Netting a deficit in one subaccount against another's surplus would let a submitter drop
-///      the deficit's subaccount and over-report. This assumes Derive has no recourse from one subaccount to another
-///      (each is its own margin account; ADR 0031 lists the confirmation as open).
+///      showed every subaccount of the wallet, so this, with every submit rewriting all the account's cached tokens
+///      (see Freshness), is what keeps omission safe: leaving a subaccount out can only lower the figure, never keep
+///      its legs from an earlier submit. Netting a deficit in one subaccount against another's surplus would let a
+///      submitter drop the deficit's subaccount and over-report. This assumes Derive has no recourse from one
+///      subaccount to another (each is its own margin account; ADR 0031 lists the confirmation as open).
 ///
 ///      **Legs are credit-only** (ADR 0022 refuses debt legs), worth at most the subaccount's equity at the signed
 ///      spot, in this order: (1) a non-cash asset with a positive balance stays in its own units, so a fund
@@ -83,8 +84,10 @@ interface IDeriveVerifiableApp {
 ///      first (a dust transfer between the fund's own subaccounts) and submits in the settlement transaction.
 ///      Cached entries read 0 after the next batch (about 10 minutes), or once the batch itself is older than
 ///      {MAX_ATTESTATION_AGE} by VAPP's proven `lastOpTimestamp`: if Derive stops posting batches while its sequencer
-///      keeps trading, neither a late first submit nor a replay can make the stalled batch count again. Every token
-///      a submit's records cover is written, zero included, so a value that fell to zero replaces the old one.
+///      keeps trading, neither a late first submit nor a replay can make the stalled batch count again. A submit
+///      replaces the account's whole Derive figure: every token the account has cached is written again, zero
+///      included, with those its records cover, so legs of a subaccount left out of a later submit in the same
+///      batch read 0 instead of staying at an older valuation, and a value that fell to zero replaces the old one.
 ///
 ///      **Framing is a consistency check, not a proof.** The record's offset is chosen by the submitter; the adapter
 ///      requires the next record's head right after it, or the previous record ending exactly where it starts.
@@ -665,10 +668,16 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         uint256 count;
     }
 
-    function _newBook(address account) private pure returns (Book memory b) {
+    /// @dev The tokens the account has cached start in the book, so the submit writes each again (zero included)
+    ///      and replaces the account's whole Derive figure.
+    function _newBook(address account) private view returns (Book memory b) {
         b.account = account;
         b.tokens = new address[](MAX_TOKENS_PER_ACCOUNT);
         b.credit = new uint256[](MAX_TOKENS_PER_ACCOUNT);
+        for (uint256 i; i < _deriveAssets.length; ++i) {
+            address token = tokenOf[_deriveAssets[i]];
+            if (_attestationOf(account, token).epoch != bytes32(0)) _slot(b, token);
+        }
     }
 
     /// @dev Index of `token` in `b`, added if new.
@@ -680,8 +689,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         }
     }
 
-    /// @dev Credits `rec`'s collateral as is. A mapped asset is written even at a zero balance, so it replaces an
-    ///      earlier positive value of the same batch. A negative balance is refused: only {_addEquity} values debt.
+    /// @dev Credits `rec`'s collateral as is. A negative balance is refused: only {_addEquity} values debt.
     function _addCollateral(DeriveRecord.Record memory rec, Book memory b) private view {
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];

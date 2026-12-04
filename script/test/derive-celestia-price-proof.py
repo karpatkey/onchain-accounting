@@ -61,7 +61,8 @@ def entry_head(name):
 def decode_entry(data, o, check_trailer=True):
     """Decode the entry whose name starts at `o` exactly as the contract does; None if any check fails.
     `check_trailer=False` is for building negative fixtures (another currency's entry, whose predecessor differs)."""
-    if o < len(TRAILER) or data[o + 16] != 1:
+    # Name (16), Some (1) and the price tag (1) must be in the data before they are read.
+    if o < len(TRAILER) or o + 18 > len(data) or data[o + 16] != 1:
         return None
     if check_trailer and data[o - len(TRAILER):o] != TRAILER:
         return None
@@ -70,6 +71,10 @@ def decode_entry(data, o, check_trailer=True):
     if tag not in (0xFD, 0xFE):
         return None
     width = 8 if tag == 0xFD else 16
+    # The whole entry: price tag and value, confidence, three tagged u32 timestamps. An entry cut by the end of the
+    # data is not an entry (the contract's reads revert with BadOffset there).
+    if i + 1 + width + len(CONFIDENCE) + 15 > len(data):
+        return None
     price18 = int.from_bytes(data[i + 1:i + 1 + width], "little")
     i += 1 + width
     if data[i:i + len(CONFIDENCE)] != CONFIDENCE:

@@ -193,11 +193,15 @@ class BuildFeedsTest(unittest.TestCase):
         unsettled["HYPE"]["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"] -= 1
         resigned = copy.deepcopy(self.signed)
         resigned["HYPE"]["spot_data"]["HYPE"]["signatures"]["signers"][0] = "0x" + "11" * 20
+        incoherent = copy.deepcopy(self.signed)
+        incoherent["HYPE"]["vol_data"]["HYPE"][str(self.LIVE)]["timestamp"] = (
+            incoherent["HYPE"]["spot_data"]["HYPE"]["timestamp"] - p.MAX_FEED_SPREAD - 1)
         cases = {
             "expired without settlement item": (unsettled, [self.opt(self.SETTLED)], self.now),
             "Derive's stale forward for this expiry": (self.signed, [self.opt(self.STALE)], self.now),
             "items older than 5 minutes": (self.signed, [self.opt(self.LIVE)], self.now + p.MAX_FEED_AGE + 10),
             "unknown signer": (resigned, [self.opt(self.LIVE)], self.now),
+            "live items more than 60 s apart": (incoherent, [self.opt(self.LIVE)], self.now),
             "unmapped option asset": (self.signed, [dict(self.opt(self.LIVE), asset="0x" + "22" * 20)], self.now),
         }
         for name, (signed, opts, now) in cases.items():

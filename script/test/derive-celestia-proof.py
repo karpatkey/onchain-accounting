@@ -30,7 +30,8 @@ When a record holds options or a negative balance, the adapter values it as equi
 strings (the mark_feeds.json shape: `spots`, and per (currency, expiry) a `forward`, plus `rate` and `vol` for a live
 expiry). A spot is included for each currency with a live option and for each non-cash collateral asset of such a
 record (COLLATERAL_SPOTS). They are fetched at run time, not at --block, and `valuationTime` is the fetch time: the
-pricer takes live-option and spot items for 5 minutes, so fetch and submit together. An expired expiry needs Derive's
+pricer takes live-option and spot items for 5 minutes, each option's four items within 60 s of each other, so
+fetch once and submit together. An expired expiry needs Derive's
 settlement item (forward timestamp == expiry). `expected` then mirrors the adapter's equity booking, with options at
 an independent float reference of the pricer's formulas, which the adapter matches to 1 micro-USDC
 (test/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.t.sol).
@@ -85,6 +86,7 @@ FEED_CONTRACTS = {
 FEED_SIGNERS = ["0xe92024520e22adc1b93e2084e8846122ef1b4f18", "0xee688353d3faf5eb7253dfb8824b6c764d98e763"]
 DERIVE_API = "https://api.derive.xyz/v3"
 MAX_FEED_AGE = 300  # DeriveOptionPricer.MAX_FEED_AGE
+MAX_FEED_SPREAD = 60  # DeriveOptionPricer.MAX_FEED_SPREAD
 SETTLEMENT_SAMPLES = 1800
 SECONDS_PER_YEAR = 365 * 86400
 
@@ -439,6 +441,14 @@ def build_feeds(signed, opts, now, spot_currencies=()):
                                 "refTau": _wad(v["SVI_refTau"]), "confidence": _wad(vo["confidence"]),
                                 **_signed(vo, now, True)}
             feeds["expiries"].append(entry)
+    spot_ts = {s["currency"]: s["timestamp"] for s in feeds["spots"]}
+    for entry in feeds["expiries"]:
+        if entry["forward"]["expiry"] <= now:
+            continue
+        ts = [spot_ts[entry["currency"]]] + [entry[kind]["timestamp"] for kind in ("forward", "rate", "vol")]
+        if max(ts) - min(ts) > MAX_FEED_SPREAD:
+            raise FeedError(f"{entry['currency']} {entry['forward']['expiry']}: items span {min(ts)}..{max(ts)}, "
+                            f"more than {MAX_FEED_SPREAD} s: fetch again")
     return feeds
 
 

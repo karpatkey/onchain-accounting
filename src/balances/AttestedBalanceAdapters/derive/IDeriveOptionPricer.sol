@@ -103,6 +103,8 @@ interface IDeriveOptionPricer {
     error SettlementNotPublished(address optionAsset, uint256 expiry);
     error SettlementWindowInverted(address optionAsset, uint256 expiry);
     error UnusedFeed(address optionAsset);
+    /// @notice The four items pricing one live option span more than `MAX_FEED_SPREAD` (oldest and newest timestamp).
+    error FeedsNotCoherent(uint256 oldest, uint256 newest);
 
     /// @notice Values `options` at Derive's mark and prices `spotAssets` at Derive's signed spot, from `feeds`
     ///         (`abi.encode(Feeds)`), at `block.timestamp`.
@@ -112,7 +114,8 @@ interface IDeriveOptionPricer {
     ///      `MAX_FEED_AGE` old. An expired option is its intrinsic value at Derive's settlement price,
     ///      (currentSpotAggregate − settlementStartAggregate) / 1800, from a forward item stamped at the expiry. A spot
     ///      asset needs a {CollateralSpot} entry and a spot item at most `MAX_FEED_AGE` old, whether or not the submit
-    ///      holds options.
+    ///      holds options. The spot, forward, rate and vol items of each live option must lie within `MAX_FEED_SPREAD`
+    ///      of each other, so each option is valued from one snapshot, not a mix picked from the `MAX_FEED_AGE` window.
     /// @return optionValues One signed value per option, 12-decimal USD: a long's value rounded down (≥ 0), a short's
     ///                      value rounded up and negated (≤ 0). Per option, so the caller can check each subaccount on
     ///                      its own.

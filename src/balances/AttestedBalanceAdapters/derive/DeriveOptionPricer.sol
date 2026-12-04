@@ -2,6 +2,7 @@
 pragma solidity ^0.8;
 
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {DeriveOptionMath} from "src/balances/AttestedBalanceAdapters/derive/DeriveOptionMath.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
@@ -38,6 +39,13 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
 
     /// @notice Maximum age of a spot, forward, rate or vol item used to price a live option.
     uint256 public constant MAX_FEED_AGE = 5 minutes;
+
+    /// @notice Maximum spread between the oldest and newest of the four items (spot, forward, rate, vol) that price one
+    ///         live option. Without it a submitter could mix items from different moments of the {MAX_FEED_AGE} window
+    ///         (the highest spot with the highest vol); with it each option is valued from one snapshot. Per option,
+    ///         not per call, so independently updated markets and expiries cannot refuse a submit. Derive's four kinds
+    ///         sit within 22 s of each other for every option in the recorded fetches, hence 60 s.
+    uint256 public constant MAX_FEED_SPREAD = 60 seconds;
 
     /// @dev A strike is 8-decimal USD; prices are 1e18.
     uint256 private constant _STRIKE_TO_WAD = 1e10;
@@ -167,7 +175,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         for (uint256 k; k < spotAssets.length; ++k) {
             address market = spotMarketOf[spotAssets[k]];
             if (market == address(0)) revert UnmappedSpotAsset(spotAssets[k]);
-            spots[k] = _spotPrice(market, fb);
+            (spots[k],) = _spotPrice(market, fb);
         }
         _requireAllUsed(fb);
     }
@@ -206,7 +214,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         ForwardFeed memory fw,
         FeedBook memory fb
     ) private view returns (uint256) {
-        uint256 spot = _spotPrice(asset, fb);
+        (uint256 spot, uint256 spotTs) = _spotPrice(asset, fb);
 
         uint256 ri = _rateIndex(fb.feeds.rates, asset, expiry);
         if (ri == _NONE) revert MissingFeed(asset, expiry);
@@ -219,6 +227,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         fb.volUsed[vi] = true;
         VolFeed memory vf = fb.feeds.vols[vi];
         _requireFresh(vf.timestamp);
+        _requireCoherent(spotTs, fw.timestamp, rt.timestamp, vf.timestamp);
 
         DeriveOptionMath.Svi memory svi = DeriveOptionMath.Svi({
             a: vf.a, b: vf.b, rho: vf.rho, m: vf.m, sigma: vf.sigma, sviFwd: vf.sviFwd, refTau: vf.refTau
@@ -228,15 +237,16 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         );
     }
 
-    /// @dev The verified, fresh, non-zero spot of option market `asset`'s underlying (1e18 USD); marks its item used.
-    function _spotPrice(address asset, FeedBook memory fb) private view returns (uint256) {
+    /// @dev The verified, fresh, non-zero spot of option market `asset`'s underlying (1e18 USD) and its item's
+    ///      timestamp; marks the item used.
+    function _spotPrice(address asset, FeedBook memory fb) private view returns (uint256, uint256) {
         uint256 si = _spotIndex(fb.feeds.spots, asset);
         if (si == _NONE) revert MissingSpot(asset);
         fb.spotUsed[si] = true;
         SpotFeed memory sp = fb.feeds.spots[si];
         _requireFresh(sp.timestamp);
         if (sp.price == 0) revert ZeroSpot(asset);
-        return sp.price;
+        return (sp.price, sp.timestamp);
     }
 
     /// @dev Verifies every item's signatures, deadline and timestamp, and returns the usage book.
@@ -335,6 +345,13 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
     /// @dev Freshness of a live-pricing item. `_verifySigned` already refused timestamps after `block.timestamp`.
     function _requireFresh(uint256 timestamp) private view {
         if (block.timestamp - timestamp > MAX_FEED_AGE) revert FeedStale(timestamp);
+    }
+
+    /// @dev The four items of one live option lie within {MAX_FEED_SPREAD} of each other.
+    function _requireCoherent(uint256 a, uint256 b, uint256 c, uint256 d) private pure {
+        uint256 lo = Math.min(Math.min(a, b), Math.min(c, d));
+        uint256 hi = Math.max(Math.max(a, b), Math.max(c, d));
+        if (hi - lo > MAX_FEED_SPREAD) revert FeedsNotCoherent(lo, hi);
     }
 
     function _spotIndex(SpotFeed[] memory items, address asset) private pure returns (uint256) {

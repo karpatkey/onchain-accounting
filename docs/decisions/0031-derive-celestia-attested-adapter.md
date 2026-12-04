@@ -28,9 +28,13 @@ tested on real batches and on a fork of mainnet.
    | `_isLive` | Live iff the stored epoch equals the live commitment, the batch is at most 30 minutes old by VAPP's proven `lastOpTimestamp` (the batch's `maxOpTimestamp`, an SP1 public input; the same bound refuses submits), and the program pins still hold. Measuring from the batch, not from the write, means a late first submit or a replay cannot make a stalled batch count again. |
    | `_liveValue`, `_assetLegs` | The attested amount; one `Collateral` credit leg per asset, net of options and debt. |
 
-2. **What the proof binds, stated as 0022 requires.** The proof binds the decoded amounts to the bytes Derive
-   posted to Celestia for the newest batch. It does **not** bind them to `stateRoot()`: whether Derive's SP1 program
-   proves that blob equals the state transition is not public. The owner wallet and subaccount id come from the
+2. **What the proof binds, stated as 0022 requires.** The proof binds the decoded amounts to a blob whose share
+   commitment equals VAPP's `celestiaLastCommitment()`. The member checks no Celestia inclusion (no data root, no
+   Blobstream): the commitment is whatever VAPP stores, normally the blob-chain tip set by a proven `submitBatch`,
+   but also any value the owner writes with `setCelestiaAnchor`, which takes no proof (Consequences, trust). It does
+   **not** bind them to `stateRoot()`: VAPP's verified source shows the SP1 public values carry both the state roots
+   and the blob-chain tip, but whether the guest program proves that blob equals the state transition is decided in
+   the guest, which is not published. The owner wallet and subaccount id come from the
    same bytes. The asset table, the option-market table, the feed signer set and decimals are constants, not
    attested. Option values come from Derive's signed oracle feeds, not from the proof (decision 5).
 
@@ -82,8 +86,12 @@ tested on real batches and on a fork of mainnet.
      version "1", chain 957, verifying contract = that feed's Derive-chain address (12 addresses for ETH, BTC, HYPE,
      each checked against both signers). Every item must carry one signature from each of the pricer's fixed signers
      (today `0xe920…4f18`, `0xee68…e763`), be within its deadline, not be from the future, and be used; items that
-     price a live option or a collateral asset must be at most 5 minutes old. Without a pricer the adapter keeps the
-     earlier behaviour: a negative balance ({NegativeBalance}) or an option is refused.
+     price a live option or a collateral asset must be at most 5 minutes old, and the spot, forward, rate and vol
+     items of each live option must lie within 60 seconds of each other (`MAX_FEED_SPREAD`), so each option is valued
+     from one snapshot rather than a mix the submitter picks from the 5-minute window. Per option, not per submit:
+     Derive updates markets and expiries independently. Its four kinds sit within 22 s of each other for every option
+     in the recorded fetches. Without a pricer the adapter keeps the earlier behaviour: a negative balance
+     ({NegativeBalance}) or an option is refused.
    - **Live option:** Black-76 on Derive's SVI slice. SVI as Derive publishes it: k = ln(K / SVI_fwd), clamped to
      ±4·sqrt(a + b·σ); w = a + b·(ρ(k − m) + sqrt((k − m)² + σ²)), capped at 144; vol = sqrt(w / SVI_refTau). Black-76
      with F = spot + fwd_diff, the rate clamped at 0, τ in 365-day years, a total-vol cap of 24.
@@ -175,18 +183,33 @@ tested on real batches and on a fork of mainnet.
   Calculator prices the USDC leg at its own feed: a USDC depeg moves the two apart. (b) The record's USDC balance
   excludes interest accrued since the subaccount last changed (`margin_watch` `pending_interest`, −0.0013 USD on
   122119 after two days), so a debt is understated by its accrued interest until the next posting; `margin_watch`'s
-  `subaccount_value` excludes it too. (c) The submitter may pick any signed spot item from the last 5 minutes, as
-  with the option feeds: the figure moves by the collateral's 5-minute price move on the covered part only.
+  `subaccount_value` excludes it too. (c) The submitter may pick any signed spot item from the last 5 minutes: the
+  figure moves by the collateral's 5-minute price move on the covered part only. Options are the same, except that
+  one option's four items cannot come from moments more than 60 s apart (`MAX_FEED_SPREAD`).
   (d) Equity at least 0 is not Derive's margin rule: a subaccount can be liquidatable and still read its equity.
 - **More trust:** the option values and the collateral spot rest on Derive's two feed signers, the same keys Derive's
   margin engine uses. They are not on Ethereum; rotating them means deploying a new pricer and adapter. A submit with
   options, debt or covered collateral needs feeds fetched within 5 minutes.
-- **Trust that remains:** Derive's sequencer authors the blob; VAPP's owner (Safe `0x62c0…90F7`, a 4 h timelock
-  or a 6-of-8 Safe) can call `setRoot`, `setVKey`, `setVerifier` without a proof. The vkey has rotated three
-  times (blocks 26,101,785 and 26,110,967 directly, 26,364,645 through the timelock, installing `0x00bc954f…`).
-  The pins turn a later rotation into a refusal to read, not a wrong read. Rotation procedure: review the new
+- **Trust that remains:** Derive's sequencer authors the blob. VAPP's owner (Safe `0x62c0…90F7`, a 4 h timelock
+  or a 6-of-8 Safe) can, without a proof:
+  - call `setRoot`, `setVKey`, `setVerifier`. The vkey has rotated three times (blocks 26,101,785 and 26,110,967
+    directly, 26,364,645 through the timelock, installing `0x00bc954f…`). The pins turn such a rotation into a
+    refusal to read, not a wrong read.
+  - call `setCelestiaAnchor(height, headerHash, lastCommitment)`, which writes `celestiaLastCommitment` and leaves
+    `lastOpTimestamp`, `programVKey` and `verifier` as they are. Every check the member makes still passes, so the
+    records of any blob the owner commits to are accepted until the last real batch is 30 minutes old (the audit
+    reproduced it with a self-built record against a mock VAPP). The pins do not catch this; only monitoring does.
+  - upgrade VAPP: it is an EIP-1967 transparent proxy whose admin (`0x2c53…3781`) the same owner holds, and the
+    pins read two getters of whatever implementation runs.
+
+  Outside Derive, `verifier()` is Succinct's `SP1VerifierGateway` (`0x3B60…185e`), which routes a proof to a
+  verifier by its first four bytes; its owner (`0xCafE…6878`) can add routes. Pinning the gateway address does not
+  pin the verifier that runs (today route `0x5a093a2f`, not frozen). Rotation procedure: review the new
   program with Derive, deploy a new member with the new pair, swap it on `NAVCalculator`; the Derive leg reads
-  0 in between.
+  0 in between. **Monitoring** (operator, offchain): VAPP's `CelestiaHeadBootstrapped`, `VKeyRotated` and
+  `RootRotated`, its proxy's `Upgraded` and `AdminChanged`, the gateway's `RouteAdded` and `RouteFrozen`, and
+  `verifier()` itself, which `setVerifier` changes without an event. The settlement guard does not settle while
+  one of these is unexplained.
 - **The format is reverse-engineered.** A format change makes proofs fail to decode: under-report, fail loud.
 - **Share positions are proven; framing is a consistency check.** Celestia's commitment fixes a share's index only
   under the true tree shape, so the member reads the share count from share 0 and checks each share at its stated
@@ -249,13 +272,19 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
 1. One real `transfer_spot` confirms that it re-emits both records; record Derive's fee and minimum.
 2. Roles change to let the fund Safe register a scope-12 session key (refused today, checked by simulation).
 3. Ask Derive whether the SP1 program binds the blob to the state transition, and to route owner functions
-   through the timelock. Also ask for a share-proof endpoint for the newest batch: it adds no trust (the
-   adapter checks every proof against Ethereum) and removes the dependency on public Celestia nodes.
+   through the timelock. Ask whether a batch can advance `maxOpTimestamp` without posting a new blob: VAPP's
+   `_consumeCelestia` does not require the tip to change, and if the guest allows it, an older record keeps reading
+   as fresh for up to 30 minutes. Ask when `setCelestiaAnchor` is used in production. Also ask for a share-proof
+   endpoint for the newest batch: it adds no trust (the adapter checks every proof against Ethereum) and removes the
+   dependency on public Celestia nodes.
 4. Ask Derive to confirm in writing that a subaccount's losses never reach another subaccount of the same owner
    (the per-subaccount equity rule rests on it), and that `margin_watch` `subaccount_value` (cash at 1, collateral at
    the spot index, options at the mark) is the account's equity, with borrow interest accruing outside the record.
    If recourse exists, the adapter must require the full set of the fund's subaccounts in every submit, which needs
-   an onchain list of them.
+   an onchain list of them. Ask what the fields the member skips or ignores mean: the collateral interest index (if
+   balances are index-scaled, a debt read unscaled is understated), `managerId`, the perp fields and the four tail
+   varints. Ask whether any user-chosen record field can carry 20 arbitrary bytes: framing at a prover-chosen
+   offset rests on no other user being able to write the fund's owner address into the blob.
 5. Audit pass, deployment config and the settlement-guard integration.
 6. One deposit and one withdrawal of the fund's dust: record the queue-to-batch time, confirm the payout in a
    `submitBatch` transaction, and see the preflight exit 1 while each is pending, then 0. Ask Derive for a per-fund

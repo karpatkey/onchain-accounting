@@ -115,8 +115,9 @@ admin-injected amounts, no upgrade path.
   requires owner = account, no perps, mapped assets only, and VAPP's program key and verifier equal to the pinned
   pair. Options are valued at Derive's mark by a separate immutable `derive/DeriveOptionPricer.sol`
   from Derive's signed spot/forward/rate/vol feeds carried in `feeds` (`abi.encode(IDeriveOptionPricer.Feeds)`):
-  every item signed by every pricer signer, within its deadline, at most 5 minutes old when pricing a live option,
-  and used; Black-76 on the SVI slice for a live option, intrinsic at Derive's settlement TWAP for an expired one.
+  every item signed by every pricer signer, within its deadline, at most 5 minutes old when pricing a live option
+  or a spot (a live option's four items within 60 s of each other: one snapshot, not a mix), and used; Black-76 on
+  the SVI slice for a live option, intrinsic at Derive's settlement TWAP for an expired one.
   A subaccount that holds options or a negative balance (a USDC borrow) is valued as equity in USD: cash at 1, every
   other collateral asset at Derive's signed spot (the pricer's `CollateralSpot` table), long options at their value,
   short options and debt at theirs rounded up. Equity must be at least 0 on its own, so leaving a subaccount out of

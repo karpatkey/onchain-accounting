@@ -50,15 +50,6 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         assertEq(_sel(ret), sel, string.concat("refused for another reason: ", what));
     }
 
-    /// @dev Must be refused; any reason. Logs the reason so the record shows which check bites.
-    function _refusedAny(address account, bytes memory data, string memory what) internal returns (bytes4 s) {
-        (bool ok, bytes memory ret) = _submitRaw(account, data);
-        assertFalse(ok, string.concat("ACCEPTED: ", what));
-        s = _sel(ret);
-        console2.log(what);
-        console2.logBytes4(s);
-    }
-
     function _enc(
         DeriveCelestiaAttestedBalanceAdapter.ShareProof memory first,
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory ps
@@ -339,24 +330,17 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         r.coll[0] = ForgedBlob.Coll(DERIVE_A, 1e12);
     }
 
+    /// @dev Every cut leaves valid record bytes followed by nothing (the final cut withholds the next head), so the
+    ///      decoder must run off the end: `Truncated` at every byte, never another error.
     function test_forged_e1_cutInsideRecordRefusedAtEveryByte() public {
-        (ForgedBlob.Blob memory ref, uint256 s0, uint256 e0) = _cutBlob(1, alice);
+        (, uint256 s0, uint256 e0) = _cutBlob(1, alice);
         uint256 len = e0 - s0;
-        ref;
-        uint256 truncated;
-        uint256 other;
         for (uint256 j = 1; j <= len; ++j) {
             (ForgedBlob.Blob memory b, uint256 start,) = _cutBlob(j, alice);
             // only share 0 is given: the data ends at the share boundary, `j` bytes into the record
             DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proofAt(300, 0, 1, start, false, 0);
-            (bool ok, bytes memory ret) = _submitRaw(alice, b.payload(p));
-            assertFalse(ok, "ACCEPTED: cut record");
-            if (_sel(ret) == DeriveRecord.Truncated.selector) ++truncated;
-            else ++other;
+            _refused(alice, b.payload(p), DeriveRecord.Truncated.selector, string.concat("cut ", vm.toString(j)));
         }
-        console2.log("cuts inside or at the end of the record:", len);
-        console2.log("refused as Truncated:", truncated);
-        console2.log("refused for another reason (decode error):", other);
     }
 
     /// @dev The cut at exactly the record's end, framed by the previous record, is what the design accepts; and the
@@ -747,31 +731,17 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         p.shares[0].nmtSiblings = new bytes[](0);
         _refused(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), CelestiaShareProof.BadNmtDepth.selector, "nmt path empty");
 
-        // RFC path one short / one long / empty
+        // RFC path one short / one long / empty: `_rfcRoot` runs out of path before the root (short, empty) or walks
+        // past it (long), so the length guard refuses before any commitment comparison.
         p = _realProof();
         p.shares[0].rfcSiblings = _dropLast32(p.shares[0].rfcSiblings);
-        bytes4 s1 = _refusedAny(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), "rfc path one short");
+        _refused(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), CelestiaShareProof.BadRfcPath.selector, "rfc path one short");
         p = _realProof();
         p.shares[0].rfcSiblings = _addOne32(p.shares[0].rfcSiblings);
-        bytes4 s2 = _refusedAny(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), "rfc path one long");
+        _refused(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), CelestiaShareProof.BadRfcPath.selector, "rfc path one long");
         p = _realProof();
         p.shares[0].rfcSiblings = new bytes32[](0);
-        bytes4 s3 = _refusedAny(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), "rfc path empty");
-        assertTrue(
-            s1 == CelestiaShareProof.BadRfcPath.selector
-                || s1 == DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector,
-            "short rfc path"
-        );
-        assertTrue(
-            s2 == CelestiaShareProof.BadRfcPath.selector
-                || s2 == DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector,
-            "long rfc path"
-        );
-        assertTrue(
-            s3 == CelestiaShareProof.BadRfcPath.selector
-                || s3 == DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector,
-            "empty rfc path"
-        );
+        _refused(HYPE_SPLIT_SAFE, _enc(first, _ps(p)), CelestiaShareProof.BadRfcPath.selector, "rfc path empty");
 
         // the same on the first share (the one that fixes the tree shape)
         DeriveCelestiaAttestedBalanceAdapter.ShareProof memory f = first;
@@ -781,10 +751,14 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         );
         (f,) = _realFirst();
         f.rfcSiblings = _addOne32(f.rfcSiblings);
-        _refusedAny(HYPE_SPLIT_SAFE, _enc(f, _ps(_realProof())), "first: rfc one long");
+        _refused(
+            HYPE_SPLIT_SAFE, _enc(f, _ps(_realProof())), CelestiaShareProof.BadRfcPath.selector, "first: rfc one long"
+        );
         (f,) = _realFirst();
         f.rfcSiblings = _dropLast32(f.rfcSiblings);
-        _refusedAny(HYPE_SPLIT_SAFE, _enc(f, _ps(_realProof())), "first: rfc one short");
+        _refused(
+            HYPE_SPLIT_SAFE, _enc(f, _ps(_realProof())), CelestiaShareProof.BadRfcPath.selector, "first: rfc one short"
+        );
     }
 
     function _cut(bytes memory x) internal pure returns (bytes memory out) {

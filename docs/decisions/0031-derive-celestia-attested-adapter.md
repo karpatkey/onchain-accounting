@@ -201,10 +201,11 @@ beyond Derive's own batch. The price is in every batch, not only in batches that
   timestamps: t1 the item's own, t2 the deadline = t1 + 3600 exactly, t3 = t1 + 180. In all 70 batches t1 is 1 to 8 s
   before the batch's proven `maxOpTimestamp`, and `maxOpTimestamp` advances 600 s per batch.
 - **What is proven.** The shares holding the entry verify against `VAPP.celestiaLastCommitment()` at their blob
-  indices (tree shape from the proven share count, as in decision 1). So the price is exactly the bytes Derive posted to
-  Celestia for the newest batch. **What is not:** the blob is not bound to `stateRoot()` (decision 2), and the entry
-  carries no signature, so none is checked: the batch is the trust, Derive's sequencer authors the blob, as for the
-  records.
+  indices (tree shape from the proven share count, as in decision 1). So the price is exactly the bytes of the blob
+  whose commitment VAPP stores: the newest batch's, or one VAPP's owner wrote with `setCelestiaAnchor` (decision 2;
+  the feed's pins do not catch that either). **What is not:** the blob is not bound to `stateRoot()` (decision 2),
+  and the entry carries no signature, so none is checked: the batch is the trust, Derive's sequencer authors the
+  blob, as for the records.
 - **Layout dependence.** Derive publishes no layout and the entry is found by its offset, chosen by the submitter.
   A submitter cannot alter the blob, but could present real bytes misaligned. The decode therefore pins about 60
   bytes (the 18-byte trailer, the name, the Some tag, the price and confidence tags, confidence = 1e18, three `fc`

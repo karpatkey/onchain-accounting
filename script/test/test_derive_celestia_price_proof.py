@@ -43,6 +43,15 @@ class DecodeEntry(unittest.TestCase):
         self.assertIsNone(m.decode_entry(d, 58))
         self.assertIsNotNone(m.decode_entry(d, 58, check_trailer=False))
 
+    def test_entry_cut_by_end_of_data_is_not_an_entry(self):
+        """A candidate whose bytes run past the data is refused, not read short or raised on; one that ends exactly at
+        the end of the data decodes (u128 and u64 price alike)."""
+        u64 = entry()[:35] + b"\xfd" + (10 * 10**18).to_bytes(8, "little") + entry()[52:]  # u64 holds up to ~18.4e18
+        for full in (b"\x11" * 40 + entry(), b"\x11" * 40 + u64):
+            self.assertEqual(m.decode_entry(full, 58)["end"], len(full))
+            for cut in range(58, len(full)):
+                self.assertIsNone(m.decode_entry(full[:cut], 58), cut)
+
 
 class Fixtures(unittest.TestCase):
     def test_fixtures_are_consistent(self):

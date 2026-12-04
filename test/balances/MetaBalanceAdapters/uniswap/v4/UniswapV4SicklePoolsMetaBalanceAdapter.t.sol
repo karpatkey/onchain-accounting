@@ -231,6 +231,68 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
         }
     }
 
+    /// @notice Stale ids crowding the scan window must show as a coverage gap, never as full coverage over an
+    ///         under-reported book, and permissionless `prune` must close it.
+    function test_stalePrefixCreatesCoverageGapUntilPruned() public {
+        address crowded = makeAddr("crowded");
+        uint256 cap = meta.MAX_POSITIONS();
+        uint256[] memory stale = new uint256[](cap);
+        for (uint256 i; i < cap; ++i) {
+            uint256 id = 1000 + i;
+            _mintAndSeed(crowded, id, keyA, poolA, LIQ_A);
+            stale[i] = id;
+        }
+        index.index(stale);
+        for (uint256 i; i < cap; ++i) {
+            posm.transfer(crowded, stranger, stale[i]);
+        }
+
+        uint256 liveId = 2000;
+        _mintAndSeed(crowded, liveId, keyA, poolA, LIQ_A);
+        uint256[] memory liveIds = new uint256[](1);
+        liveIds[0] = liveId;
+        index.index(liveIds);
+        (uint256 indexedLive, uint256 held) = meta.coverage(crowded);
+        assertEq(indexedLive, 0);
+        assertEq(held, 1);
+        assertEq(_positions(crowded, poolA, address(0)).length, 0);
+
+        index.prune(crowded, stale);
+        (indexedLive, held) = meta.coverage(crowded);
+        assertEq(indexedLive, 1);
+        assertEq(held, 1);
+        assertGt(_positions(crowded, poolA, address(0)).length, 0);
+    }
+
+    /// @notice The worst dust flood at the cap: a full window of live positions the holder really owns (so
+    ///         `prune` cannot remove them), all in one governed pool, read across ten governed instances. Only
+    ///         that pool's instance values them; the other nine skip each id after `getPoolAndPositionInfo`.
+    ///         Pinned to the budget {MAX_POSITIONS} is chosen for, so raising the cap fails here first.
+    function test_capDustFloodStaysWithinTheReadBudget() public {
+        address crowded = makeAddr("gas-holder");
+        uint256 cap = meta.MAX_POSITIONS();
+        uint256[] memory ids = new uint256[](cap);
+        for (uint256 i; i < cap; ++i) {
+            uint256 id = 3000 + i;
+            _mintAndSeed(crowded, id, keyA, poolA, LIQ_A);
+            ids[i] = id;
+        }
+        index.index(ids);
+
+        bytes32[] memory tenInstances = new bytes32[](10);
+        tenInstances[0] = poolA;
+        for (uint256 i = 1; i < tenInstances.length; ++i) {
+            tenInstances[i] = poolB;
+        }
+        uint256 startGas = gasleft();
+        INAVCalculator.PositionBalance[] memory p =
+            meta.getAdapterPositionsForInstances(crowded, tenInstances, address(0));
+        uint256 used = startGas - gasleft();
+        emit log_named_uint("gas for a full window of dust across 10 instances", used);
+        assertGt(p.length, 0, "the flood is valued, not dropped");
+        assertLt(used, 16_000_000, "a flooded read must leave the NAV read room under the eth_call gas cap");
+    }
+
     /// @notice A burned id (the residue of every rebalance) makes `ownerOf` revert, which must be absorbed.
     function test_burnedIndexEntryIsSkipped() public view {
         assertTrue(index.isIndexed(sickle, ID_BURNED));
@@ -519,7 +581,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
         assertEq(address(meta.POOL_MANAGER()), address(poolManager));
         assertEq(address(meta.POSITION_INDEX()), address(index));
         assertEq(address(meta.SICKLE_FACTORY()), address(factory));
-        assertEq(meta.MAX_POSITIONS(), 1000);
+        assertEq(meta.MAX_POSITIONS(), 64);
     }
 
     //

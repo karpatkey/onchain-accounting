@@ -34,6 +34,11 @@ The failure this machinery exists to prevent is measured, not hypothetical: on 1
 unindexed v4 tokenId hid **29.5 % of the fund** from its share price, and the gap stood from 17 to 20 Sep
 2026 (MEASURED; the NAV reports an unseen position as zero, with no error).
 
+The same failure recurred in October–November 2026: the SPY fund read **0.7203/share** instead of
+**0.9802/share** for 74 hours (29–31 Oct), with shorter dips on 19 Oct, 21 Oct, 30 Nov and 2 Dec
+(MEASURED; vaults-indexer#469). The index gate is consequently part of the production NAV-read path,
+not merely an operator convenience.
+
 ## Decision
 
 Ship the discovery index as a **standalone, permissionless, ownership-validated contract** next to the
@@ -63,6 +68,25 @@ Rules, identical in both:
   could file an entry naming a contract that answers the index (and therefore cannot be pruned) but
   reverts for the adapter, which blinded that holder's read for **every** instance. Found in review of
   APE-robinhood PR #46 and reproduced on a live fork, 24 Sep 2026.
+
+- **Coverage and valuation share one bounded window.** Both adapters inspect at most 64 filed entries per
+  holder (V4) or per holder and governed hook (Fables), in filing order. Coverage counts live entries inside
+  that exact window, against a total taken outside it (`balanceOf` for V4, the whole bucket length for
+  Fables), so stale entries ahead of a live one, or a bucket past the cap, expose a gap rather than a false
+  complete result. Anyone can `prune` stale entries to move later live entries into the window. 64 keeps a
+  window full of live dust inside the gas a 4663 fund NAV read has spare (measured on mocks: ~10.6M for V4,
+  ~7.7M for Fables, against reads of 24-30M under ~50M `eth_call` caps) and is 2.7x SPY's 24 live positions;
+  a larger stale backlog has to be pruned before coverage closes. The window lives in the adapters, not the
+  indexes, so the indexes already deployed on 4663 serve unchanged.
+- **The pool-key registry is a documented mutable-state exception.** Permissionless
+  `registerPoolKeys`/`learnPoolKeys` writes only `_poolCurrencies` and, for Fables, `_poolHook`, from a
+  self-validating PoolKey preimage. This state can affect discovery/valuation but cannot fabricate a
+  position: V4 ownership and Fables balances are rechecked live, and a missing/incorrect key only omits
+  positions (under-reporting). It is write-once and has no privileged setter.
+- **Off-chain gates do not change settlement reads.** vaults-indexer#471 checks coverage for each NAV read,
+  kpk-pilot#81 prepends V4 index calls to its batches, and ops checks coverage after rebalances. On-chain
+  settlement still reads the unindexed NAV until the relevant index is called; the off-chain gate is what
+  blocks settlement during that gap.
 
 ## Consequences
 

@@ -87,21 +87,29 @@ import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedP
 contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions {
     using V4StateLibrary for IExtsload;
 
-    /// @notice Bounded iteration limit for per-holder position discovery, matching
-    ///         `UniswapV3PoolsMetaBalanceAdapter.MAX_POSITIONS`.
-    /// @dev **Why it is needed here even though the enumeration source is an index rather than the chain.**
-    ///      {V4PositionIndex.index} is permissionless and unbounded by design (see that contract for why opening it
-    ///      is the safe choice), so the number of ids this loop walks is attacker-growable: anyone can file junk ids
-    ///      against a tracked holder for the cost of the write. Each one then costs an `ownerOf` staticcall per
-    ///      configured instance. On 4663 that was estimated at roughly 330k gas per junk id against a 10.0M read and
-    ///      a ~32M per-tx ceiling (**simulated**, 2 Oct 2026), i.e. ~100 junk ids stop a settlement. The cap bounds
-    ///      that: the worst case degrades from a NAV-read DoS into a bounded **under-report**, the direction this
-    ///      family always fails in. For any real holding the cap is a no-op — the largest live book on 4663 is 8
-    ///      positions behind 20 filed ids (**measured**, block 90,186,157).
-    /// @dev **This is a deliberate addition to the 4663 original, which had no cap.** There it was the known-open
-    ///      half of the finding above; the V3 sibling in this repo already carries the same guard with the same
-    ///      number, and an uncapped loop is not something to re-introduce.
-    uint256 public constant MAX_POSITIONS = 1000;
+    /// @notice Maximum filed tokenIds examined per holder and governed pool instance, and the window {coverage}
+    ///         counts over.
+    /// @dev **Why it is needed even though the enumeration source is an index.** {V4PositionIndex.index} is
+    ///      permissionless, so the filed list is attacker-growable: anyone can mint dust positions to a tracked
+    ///      Sickle and file them, and live ones cannot be pruned. Uncapped, that turns into a NAV-read DoS.
+    ///
+    ///      **Why 64.** Per id per instance, measured on the unit-test mocks: ~91k gas when the id is in the
+    ///      instance's pool and is valued, ~8.5k when it belongs to another pool, ~5.3k when it is stale. A dust
+    ///      position is valued only by its own pool's instance, so the worst flood is a full window of live dust in
+    ///      one governed pool: 64 ids cost ~10.6M, 96 cost ~17.8M, 128 cost ~26.2M (memory expansion makes it
+    ///      superlinear). A whole SPY fund NAV read already costs 24-30M on 4663 against RPC `eth_call` caps of
+    ///      ~50M, so 64 is the largest power of two that keeps a flooded read under that cap. It is 2.7x the
+    ///      largest live Sickle book on 4663 (24 positions, SPY fund, Dec 2026).
+    ///
+    ///      **Stale ids share the window.** Every vfat rebalance burns an id and mints one, so filed lists grow
+    ///      until someone calls the permissionless {V4PositionIndex.prune}. {coverage} counts the same window,
+    ///      so a crowded window shows as `indexedLive < heldTotal`, never as full coverage over an under-report.
+    ///
+    ///      **The window is applied here, not in the index.** Chain 4663 reuses the index already deployed there
+    ///      (ADR 0027), whose only enumeration read is the full `indexedTokenIds(holder)`, so the list itself is
+    ///      still loaded whole. Growing it costs the griefer a fresh storage slot (~22k gas) per id and the read one
+    ///      storage load (~2.1k) per id, so the walk below, not the copy, is what the cap has to bound.
+    uint256 public constant MAX_POSITIONS = 64;
 
     /// @notice Uniswap V4 PositionManager — the ownership authority and the source of every PoolKey.
     IV4PositionManager public immutable POSITION_MANAGER;
@@ -284,18 +292,22 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     //
 
     /// @notice How much of what `holder` actually holds this adapter can currently see.
-    /// @dev The completeness gate, and the whole reason the index can be left permissionless. `indexedLive <
-    ///      heldTotal` means the index is behind — positions were minted (a rebalance) and nobody has called
-    ///      {V4PositionIndex.index} for them yet, so those positions are missing from the NAV. This is deliberately a
-    ///      VIEW and not a revert: see the contract note on the NAV failing open. On 4663 the operator asserts
-    ///      equality after every deploy and every rebalance, because the one time that assertion was missing — 17 to
-    ///      20 Sep 2026 — an unindexed tokenId hid 29.5% of a fund from its share price for three days (**measured**).
-    /// @param holder The address holding the NFTs — for a deployed portfolio, the Sickle, not the Safe. This does NOT
+    /// @dev The completeness gate: `indexedLive < heldTotal` means a held position is missing from the NAV, either
+    ///      because nobody has called {V4PositionIndex.index} for it yet (the 17-20 Sep and 29-31 Oct 2026
+    ///      incidents, ADR 0027) or because stale ids crowd it out of the {MAX_POSITIONS} window, which anyone can
+    ///      fix with {V4PositionIndex.prune}. `indexedLive` therefore counts the same window, in the same order, that
+    ///      valuation walks; counting the whole list instead would report full coverage over an under-report. A
+    ///      VIEW, not a revert: see the contract note on the NAV failing open.
+    /// @param holder Address holding the NFTs; for a deployed portfolio, the Sickle, not the Safe. This does NOT
     ///        walk the Sickle indirection; pass {SickleHeldPositions.sickleOf}'s result to ask about the Sickle.
-    /// @return indexedLive Filed ids that `holder` still owns.
-    /// @return heldTotal `POSITION_MANAGER.balanceOf(holder)` — every V4 position NFT it holds, indexed or not.
+    /// @return indexedLive Filed ids inside the valuation window that `holder` still owns.
+    /// @return heldTotal `POSITION_MANAGER.balanceOf(holder)`: every V4 position NFT it holds, indexed or not.
     function coverage(address holder) external view returns (uint256 indexedLive, uint256 heldTotal) {
-        indexedLive = POSITION_INDEX.liveCount(holder);
+        uint256[] memory ids = POSITION_INDEX.indexedTokenIds(holder);
+        uint256 n = ids.length > MAX_POSITIONS ? MAX_POSITIONS : ids.length;
+        for (uint256 i; i < n; ++i) {
+            if (_ownerOf(ids[i]) == holder) ++indexedLive;
+        }
         heldTotal = POSITION_MANAGER.balanceOf(holder);
     }
 

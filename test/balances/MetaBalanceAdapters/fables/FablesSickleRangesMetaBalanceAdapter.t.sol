@@ -99,6 +99,7 @@ contract FablesSickleRangesMetaBalanceAdapterTest is Test {
         keys[0] = key;
         meta.registerPoolKeys(keys);
 
+        nav.setMetaInstances(address(meta), _instances(poolId));
         _file(holder, address(hook), RANGE_ID);
     }
 
@@ -572,6 +573,9 @@ contract FablesSickleRangesMetaBalanceAdapterTest is Test {
         }
         assertEq(index.indexedRangeIds(holder, address(grief)).length, 1, "it IS filed, in its own bucket");
         assertEq(index.indexedRangeIds(holder, address(hook)).length, 1, "the governed bucket is untouched");
+        (uint256 live, uint256 filed) = meta.coverage(holder);
+        assertEq(live, 1, "hostile bucket does not change governed coverage");
+        assertEq(filed, 1);
     }
 
     /// @notice No registered PoolKey, no rows: the adapter will not guess which hook to call.
@@ -708,5 +712,36 @@ contract FablesSickleRangesMetaBalanceAdapterTest is Test {
         (live, filed) = meta.coverage(holder);
         assertEq(filed, 2, "filed");
         assertEq(live, 2, "and live");
+    }
+
+    /// @notice A bucket one past the cap, every range live: valuation reads exactly the first {MAX_RANGES}, and
+    ///         coverage must say so (`live < filed`) instead of reporting the truncated prefix as complete. A full
+    ///         window of live ranges in one governed pool (the worst a dust flood can do: each range is valued by
+    ///         its own pool's instance only) stays inside the gas budget the cap is chosen for.
+    function test_capBoundsGovernedHookWalkAndCoverage() public {
+        address crowded = makeAddr("crowded");
+        uint256 cap = meta.MAX_RANGES();
+        FablesRangeIndex.Entry[] memory entries = new FablesRangeIndex.Entry[](cap + 1);
+        FablesRangeState memory st;
+        st.totalShares = LIQUIDITY;
+        for (uint256 i; i < entries.length; ++i) {
+            uint256 id = uint256(keccak256(abi.encode(i, "cap-range")));
+            hook.setRange(id, key, TICK_LOWER, TICK_UPPER, true);
+            hook.setRangeState(id, st);
+            hook.setBalance(crowded, id, LIQUIDITY);
+            entries[i] = FablesRangeIndex.Entry({hook: address(hook), rangeId: id});
+        }
+        index.index(crowded, entries);
+
+        (uint256 live, uint256 filed) = meta.coverage(crowded);
+        assertEq(live, cap, "only the window is live-checked");
+        assertEq(filed, cap + 1, "the range past the window is counted, so the gap is visible");
+
+        uint256 startGas = gasleft();
+        INAVCalculator.PositionBalance[] memory rows = _rows(crowded);
+        uint256 used = startGas - gasleft();
+        emit log_named_uint("gas for one instance x MAX_RANGES live ranges", used);
+        assertGt(rows.length, 0, "bounded adapter read remains usable");
+        assertLt(used, 12_000_000, "a full window must leave the NAV read room under the eth_call gas cap");
     }
 }

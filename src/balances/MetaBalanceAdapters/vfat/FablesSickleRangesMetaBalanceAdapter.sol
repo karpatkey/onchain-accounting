@@ -124,6 +124,16 @@ import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRa
 contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions {
     using V4StateLibrary for IExtsload;
 
+    /// @notice Maximum filed ranges examined per holder in each governed hook's bucket, and the window
+    ///         {coverage} live-checks.
+    /// @dev Shares are transferable, so anyone can gift dust in real ranges to a tracked Sickle and file them;
+    ///      live entries cannot be pruned. Uncapped, that is a NAV-read DoS. A full window of live ranges in one
+    ///      governed pool measured ~7.7M gas at 64 and ~19.8M at 128 on the unit-test mocks, so 64 keeps a flooded read inside the
+    ///      same budget as the V4 sibling's {UniswapV4SicklePoolsMetaBalanceAdapter.MAX_POSITIONS} (a whole fund
+    ///      NAV read costs 24-30M on 4663 against ~50M `eth_call` caps). Real books are far below it: 3 live ranges
+    ///      on the largest Fables holder at port time (block 90,186,157).
+    uint256 public constant MAX_RANGES = 64;
+
     /// @notice ERC-7528 convention for ETH address representation — what the NAV registers native ether under.
     address public constant NATIVE_ADDRESS = address(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
 
@@ -216,14 +226,39 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ///           rangeId it will hold is known at quote time. Assert every rangeId in the executed plan is
     ///           filed.
     ///
-    /// @param holder The address holding the shares — for a deployed portfolio, the Sickle, not the Safe. Does
-    ///        NOT walk the Sickle indirection itself; pass {SickleHeldPositions.sickleOf} if that is what you
-    ///        want to measure.
-    /// @return live Filed entries that still carry a balance.
-    /// @return filed Filed entries in total, live or stale.
+    ///      Only governed hooks' buckets are counted (each once), so entries a stranger files under a hostile
+    ///      hook are never probed here (the index's holder-wide `liveCount` would probe them, and can be made to
+    ///      run out of gas). `live` checks the first {MAX_RANGES} entries of each bucket, the exact window
+    ///      valuation reads; `filed` counts whole buckets. A bucket past the cap therefore reads as `live < filed`
+    ///      even when every range is live, so truncation is never mistaken for completeness. Pruning stale entries
+    ///      (permissionless) brings live ranges back inside the window.
+    ///
+    /// @param holder Address holding the shares; for a deployed portfolio, the Sickle, not the Safe.
+    /// @return live Entries inside each governed bucket's valuation window that still carry a balance.
+    /// @return filed Entries filed in the governed buckets in total, live or stale, inside the window or not.
     function coverage(address holder) external view returns (uint256 live, uint256 filed) {
-        live = RANGE_INDEX.liveCount(holder);
-        filed = RANGE_INDEX.indexedCount(holder);
+        bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
+        address[] memory hooks = new address[](instances.length);
+        uint256 hookCount;
+        for (uint256 i; i < instances.length; ++i) {
+            address hook = _poolHook[instances[i]];
+            if (hook == address(0)) continue;
+            bool seen;
+            for (uint256 j; j < hookCount; ++j) {
+                if (hooks[j] == hook) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (seen) continue;
+            hooks[hookCount++] = hook;
+            uint256[] memory ids = RANGE_INDEX.indexedRangeIds(holder, hook);
+            filed += ids.length;
+            uint256 n = ids.length > MAX_RANGES ? MAX_RANGES : ids.length;
+            for (uint256 k; k < n; ++k) {
+                if (IFablesHook(hook).balanceOf(holder, ids[k]) != 0) ++live;
+            }
+        }
     }
 
     /// @notice Record a pool's currencies and hook from its PoolKey preimage.
@@ -320,7 +355,7 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         ctx.positionId = _instancePositionId(instance);
 
         uint256[] memory ids = RANGE_INDEX.indexedRangeIds(holder, hook);
-        uint256 n = ids.length;
+        uint256 n = ids.length > MAX_RANGES ? MAX_RANGES : ids.length;
         // Six legs per range at most: unstaked principal x2, staked principal x2, fees x2.
         INAVCalculator.PositionBalance[] memory buf = new INAVCalculator.PositionBalance[](n * 6);
         uint256 k;

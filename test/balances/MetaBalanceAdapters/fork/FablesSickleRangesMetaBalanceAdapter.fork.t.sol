@@ -511,11 +511,17 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         );
     }
 
-    /// @notice {coverage} reports the live index's own two numbers for the vault's Sickle.
+    /// @notice {coverage} counts the live index's bucket for each governed pool's hook, for the vault's Sickle.
     /// @dev MEASURED at this block: one entry filed, and it still carries a balance. `live == filed` says
     ///      only that no filed entry has emptied — ERC-6909 has no per-holder range count anywhere on chain,
-    ///      so it says nothing about a range nobody filed.
-    function test_coverageOfTheVaultSickle() public view {
+    ///      so it says nothing about a range nobody filed. The fork harness NAV governs no instances, so the
+    ///      vault NAV's instance set for this adapter is stood in for by one mocked `getMetaInstances` answer.
+    function test_coverageOfTheVaultSickle() public {
+        vm.mockCall(
+            address(balances),
+            abi.encodeWithSignature("getMetaInstances(address)", address(meta)),
+            abi.encode(_instances())
+        );
         (uint256 live, uint256 filed) = meta.coverage(SICKLE);
         assertEq(filed, 1, "one entry filed for the Sickle");
         assertEq(live, 1, "and it still carries a balance");

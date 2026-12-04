@@ -155,6 +155,8 @@ The **plain** balance adapters to register on NAVCalculator, keyed by adapter na
 
 The **meta** balance adapters to register on NAVCalculator, keyed by adapter name, each with `enabled` plus an instance list (`instances` for address-coordinate instances, or `instancesRaw` for raw `bytes32` coordinates — e.g. Morpho marketIds / Balancer V2 poolIds; mutually exclusive). Read by `06_Configure.s.sol`, which calls `addMetaBalanceAdapter` then reconciles the instance set via `addMetaInstances`/`removeMetaInstances`.
 
+The `FablesSickleRangesMeta` entry additionally requires `poolKeys` whenever `instancesRaw` is non-empty. It is an array of `{ "currency0": "0x…", "currency1": "0x…", "fee": 3000, "tickSpacing": 60, "hooks": "0x…" }` PoolKey preimages; each key's `keccak256(abi.encode(key))` must equal exactly one configured pool id. `06_Configure` registers the preimages and checks `poolHook(poolId) == hooks != address(0)` before registering the adapter or reconciling its instances.
+
 ---
 
 ## Configuration File Format

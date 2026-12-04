@@ -3,11 +3,18 @@ pragma solidity ^0.8.28;
 
 import {BaseDeployScript} from "../utils/BaseDeployScript.sol";
 import {ConfigReader} from "../utils/ConfigReader.sol";
+import {PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {IBalances} from "../../src/balances/IBalances.sol";
 import {IBridgeEscrow} from "../../src/bridge/IBridgeEscrow.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {MANAGER} from "../../src/constants.sol";
 import {console2} from "forge-std/console2.sol";
+
+/// @dev The two members of `FablesSickleRangesMetaBalanceAdapter` this script calls.
+interface IFablesPoolKeyRegistry {
+    function registerPoolKeys(PoolKey[] calldata keys) external;
+    function poolHook(bytes32 poolId) external view returns (address);
+}
 
 /// @title Configure
 /// @notice Post-deployment configuration for NAVCalculator and BridgeEscrow, broadcast directly by the deployer EOA.
@@ -153,6 +160,7 @@ contract Configure is BaseDeployScript {
             if (deployed == address(0)) continue;
 
             bytes32[] memory desired = _readMetaInstances(meta[i]);
+            _registerAndAssertFablesPoolKeys(meta[i], deployed, desired);
             if (!IBalances(navProxy).isAdapterRegistered(deployed)) {
                 (bool ok, bytes memory data) = navProxy.call(
                     abi.encodeWithSignature("addMetaBalanceAdapter(address,bytes32[])", deployed, desired)
@@ -413,6 +421,48 @@ contract Configure is BaseDeployScript {
         }
         for (uint256 i = 0; i < raw.length; i++) {
             instances[addrs.length + i] = raw[i];
+        }
+    }
+
+    /// @dev Register exact PoolKey preimages for every governed Fables pool before NAV activation. A missing,
+    ///      extra, or mismatched key is a configuration error; the adapter otherwise silently omits that instance.
+    function _registerAndAssertFablesPoolKeys(string memory adapterName, address deployed, bytes32[] memory desired)
+        private
+    {
+        if (keccak256(bytes(adapterName)) != keccak256("FablesSickleRangesMeta")) return;
+
+        PoolKey[] memory keys =
+            ConfigReader.readAdapterPoolKeys(vm, currentChainId, "navMetaBalanceAdapters", adapterName);
+        require(keys.length == desired.length, "Fables PoolKeys must cover every governed instance");
+
+        for (uint256 i; i < keys.length; ++i) {
+            bytes32 poolId = keccak256(abi.encode(keys[i]));
+            bool governed;
+            for (uint256 j; j < desired.length; ++j) {
+                if (desired[j] == poolId) {
+                    governed = true;
+                    break;
+                }
+            }
+            require(governed, "Fables PoolKey is not a governed instance");
+            require(keys[i].hooks != address(0), "Fables expected hook cannot be zero");
+        }
+        for (uint256 i; i < desired.length; ++i) {
+            bool configured;
+            for (uint256 j; j < keys.length; ++j) {
+                if (desired[i] == keccak256(abi.encode(keys[j]))) {
+                    configured = true;
+                    break;
+                }
+            }
+            require(configured, "Fables governed instance has no configured PoolKey");
+        }
+
+        IFablesPoolKeyRegistry registry = IFablesPoolKeyRegistry(deployed);
+        registry.registerPoolKeys(keys);
+        for (uint256 i; i < keys.length; ++i) {
+            bytes32 poolId = keccak256(abi.encode(keys[i]));
+            require(registry.poolHook(poolId) == keys[i].hooks, "Fables pool hook does not match configured PoolKey");
         }
     }
 

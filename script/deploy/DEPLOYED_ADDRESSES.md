@@ -4,7 +4,7 @@ Canonical deployed-address reference for the Onchain Accounting System (NAV). Th
 
 Deployed across **25 chains**: 8 fully configured (custom price feeds + balance adapters) + 17 with the NAV implementation + proxy only.
 
-- **Roles (current, 2026-10-09 — PR #338 timelock handoff complete):** on all 25 chains `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` and the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. Step list: `script/deploy/PR338_EXECUTION_SHEET.md`; tx record: `script/deploy/PR338_DEPLOY_LOG.md`.
+- **Roles (current, 2026-10-09 — PR #338 timelock handoff complete):** on all 25 chains `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` and the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. The PR #338 step list and per-transaction log were removed after the migration completed (last present at commit `40ab9caf`).
 - **Bridge:** deployed-but-dormant — only the `BridgeEscrow` implementation is deployed (no proxy, adapters, or wiring).
 - **Polygon zkEVM is intentionally excluded** — the network is being sunset by Polygon, so the system is not deployed there.
 
@@ -23,8 +23,8 @@ stack. Consumers must move to `0x54EaD2A1…`.
 every meta balance adapter did (the shared `MetaBalanceAdapter` base changed), and 17 wallet-yield meta adapters
 were added. Superseded (still on-chain, unused): implementation `0x40e4134849308d53F85A8B685324E2189b13ff7D`,
 PriceFeedLib `0x713e69954e11c2eD19dBB84950674D6a68DBfebc`, NAVRegistryLib
-`0x55b6AA29D296Eb2Ee0e7b76686eaA2e479CA3511`; the old meta-adapter addresses are in
-`script/config/deployments/<chainId>.pre-swap.json`. Per-transaction record: `script/deploy/PR338_DEPLOY_LOG.md`.
+`0x55b6AA29D296Eb2Ee0e7b76686eaA2e479CA3511`; the old meta-adapter addresses were in
+the `script/config/deployments/<chainId>.pre-swap.json` sidecars, removed after the migration (last present at commit `40ab9caf`).
 The throwaway 1/1 ops Safe `0xEEd8dC3c034Be12ff66646cCaAf07D35C43E8AA1` that executed the swaps holds no role.
 
 | Contract | Address |
@@ -81,6 +81,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `GearboxV3MarketsMeta` | `0xE338E5d4F7adF34107239D59828DEAD2fa2cfD86` | 1 |
 | `MorphoVaultsMeta` | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` | 1, 42161 |
 | `SymbioticVaultsMeta` | `0x320699dE0693d71C28f5559a68635495AdA0826c` | 1 |
+| `YoVaultsMeta` | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` | 1 |
 | `AaveSavingsWalletMeta` | `0x36A3F6424FB9AA5B1a3cDD33B2cE09C0c5035D8F` | 1 |
 | `AnkrStakedEthWalletMeta` | `0xc157f1dF063b161Ec9a89aE25aeBc6fB95b6E90e` | 1 |
 | `CoinbaseStakedEthWalletMeta` | `0x91d437752463B60103d515c16680d0a17C1c91F9` | 8453 |
@@ -99,7 +100,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with no exceptions. The address is a pure function
+Each is registered at this address on every chain listed, with one exception: `YoVaultsMeta` on chain 1 is deployed but **not yet registered** on the NAV Calculator. Its registration (`addMetaBalanceAdapter` with the yoUSD Edge instance) is pending a Security Council batch through the NAV timelock; until then it is marked † in the Ethereum table below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
 wallet-yield adapters (added 2026-09-29 by PR #338) are NAV-only too, and are confirmed identical across every chain
@@ -204,7 +205,7 @@ position manager is at a different address entirely.
 | EthenaCooldown | `0x3F12f2baf245eeF00F6b0C5C2173Df990FFBa796` |
 | EthenaSavingsWalletMeta ★ | `0x51970009da25B52048ACBBB850B11aa198bdC64B` |
 | EtherFiStakedEthWalletMeta ★ | `0x8a6fde256DD9B262596A22BC4a6c8292Fc3a5D65` |
-| EtherFiWithdrawalQueueAssisted | `0x5c5c1A98CdF07c9D9B4664933AF98a30e36F3618` |
+| EtherFiWithdrawalQueueAssisted | `0xd074FAf8D8f2909BE3E6D51c219916065c5d870A` |
 | EulerVaultsMeta ★ | `0x331566e8F7b48Fa683fE865403Cf4311b50A7710` |
 | FluidFTokensMeta ★ | `0xb1a03cDD28cAA91f409C417C9f56ab53bc9d7ae9` |
 | FluidVaultsMeta ☆ | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` |
@@ -218,7 +219,7 @@ position manager is at a different address entirely.
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` |
 | MorphoMarketsMeta ☆ | `0x08e590BcFc753fC6383aFE327253558C962D3EB6` |
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
-| NexusMutualStakingPoolsAssisted | `0x25Be749999683381703c7346462503a5EFFFd184` |
+| NexusMutualStakingPoolsAssisted | `0x535861D4f3AE8eC84d0aEd11134fF5F992b47F8D` |
 | NexusMutualVaultsWalletMeta ★ | `0xeA71c3af5127f7fC0F791FE0bFfF9826Ea589060` |
 | PolygonStakingMeta | `0x905c04819dd4DB75590663658B7cd635aD67B151` |
 | RenzoRestakedEthWalletMeta ★ | `0x9145A559108426e1eA429A2A6441e2A875f069ec` |
@@ -229,11 +230,12 @@ position manager is at a different address entirely.
 | SparkSavingsWalletMeta ★ | `0xd848BE8B5f580C7F8a7f93256DD218cf06CAcd3f` |
 | StaderStakedEthWalletMeta ★ | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` |
 | StaderWithdrawalQueue | `0xCB975897AfA295C8fAEB0C33B333C77B95195094` |
-| StakeWiseV3ExitQueueAssisted | `0x83375fDE808F6388c85fC0A1dA86a69492a20798` |
+| StakeWiseV3ExitQueueAssisted | `0x662F43D46b10D57C5F1970684BD0e35CD3e5DFa7` |
 | StakeWiseV3OsTokenWalletMeta ★ | `0x818dD183121641B09752891bB7E971b0FE29e101` |
 | StakeWiseV3VaultsMeta | `0xE97bE4B11EE8D65A123dD99bDdec7a4fDcA6359E` |
 | SymbioticVaultsMeta ★ | `0x320699dE0693d71C28f5559a68635495AdA0826c` |
 | UniswapV3PoolsMeta ☆ | `0x2F7e8f78FD8EE977F6D53752b03A79c77012Ba52` |
+| YoVaultsMeta ★ † | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` |
 
 ### Optimism (10)
 
@@ -287,7 +289,7 @@ position manager is at a different address entirely.
 | LidoStakedEthWalletMeta ★ | `0x7ED4F12798ea3f26AE02a6521eE84702CE5f8f90` |
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` |
 | SkySavingsWalletMeta ★ | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` |
-| StakeWiseV3ExitQueueAssisted | `0xE1e163663961237C0955b665188864f0fD281020` |
+| StakeWiseV3ExitQueueAssisted | `0x6E23b1f1447c95E50e06c0F40C64F3f7ff717Eea` |
 | StakeWiseV3OsTokenWalletMeta ★ | `0x818dD183121641B09752891bB7E971b0FE29e101` |
 | StakeWiseV3VaultsMeta | `0x04f7a5Faaa9da0a163814e8C30ED7435F159A8eC` |
 | UniswapV3PoolsMeta ☆ | `0xaC47D9Cbe8B3EDc9c9d1a6c8092054299bBC1adE` |
@@ -319,19 +321,25 @@ Delegatecall action modules for the assisted adapters. They are **not** register
 the owner Safe delegatecalls them, so the adapter sees `msg.sender = Safe`. Recorded at the top level of
 `script/config/deployments/<chainId>.json`, not under `balanceAdapters`.
 
+**ADR 0030 redeploy (2026-11-04):** the assisted adapters and these Assistants were redeployed with the keeper path
+(`submitFor` / `removeFor` / `evict` / `previewPositions`). The new adapters are registered on the NAV only when the
+ADR 0030 swap (one timelocked Council operation: remove old + add new) executes; until then the NAV still reads the
+previous ones, which are recorded under `retiredAssistedAdapters` in `deployments/{1,100}.json`. Positions must be
+opened through the NEW Assistants only after that swap.
+
 ### Ethereum (1)
 
 | Assistant | Address |
 | --- | --- |
-| EtherFiWithdrawalQueueAssistant | `0x03663a1BC7adf766a98421c5C1C1E4E01d45c476` |
-| NexusMutualStakingPoolsAssistant | `0xC528664DA4B972cCc6c39649da1388a1e756bf91` |
-| StakeWiseV3ExitQueueAssistant | `0x28bA4320CF3936964268C82F198CAB0626b7d1aD` |
+| EtherFiWithdrawalQueueAssistant | `0xD2EA372e6c1bA08cE3d20F4Ce69d68f13E1F92c4` |
+| NexusMutualStakingPoolsAssistant | `0x35cd6EA4e28001FCA5E718De1D1c70Ac3A79E3DE` |
+| StakeWiseV3ExitQueueAssistant | `0xc020E93CA7BFB23E63aDeE13b2bB97ABc78db13d` |
 
 ### Gnosis (100)
 
 | Assistant | Address |
 | --- | --- |
-| StakeWiseV3ExitQueueAssistant | `0xB111B929f443Fd48bD40a6e1e4E064a878096B6C` |
+| StakeWiseV3ExitQueueAssistant | `0xF044b3C75DA32b3D5C6e31a911E420CBC97A546a` |
 
 ## Custom price feeds (per chain)
 

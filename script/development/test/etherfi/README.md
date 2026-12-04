@@ -4,7 +4,7 @@
 `EtherFiWithdrawalQueueAssistedBalanceAdapter` (`src/balances/AssistedBalanceAdapters/EtherFiWithdrawalQueueAssistedBalanceAdapter.sol`). Reports the in-flight ETH owed to an account in ether.fi's withdrawal queue (eETH/weETH burned on `requestWithdraw`, ETH claimable from a `WithdrawRequestNFT`).
 
 ### Inheritance + per-chain scope (Phase 0)
-- Extends `AssistedCoordCache` and implements `IPositionDescribable` — a documented mutable-cache adapter in the **assisted balance-adapter family** ([ADR 0015](../../../../docs/decisions/0015-assisted-balance-adapter-family.md)), now **permissionless assistant-fed** ([ADR 0018](../../../../docs/decisions/0018-assistant-fed-assisted-balance-adapters.md), superseding the off-chain-agent `ASSISTANT_ROLE` base of ADR 0014). No roles and no `Ownable`: the `submit`/`remove` mutators are `msg.sender`-keyed, so a caller only touches its own set (the canonical feeder is `EtherFiWithdrawalQueueAssistant`, which the owner Safe delegatecalls so the adapter sees `msg.sender = Safe = owner`). The mutability is a per-account `tokenId` cache only; identity + all addresses are immutable.
+- Extends `AssistedCoordCache` and implements `IPositionDescribable` — a documented mutable-cache adapter in the **assisted balance-adapter family** ([ADR 0015](../../../../docs/decisions/0015-assisted-balance-adapter-family.md)), now **assistant-fed** with an ADR 0030 keeper path ([ADR 0018](../../../../docs/decisions/0018-assistant-fed-assisted-balance-adapters.md), superseding the off-chain-agent `ASSISTANT_ROLE` base of ADR 0014). No `Ownable`; the only role is the ADR 0030 keeper's `SUBMITTER_ROLE` (for `submitFor`). The owner `submit`/`remove` mutators are `msg.sender`-keyed, so a caller only touches its own set (the canonical feeder is `EtherFiWithdrawalQueueAssistant`, which the owner Safe delegatecalls so the adapter sees `msg.sender = Safe = owner`). The mutability is a per-account `tokenId` cache only; identity + all addresses are immutable.
 - **Mainnet (1) only.** ether.fi's `WithdrawRequestNFT` (`0x7d57…4E2c`) + `LiquidityPool` (`0x3088…F216`) are mainnet; ENS / ETH-Alpha / Nexus hold eETH there.
 
 ### Math branches (`_owedForToken`)
@@ -58,6 +58,10 @@ One native-ETH leg per owned cached request (all sharing one static positionId, 
 - **Debank:** does **not** surface ether.fi WQ (verified) — this adapter is net-new coverage beyond the Debank baseline.
 
 ## 9. Wiring the live dev-anvil dashboard
+> **Outdated (2026-11):** this section used the ADR 0014-era `deploy-*`/`submit-*` dev scripts, which targeted the
+> agent-fed adapters (`submitTokenIds`/`submitPositions`, since removed) and were deleted with them. Kept as a record
+> of the original verification; current adapters are fed through the ADR 0030 Assistants or the keeper (`submitFor`).
+
 ether.fi has real holders, so no seeding — the submit helper plays the agent (submits the real holder's real tokenId).
 ```bash
 bash script/development/anvil/start-forks.sh 1

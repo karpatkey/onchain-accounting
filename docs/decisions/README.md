@@ -43,3 +43,5 @@ Short, numbered records of *why* the codebase looks the way it does. Read these 
 | 0026 | [Adapters may report positions held by an account's vfat Sickle, admitted by a two-way check](0026-sickle-held-positions.md) | proposed |
 | 0027 | [Standalone, permissionless, ownership-validated position indexes for non-enumerable position managers](0027-ownership-validated-position-index.md) | proposed |
 | 0028 | [Calendar-gated oracles: holdover is a named policy in the custom feed (amends 0025)](0028-session-gapped-feed-holdover.md) | proposed |
+| 0029 | [Staleness flags a price, it never changes the NAV value](0029-staleness-flags-never-changes-value.md) | proposed |
+| 0030 | [Assisted adapters: keeper-fed `submitFor` + cache-free `previewPositions`](0030-assisted-adapters-keeper-submit-and-preview.md) | accepted |

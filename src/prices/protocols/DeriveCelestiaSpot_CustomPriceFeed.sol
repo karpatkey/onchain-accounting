@@ -43,7 +43,7 @@ import {OracleArgumentChecks} from "src/utils/OracleArgumentChecks.sol";
 ///
 /// @dev **Entry layout** (Rust bincode varints: a tag byte < 251 is the value; 0xfc u32, 0xfd u64, 0xfe u128, little
 ///      endian). With `o` the start of the 16-byte name:
-///      `o-18..o` constant trailer of the previous entry (HEMIBTC) ‖ `o..o+16` name, zero padded ‖ `0x01` (Some) ‖
+///      `o-18..o` the 18-byte trailer every table entry ends with ‖ `o..o+16` name, zero padded ‖ `0x01` (Some) ‖
 ///      price varint (0xfd or 0xfe), USD scaled 1e18 ‖ confidence varint = 1e18 ‖ `0xfc`+u32 t1 (the entry's own
 ///      timestamp) ‖ `0xfc`+u32 t2 (deadline, t1 + 3600) ‖ `0xfc`+u32 t3 (t1 + 180, not checked).
 ///
@@ -107,7 +107,9 @@ contract DeriveCelestiaSpot_CustomPriceFeed is ICustomPriceFeed, INavSourcedPric
     /// @notice The deadline the entry carries, in the layout of a signed spot item: `t2 = t1 + ITEM_DEADLINE`.
     uint256 public constant ITEM_DEADLINE = 3600;
 
-    /// @notice The previous currency's entry ends with these 18 bytes in every recorded batch (HEMIBTC's trailer):
+    /// @notice Every entry of the feed table ends with these 18 bytes (40 of 40 entries in each of 4 consecutive blobs
+    ///         checked), so here they mark that a table entry ends at `o`, not which one: a market listed before HYPE
+    ///         does not move them.
     ///         u64 `fd 004a4d220f000000`, u64 `fd 00a0db215d000000`.
     bytes18 public constant PREVIOUS_ENTRY_TRAILER = hex"fd004a4d220f000000fd00a0db215d000000";
 

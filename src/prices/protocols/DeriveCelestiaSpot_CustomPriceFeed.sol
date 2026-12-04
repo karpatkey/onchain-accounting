@@ -28,7 +28,8 @@ import {OracleArgumentChecks} from "src/utils/OracleArgumentChecks.sol";
 ///      this number**, and it equals none of the signed items the public API serves (it is within a few bp of
 ///      them). {update} proves, against
 ///      `VAPP.celestiaLastCommitment()`, the shares that hold the entry (the same share proof the balance adapter
-///      uses), and decodes it. So the price is bound to the bytes Derive posted to Celestia for the newest batch.
+///      uses), and decodes it. So the price is bound to the blob whose commitment VAPP stores: the newest batch's, or
+///      one VAPP's owner set with `setCelestiaAnchor`, which no pin here catches (ADR 0031, decision 2).
 ///
 /// @dev **What is not proven.** The blob is not bound to `VAPP.stateRoot()`: whether Derive's SP1 program proves that
 ///      blob equals the state transition is not public (ADR 0031, decision 2). The entry carries no signature: the batch

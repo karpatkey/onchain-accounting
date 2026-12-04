@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {AccrualKind} from "src/utils/AssetKind.sol";
 import {IPrices} from "../../src/prices/IPrices.sol";
+import {PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 
 /// @title ConfigReader
 /// @notice Utility for reading/parsing the NAV deployment configuration.
@@ -465,6 +466,46 @@ library ConfigReader {
         p = string(abi.encodePacked(base, ".constructor.", paramName));
         if (vm.keyExists(json, p)) return vm.parseJsonBytes32Array(json, p);
         return new bytes32[](0);
+    }
+
+    /// @notice Reads an adapter's `poolKeys` array of `{currency0, currency1, fee, tickSpacing, hooks}` objects.
+    ///         Looked up beside `enabled` first, then under `constructor`; empty if absent.
+    function readAdapterPoolKeys(Vm vm, uint256 chainId, string memory adapterType, string memory adapterName)
+        internal
+        view
+        returns (PoolKey[] memory keys)
+    {
+        (string memory json, string memory prefix) = _adapterFileAndPrefix(vm, chainId, adapterType);
+        string memory base = string(abi.encodePacked(prefix, ".", adapterName));
+        string memory p = string(abi.encodePacked(base, ".poolKeys"));
+        if (!vm.keyExists(json, p)) {
+            p = string(abi.encodePacked(base, ".constructor.poolKeys"));
+            if (!vm.keyExists(json, p)) return keys;
+        }
+        return decodePoolKeys(vm, json, p);
+    }
+
+    /// @notice Decodes the `poolKeys` array at `path` in `json` into {PoolKey}s.
+    /// @dev Field by field, element by element, not by ABI-decoding the whole object: `vm.parseJson` encodes an
+    ///      object's members in an order that is not the {PoolKey} field order (it was seen to differ between a
+    ///      single-file and a whole-suite run), so a struct decode can swap `hooks` and `tickSpacing` silently.
+    function decodePoolKeys(Vm vm, string memory json, string memory path)
+        internal
+        pure
+        returns (PoolKey[] memory keys)
+    {
+        keys = new PoolKey[](abi.decode(vm.parseJson(json, string.concat(path, "[*].hooks")), (address[])).length);
+        for (uint256 i; i < keys.length; ++i) {
+            string memory at = string.concat(path, "[", vm.toString(i), "].");
+            // forge-lint: disable-next-line(unsafe-typecast)
+            keys[i] = PoolKey({
+                currency0: vm.parseJsonAddress(json, string.concat(at, "currency0")),
+                currency1: vm.parseJsonAddress(json, string.concat(at, "currency1")),
+                fee: uint24(vm.parseJsonUint(json, string.concat(at, "fee"))),
+                tickSpacing: int24(vm.parseJsonInt(json, string.concat(at, "tickSpacing"))),
+                hooks: vm.parseJsonAddress(json, string.concat(at, "hooks"))
+            });
+        }
     }
 
     /// @notice Reads a uint-array adapter param (e.g. a bridge adapter's `remoteChains`). Empty if absent.

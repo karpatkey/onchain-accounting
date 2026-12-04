@@ -250,6 +250,7 @@ contract RateFeedGuardTest is Test {
     uint256 constant SYNTH_NOGUARD = 999_903;
     uint256 constant SYNTH_TOPPARAM = 999_904;
     uint256 constant SYNTH_INITPARAM = 999_905;
+    uint256 constant SYNTH_ROBINHOOD = 999_907;
     uint256 constant SYNTH_BANDONLY = 999_906;
     address constant SYNTH_FEED = 0x00000000000000000000000000000000DeaDBeef;
 
@@ -362,6 +363,28 @@ contract RateFeedGuardTest is Test {
             ret,
             abi.encodeWithSelector(
                 RateFeedGuard.RateFeedGuardMissing.selector, "TopParam", "usdToAssetChainlinkAddress"
+            ),
+            "wrong revert"
+        );
+    }
+
+    /// @notice A Robinhood-equity aggregator must be covered by the same pre-broadcast pair check as other feeds.
+    function test_wrongTickerRobinhoodEquityAggregator_revertsBeforeDeployment() public {
+        _writeSynth(
+            SYNTH_ROBINHOOD,
+            '{"RobinhoodEquity_SPY":{"enabled":true,'
+            '"constructor":{"equityUsdChainlinkAddress":"0x00000000000000000000000000000000DeaDBeeF"},'
+            '"rateFeedGuard":{"param":"equityUsdChainlinkAddress","description":"SPY / USD",'
+            '"minRate1e18":"1000000000000000000","maxRate1e18":"10000000000000000000000"}}}'
+        );
+        (bool ok, bytes memory ret) =
+            address(this).staticcall(abi.encodeWithSelector(this.exposedCheckAll.selector, SYNTH_ROBINHOOD));
+        _removeSynth(SYNTH_ROBINHOOD);
+        assertFalse(ok, "a wrong-ticker equity aggregator must fail the pair identity gate");
+        assertEq(
+            ret,
+            abi.encodeWithSelector(
+                RateFeedGuard.RateFeedPairMismatch.selector, "RobinhoodEquity_SPY", SYNTH_FEED, "SPY / USD", "USD / ARS"
             ),
             "wrong revert"
         );

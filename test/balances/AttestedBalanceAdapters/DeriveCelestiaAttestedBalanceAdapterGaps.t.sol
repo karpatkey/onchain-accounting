@@ -332,34 +332,41 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         assertEq(amount, 2 ether);
     }
 
-    /// @dev A previous record spanning more than MAX_PREVIOUS_SHARES shares (the one the record starts in included)
-    ///      is refused before any share is verified: the count follows from the indices and `recordOffset`.
+    /// @dev A previous record spanning more than MAX_PREVIOUS_SHARES shares is refused before any share is verified:
+    ///      the span follows from the indices and `recordOffset`. Exactly 96 passes the cap, whether the record starts
+    ///      on a share boundary or inside the 96th share.
     function test_previousShareCapIsNinetySix() public {
         DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 1e12), _rec(101, bob, DERIVE_A, 1e12));
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
         p.usePrevious = true;
         p.prevOffset = 0;
-        uint256 before = adapter.MAX_PREVIOUS_SHARES(); // the record starts in the 97th share
-        p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](before + 1);
+        uint256 cap = adapter.MAX_PREVIOUS_SHARES();
+        p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](cap + 1);
         for (uint256 i; i < p.shares.length; ++i) {
             p.shares[i] = b.shareProof(0);
             p.shares[i].index = i;
         }
-        // 478 payload bytes in blob share 0, 482 in each after it
-        p.recordOffset = 478 + 482 * (before - 1);
+        // 478 payload bytes in blob share 0, 482 in each after it: share `cap` starts at 478 + 482 * (cap - 1)
+        uint256 shareCapStart = 478 + 482 * (cap - 1);
+
+        // the record starts one byte into share `cap`: the previous record touches cap + 1 shares
+        p.recordOffset = shareCapStart + 1;
         _expectSubmitRevert(
             alice,
             b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, before + 1)
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, cap + 1)
         );
 
-        // one share fewer before the record: the cap passes and the share proofs are checked (these indices lie
-        // beyond the 2-share blob, so the first one past it is refused)
-        p.recordOffset -= 482;
-        bytes memory data = b.payload(p);
-        vm.expectPartialRevert(CelestiaShareProof.IndexOutOfRange.selector);
-        vm.prank(keeper);
-        adapter.submit(alice, data);
+        // exactly `cap` shares: the record starts at share `cap`'s first byte, or on the last byte of share cap - 1
+        uint256[2] memory starts = [shareCapStart, shareCapStart - 1];
+        for (uint256 i; i < starts.length; ++i) {
+            p.recordOffset = starts[i];
+            // the cap passes and the share proofs are checked (these indices lie beyond the 2-share blob)
+            bytes memory data = b.payload(p);
+            vm.expectPartialRevert(CelestiaShareProof.IndexOutOfRange.selector);
+            vm.prank(keeper);
+            adapter.submit(alice, data);
+        }
     }
 
     /// @dev The previous-record allowance needs the previous record to start in the proof's first share; otherwise

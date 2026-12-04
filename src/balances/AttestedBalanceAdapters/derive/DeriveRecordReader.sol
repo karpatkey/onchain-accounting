@@ -58,15 +58,15 @@ library DeriveRecordReader {
         // proof's first share; they count against MAX_PREVIOUS_SHARES, the rest against MAX_SHARES_PER_SUBACCOUNT.
         // Payload sizes follow from the indices (only blob share 0 has the longer header), so this runs before any
         // share is verified.
-        uint256 before;
+        uint256 before; // shares wholly before the one the record starts in
         if (p.usePrevious) {
             uint256 head = CelestiaShareProof.SHARE_SIZE - (p.shares[0].index == 0 ? _FIRST_HEADER : _CONT_HEADER);
+            uint256 cont = CelestiaShareProof.SHARE_SIZE - _CONT_HEADER;
             if (p.prevOffset >= head) revert Adapter.BadBoundary(p.subaccountId);
-            if (p.recordOffset >= head) {
-                before = 1 + (p.recordOffset - head) / (CelestiaShareProof.SHARE_SIZE - _CONT_HEADER);
-            }
-            // `before` shares plus the one the record starts in: the most the previous record can span.
-            if (before >= MAX_PREVIOUS_SHARES) revert Adapter.TooManyShares(p.subaccountId, k);
+            if (p.recordOffset >= head) before = 1 + (p.recordOffset - head) / cont;
+            // The previous record's last byte is at `recordOffset - 1`; it spans the shares up to that byte's.
+            uint256 last = p.recordOffset <= head ? 0 : 1 + (p.recordOffset - 1 - head) / cont;
+            if (last >= MAX_PREVIOUS_SHARES) revert Adapter.TooManyShares(p.subaccountId, k);
         }
         // A record starting past the given shares (before >= k) is refused by the decode (Truncated).
         if (k > before + MAX_SHARES_PER_SUBACCOUNT) revert Adapter.TooManyShares(p.subaccountId, k);

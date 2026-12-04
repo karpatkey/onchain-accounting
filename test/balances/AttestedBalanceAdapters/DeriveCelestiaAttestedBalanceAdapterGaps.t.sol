@@ -9,6 +9,7 @@ import {
     DeriveCelestiaAttestedBalanceAdapter
 } from "src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol";
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
+import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 import {Mock_ERC20} from "test/mocks/tokens.sol";
 
 /// @notice Guards for lines of the Derive contracts that none of the adapter's own tests pins. Each test below
@@ -303,6 +304,72 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         _bigRecordBlob(n33);
         _expectSubmitRevert(
             alice, refused, abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, 33)
+        );
+    }
+
+    /// @dev A record last in its section is framed by the previous record, which may be anyone's and large. Its
+    ///      shares count against MAX_PREVIOUS_SHARES, not against the record's own 32: bob's record of about 40
+    ///      shares frames alice's one-share record (refused with TooManyShares before the split).
+    function test_previousRecordBeyondThirtyTwoSharesFramesTheLastRecord() public {
+        vm.pauseGasMetering();
+        DeriveBlobBuilder.Coll[] memory coll = new DeriveBlobBuilder.Coll[](620);
+        coll[0] = DeriveBlobBuilder.Coll(DERIVE_A, 1e12);
+        for (uint256 i = 1; i < coll.length; ++i) {
+            coll[i] = DeriveBlobBuilder.Coll(address(uint160(0xE000 + i)), 0);
+        }
+        DeriveBlobBuilder.Rec[] memory recs = new DeriveBlobBuilder.Rec[](2);
+        recs[0] = _recWith(100, bob, coll, _noOpts());
+        recs[1] = _rec(101, alice, DERIVE_A, 2e12);
+        DeriveBlobBuilder.Blob memory b = DeriveBlobBuilder.build(recs);
+        vapp.setCommitment(b.commitment);
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(1, 101, true);
+        assertGt(p.shares.length, adapter.MAX_SHARES_PER_SUBACCOUNT(), "fixture: framing needs more than 32 shares");
+        bytes memory data = b.payload(p);
+        vm.resumeGasMetering();
+
+        _submit(alice, data);
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 2 ether);
+    }
+
+    /// @dev A previous record spanning more than MAX_PREVIOUS_SHARES shares (the one the record starts in included)
+    ///      is refused before any share is verified: the count follows from the indices and `recordOffset`.
+    function test_previousShareCapIsNinetySix() public {
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 1e12), _rec(101, bob, DERIVE_A, 1e12));
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
+        p.usePrevious = true;
+        p.prevOffset = 0;
+        uint256 before = adapter.MAX_PREVIOUS_SHARES(); // the record starts in the 97th share
+        p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](before + 1);
+        for (uint256 i; i < p.shares.length; ++i) {
+            p.shares[i] = b.shareProof(0);
+            p.shares[i].index = i;
+        }
+        // 478 payload bytes in blob share 0, 482 in each after it
+        p.recordOffset = 478 + 482 * (before - 1);
+        _expectSubmitRevert(
+            alice,
+            b.payload(p),
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, before + 1)
+        );
+
+        // one share fewer before the record: the cap passes and the share proofs are checked (these indices lie
+        // beyond the 2-share blob, so the first one past it is refused)
+        p.recordOffset -= 482;
+        bytes memory data = b.payload(p);
+        vm.expectPartialRevert(CelestiaShareProof.IndexOutOfRange.selector);
+        vm.prank(keeper);
+        adapter.submit(alice, data);
+    }
+
+    /// @dev The previous-record allowance needs the previous record to start in the proof's first share; otherwise
+    ///      leading shares could be padding that only widens the record's own 32. Refused as BadBoundary.
+    function test_previousRecordMustStartInFirstShare() public {
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 1e12), _rec(101, bob, DERIVE_A, 1e12));
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(1, 101, true);
+        p.prevOffset += 478;
+        _expectSubmitRevert(
+            bob, b.payload(p), abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.BadBoundary.selector, 101)
         );
     }
 

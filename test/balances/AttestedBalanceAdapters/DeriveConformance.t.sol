@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {etchDeriveRecordReader} from "test/balances/AttestedBalanceAdapters/derive/DeriveLibs.sol";
 import {AttestedAdapterConformance} from "test/balances/AttestedBalanceAdapters/AttestedAdapterConformance.sol";
 import {DeriveBlobBuilder} from "test/balances/AttestedBalanceAdapters/derive/DeriveBlobBuilder.sol";
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
@@ -55,6 +56,7 @@ contract DeriveConformanceTest is AttestedAdapterConformance {
     Mock_ERC20 internal tokenB;
 
     function _deployMember(address admin_) internal override returns (AttestedValueCache) {
+        etchDeriveRecordReader(vm);
         vapp = new MockDeriveVapp();
         tokenA = new Mock_ERC20("A", 18);
         tokenB = new Mock_ERC20("B", 18);

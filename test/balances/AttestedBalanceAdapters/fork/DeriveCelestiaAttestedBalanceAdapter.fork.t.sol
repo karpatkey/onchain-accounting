@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {etchDeriveRecordReader} from "test/balances/AttestedBalanceAdapters/derive/DeriveLibs.sol";
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.sol";
 import {
     DeriveCelestiaAttestedBalanceAdapter,
@@ -41,6 +42,7 @@ contract DeriveCelestiaAttestedBalanceAdapterForkTest is BalanceAdapterTestBase 
         json =
             vm.readFile(string.concat(vm.projectRoot(), "/test/integration/derive-celestia/fork-collateral-only.json"));
         fork = createSelectForkWithCadence(getAlchemyUrl("eth-mainnet"), vm.parseJsonUint(json, ".forkBlock"));
+        etchDeriveRecordReader(vm);
         address[] memory registered = new address[](3);
         (registered[0], registered[1], registered[2]) = (MAINNET_USDC, MAINNET_USDT, HYPE_OFT);
         balances = _deployBalancesForAdapter(registered);

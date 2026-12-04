@@ -6,7 +6,7 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
-import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
+import {DeriveRecordReader} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol";
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
 import {IPositionDescribable} from "src/balances/IPositionDescribable.sol";
@@ -91,8 +91,10 @@ interface IDeriveVerifiableApp {
 ///
 ///      **Framing is a consistency check, not a proof.** The record's offset is chosen by the submitter; the adapter
 ///      requires the next record's head right after it, or the previous record ending exactly where it starts.
-///      Framing by the previous record needs that record's shares too, and it may belong to anyone; the fund should
-///      hold two adjacent subaccount ids and touch both, so each frames the other with its own small record.
+///      Framing by the previous record needs that record's shares too, from the one it starts in (the proof's
+///      first), and it may belong to anyone and be large: its shares have their own cap ({MAX_PREVIOUS_SHARES}).
+///      The fund should still hold two adjacent subaccount ids and touch both, so each frames the other with its own
+///      small record.
 ///
 ///      Trust model and alternatives: `docs/decisions/0031-derive-celestia-attested-adapter.md`. Family: ADR 0022.
 contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
@@ -126,16 +128,21 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     // Constants & immutables
     //
 
-    /// @notice Derive's Celestia namespace (share version 0).
-    bytes29 public constant NAMESPACE = bytes29(hex"0000000000000000000000000000000000000046023b2bfb8ba6dc6fdc");
+    /// @notice Derive's Celestia namespace (share version 0). Defined in {DeriveRecordReader}, which proves against it.
+    bytes29 public constant NAMESPACE = DeriveRecordReader.NAMESPACE;
 
     /// @notice Upper bound on subaccounts per submit.
     uint256 public constant MAX_SUBACCOUNTS = 8;
 
-    /// @notice Upper bound on shares per subaccount proof. A collateral-only record fits in one or two. An option
-    ///         takes 30 to 46 bytes, so 32 shares hold a record of about 330 options; a larger record is refused by
-    ///         size ({TooManyShares}).
-    uint256 public constant MAX_SHARES_PER_SUBACCOUNT = 32;
+    /// @notice Upper bound on the shares that hold a subaccount's record, from the one it starts in; enforced in
+    ///         {DeriveRecordReader}. A collateral-only record fits in one or two. An option takes 30 to 46 bytes, so 32
+    ///         shares hold a record of about 330 options; a larger record is refused by size ({TooManyShares}).
+    uint256 public constant MAX_SHARES_PER_SUBACCOUNT = DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT;
+
+    /// @notice Upper bound on the shares a framing previous record spans (`usePrevious`), the one the record starts
+    ///         in included: about 1,150 options. That record may be anyone's; 400 options span 39 shares. Verifying
+    ///         a share costs about 15k gas.
+    uint256 public constant MAX_PREVIOUS_SHARES = DeriveRecordReader.MAX_PREVIOUS_SHARES;
 
     /// @notice Upper bound on distinct tokens cached per account.
     uint256 public constant MAX_TOKENS_PER_ACCOUNT = 8;
@@ -145,10 +152,6 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     ///         transaction, so this only bites when Derive stops posting batches: its sequencer can keep settling
     ///         trades that spend the collateral while the commitment, and so the epoch, stays put.
     uint256 public constant MAX_ATTESTATION_AGE = 30 minutes;
-
-    /// @dev Share header: namespace (29) + info byte (1), plus the sequence length (4) on a blob's first share.
-    uint256 private constant _FIRST_HEADER = 34;
-    uint256 private constant _CONT_HEADER = 30;
 
     /// @dev Derive amounts are 12-decimal fixed point.
     uint8 private constant _DERIVE_DECIMALS = 12;
@@ -334,7 +337,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         uint256 n = proofs.length;
         if (n == 0) revert EmptyPayload();
         if (n > MAX_SUBACCOUNTS) revert TooManySubaccounts(n);
-        uint256 numShares = _provenShareCount(epoch, first);
+        uint256 numShares = DeriveRecordReader.provenShareCount(epoch, first);
         book = _newBook(account);
 
         DeriveRecord.Record[] memory recs = new DeriveRecord.Record[](n);
@@ -343,7 +346,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
             SubaccountProof memory p = proofs[i];
             if (i != 0 && p.subaccountId <= proofs[i - 1].subaccountId) revert SubaccountsNotAscending(p.subaccountId);
 
-            DeriveRecord.Record memory rec = _readRecord(epoch, numShares, p);
+            DeriveRecord.Record memory rec = DeriveRecordReader.readRecord(epoch, numShares, p);
             if (rec.owner != account) revert WrongOwner(p.subaccountId, rec.owner);
             if (rec.perpCount != 0) revert PerpsNotAllowed(p.subaccountId, rec.perpCount);
             if (rec.options.length != 0 && address(PRICER) == address(0)) {
@@ -605,58 +608,6 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
 
     function _programPinned() internal view returns (bool) {
         return VAPP.programVKey() == PINNED_VKEY && VAPP.verifier() == PINNED_VERIFIER;
-    }
-
-    /// @dev Verifies the blob's first share at index 0 and returns the share count it records.
-    function _provenShareCount(bytes32 epoch, ShareProof memory first) private pure returns (uint256 numShares) {
-        if (first.index != 0) revert CelestiaShareProof.NotFirstShare();
-        numShares = CelestiaShareProof.numSharesOf(first.share);
-        bytes32 root =
-            CelestiaShareProof.commitmentOf(first.share, NAMESPACE, 0, numShares, first.nmtSiblings, first.rfcSiblings);
-        if (root != epoch) revert InvalidShareProof();
-    }
-
-    /// @dev Verifies `p`'s shares against `epoch` at their blob indices, joins their payloads, decodes the record
-    ///      and checks its framing.
-    function _readRecord(bytes32 epoch, uint256 numShares, SubaccountProof memory p)
-        private
-        pure
-        returns (DeriveRecord.Record memory rec)
-    {
-        uint256 k = p.shares.length;
-        if (k == 0 || k > MAX_SHARES_PER_SUBACCOUNT) revert TooManyShares(p.subaccountId, k);
-
-        bytes memory data = new bytes(k * (CelestiaShareProof.SHARE_SIZE - _CONT_HEADER));
-        uint256 len;
-        for (uint256 j; j < k; ++j) {
-            ShareProof memory s = p.shares[j];
-            // The index is bound by the proof below (the tree shape comes from the proven share count), so
-            // consecutive indices mean the joined payload is the blob's bytes in order.
-            if (s.index != p.shares[0].index + j) revert SharesNotContiguous(p.subaccountId);
-            bytes32 root =
-                CelestiaShareProof.commitmentOf(s.share, NAMESPACE, s.index, numShares, s.nmtSiblings, s.rfcSiblings);
-            if (root != epoch) revert InvalidShareProof();
-            // Share 0 carries the blob's length after the info byte; the others only the info byte.
-            uint256 header = s.index == 0 ? _FIRST_HEADER : _CONT_HEADER;
-            uint256 size = CelestiaShareProof.SHARE_SIZE - header; // share length checked = 512 by commitmentOf
-            bytes memory share = s.share;
-            assembly ("memory-safe") {
-                mcopy(add(add(data, 32), len), add(add(share, 32), header), size)
-            }
-            len += size;
-        }
-        assembly ("memory-safe") {
-            mstore(data, len)
-        }
-
-        rec = DeriveRecord.decode(data, p.recordOffset);
-        if (rec.subaccountId != p.subaccountId) revert WrongSubaccount(p.subaccountId, rec.subaccountId);
-        if (p.usePrevious) {
-            DeriveRecord.Record memory prev = DeriveRecord.decode(data, p.prevOffset);
-            if (prev.end != p.recordOffset || prev.subaccountId >= p.subaccountId) revert BadBoundary(p.subaccountId);
-        } else if (!DeriveRecord.isHeadAfter(data, rec.end, p.subaccountId)) {
-            revert BadBoundary(p.subaccountId);
-        }
     }
 
     /// @dev Per-token credits of one submit, in Derive's 12 decimals (the cash token's are USD). Debts are netted per

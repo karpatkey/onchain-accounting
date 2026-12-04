@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {etchDeriveRecordReader} from "test/balances/AttestedBalanceAdapters/derive/DeriveLibs.sol";
 import {UnsafeUpgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 import {LibraryPins} from "script/utils/LibraryPins.sol";
@@ -51,6 +52,7 @@ contract DeriveHypeSplitNavForkTest is TestEnvConfigurator {
         // NAVCalculator delegatecalls these at pinned CREATE2 addresses; put this tree's code there.
         vm.etch(LibraryPins.PRICE_FEED_LIB, vm.deployCode("PriceFeedLib.sol:PriceFeedLib").code);
         vm.etch(LibraryPins.NAV_REGISTRY_LIB, vm.deployCode("NAVRegistryLib.sol:NAVRegistryLib").code);
+        etchDeriveRecordReader(vm);
 
         vm.startPrank(admin);
         nav = NAVCalculator(

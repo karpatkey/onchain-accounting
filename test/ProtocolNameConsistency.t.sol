@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {etchDeriveRecordReader} from "test/balances/AttestedBalanceAdapters/derive/DeriveLibs.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -346,6 +347,7 @@ contract ProtocolNameConsistencyTest is Test {
     }
 
     function _deriveAdapter() internal returns (DeriveCelestiaAttestedBalanceAdapter) {
+        etchDeriveRecordReader(vm);
         MockDeriveVapp vapp = new MockDeriveVapp();
         address[] memory ids = new address[](1);
         address[] memory toks = new address[](1);

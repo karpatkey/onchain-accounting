@@ -192,8 +192,10 @@ tested on real batches and on a fork of mainnet.
   under the true tree shape, so the member reads the share count from share 0 and checks each share at its stated
   index: the decoded bytes are exactly the posted ones, in order. Where the record starts within them comes from
   the prover; the member requires the next record's head after it, or the previous record ending at it. Framing
-  by the previous record needs that record's shares, and it may belong to anyone; the fund holds two adjacent
-  subaccount ids and touches both, so each frames the other.
+  by the previous record needs that record's shares, from the one it starts in, and it may belong to anyone and be
+  large (400 options span 39 shares), so those shares have their own cap (96, the boundary share included) apart
+  from the record's own 32; the fund still holds two adjacent subaccount ids and touches both, so each frames the
+  other with a small record.
 - **A submit replaces the account's whole Derive figure.** Every token the account has cached is written again,
   zero included, so a later submit that leaves a subaccount out reads that subaccount's legs as 0 instead of
   keeping them from an earlier valuation in the same batch (which, mixed with the new legs, could exceed every
@@ -214,17 +216,25 @@ tested on real batches and on a fork of mainnet.
 
 ## Implementation
 
-`src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol` with `derive/CelestiaShareProof.sol`,
-`derive/DeriveRecord.sol`, `derive/DeriveOptionPricer.sol` (+ `IDeriveOptionPricer.sol`) and
-`derive/DeriveOptionMath.sol`. The pricer's constructor is `(OptionMarket[] markets, address[] signers, CollateralSpot[]
+`src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol` with `derive/DeriveRecordReader.sol`,
+`derive/CelestiaShareProof.sol`, `derive/DeriveRecord.sol`, `derive/DeriveOptionPricer.sol` (+
+`IDeriveOptionPricer.sol`) and `derive/DeriveOptionMath.sol`. `DeriveRecordReader` is an external library (share
+proofs, record decoding and framing) split out to keep the adapter under EIP-170, as ADR 0010 did for NAVCalculator:
+the adapter is linked against it at a pinned CREATE2 address (`foundry.toml` `libraries`, `LibraryPins`,
+salt `("DeriveRecordReader", 1)`), and `LibraryPinConsistency` checks both the pin and the link. No deploy script
+covers the adapter yet; the one that does must CREATE2-deploy the library at that address (canonical factory
+`0x4e59…956C`) before the adapter, or every submit DELEGATECALLs empty code and reverts. The pricer's constructor is `(OptionMarket[] markets, address[] signers, CollateralSpot[]
 collateralSpots)`; `values(feeds, options, spotAssets)` returns the option values and the verified spots. Payload: `abi.encode(ShareProof, SubaccountProof[], bytes feeds)` with
 `feeds = abi.encode(IDeriveOptionPricer.Feeds)` (a nested `bytes`: decoding the feeds in the same tuple overflows the
 stack under via-IR). Proof builder: `script/test/derive-celestia-proof.py` (about 1 s for the newest batch: one
 Ethereum call, one Celestia block, and one signed-feeds call per priced currency). For records valued as equity (options
 or a negative balance) it also writes the signed feed items they need, collateral spots included, and an `expected`
 amount that mirrors the adapter's equity booking with a float reference of the pricer. Caps: 8
-subaccounts per submit, 32 shares per subaccount (about 330 options), 8 tokens per account, 8 option markets, 32
-feed items of each kind. Gas: a submit for subaccount 117522 (8 options, 4 expiries, 2 markets) costs about 1.02M.
+subaccounts per submit, 32 shares per subaccount record (about 330 options) plus up to 96 for a framing previous
+record (a single submit's worst case, 8 × 128 shares at about 15k gas, is near the 16.8M per-transaction cap; the
+guard submits the fund's own few subaccounts), 8 tokens per account, 8 option markets, 32
+feed items of each kind. Gas: a submit for subaccount 117522 (8 options, 4 expiries, 2 markets) costs about 1.07M
+(1.02M before `DeriveRecordReader` was split out: the DELEGATECALL copies each proof's shares across).
 Tests: the family conformance kit (`DeriveConformance.t.sol`), unit tests on synthetic blobs and signed feeds (long
 and short options on credit, covered calls and puts, a pure USDC borrow, deficits, rounding), real batches (including
 two option books priced from Derive's real signed feeds, an expired ETH series at Derive's published settlement,

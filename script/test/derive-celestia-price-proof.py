@@ -12,7 +12,7 @@ which fixes the share count) against the blob's Celestia commitment, the same on
 The layout is reverse engineered from 70 consecutive real batches (Derive publishes none); see
 docs/decisions/0031-derive-celestia-attested-adapter.md ("A HYPE price from the same batch"). Entry head, from the
 start `o` of the 16-byte name:
-  o-18 .. o     constant 18-byte trailer of the previous entry (HEMIBTC)
+  o-18 .. o     constant 18-byte trailer that every table entry ends with (here: the previous entry's)
   o    .. o+16  "HYPE" + 12 zero bytes
   o+16          0x01 (Some)
   price         bincode varint (tag 0xfd u64 or 0xfe u128), USD scaled 1e18

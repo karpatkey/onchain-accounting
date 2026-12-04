@@ -167,8 +167,9 @@ beyond Derive's own batch. The price is in every batch, not only in batches that
 - **What the blob holds.** Near its end, one oracle-feed entry per currency, sorted by a 16-byte name; the entry is
   the engine's own copy of its HYPE spot, stored in the layout of a signed spot item (price, confidence 1e18, the
   entry's timestamp and a deadline = timestamp + 3600). Layout, decoded from 70 consecutive real batches (3 Dec 2026, about 9 hours) and the batch of 30 Nov 2026 the fork test uses,
-  from the start `o` of the 16-byte name, in bincode varints: `o-18..o` the previous entry's trailer (HEMIBTC's,
-  constant: `fd 004a4d220f000000 fd 00a0db215d000000`); the name (`HYPE` + 12 zero bytes); `01` (Some); the price
+  from the start `o` of the 16-byte name, in bincode varints: `o-18..o` the previous entry's trailer (a constant
+  that ends every table entry, not HEMIBTC's alone: `fd 004a4d220f000000 fd 00a0db215d000000`); the name (`HYPE` +
+  12 zero bytes); `01` (Some); the price
   (`fe` u128 in all 70, `fd` u64 accepted), USD scaled 1e18; the confidence, always exactly 1e18; three `fc` u32
   timestamps: t1 the item's own, t2 the deadline = t1 + 3600 exactly, t3 = t1 + 180. In all 70 batches t1 is 1 to 8 s
   before the batch's proven `maxOpTimestamp`, and `maxOpTimestamp` advances 600 s per batch.

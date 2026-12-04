@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {etchDeriveRecordReader} from "test/balances/AttestedBalanceAdapters/derive/DeriveLibs.sol";
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {IPrices} from "src/prices/IPrices.sol";
@@ -51,6 +52,7 @@ contract DeriveCelestiaSpotFeedFork is TestEnvConfigurator {
         record = F.load("hype_split_123861_run.json");
         spot = F.load("spot_hype_26528462.json");
         createSelectForkWithCadence(getAlchemyUrl("eth-mainnet"), vm.parseJsonUint(record, ".forkBlock"));
+        etchDeriveRecordReader(vm);
     }
 
     function _valueOver(address[] memory adapters) internal view returns (INAVCalculator.PartialNAV memory) {

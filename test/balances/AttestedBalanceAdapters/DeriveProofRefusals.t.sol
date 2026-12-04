@@ -519,17 +519,24 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
     }
 
     /// @dev The spread is per option, not per call: two expiries whose items were published 100 s apart, each with its
-    ///      own four items within 50 s, are accepted. Derive updates expiries independently.
+    ///      own four items within 50 s, are accepted, and the second option adds its value to the first's (the pricer
+    ///      also refuses unused items, so acceptance means both expiries' items priced an option).
     function test_feedSpreadIsPerOption() public {
         uint256 live2 = LIVE + 7 days;
+        IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
+        fd.spots = _spots1(_spot(OPT_HYPE, SPOT, NOW_T - 150, DEADLINE));
+        fd.forwards = _fwds1(_fwd(OPT_HYPE, LIVE, 0, 0, NOW_T - 200, DEADLINE));
+        fd.rates = _rates1(_rate(OPT_HYPE, LIVE, NOW_T - 200, DEADLINE));
+        fd.vols = _vols1(_vol(OPT_HYPE, LIVE, NOW_T - 200, DEADLINE));
+        _submit(alice, _liveSubmitData(fd));
+        uint256 one = _cashLeg(alice);
+        assertGt(one, 0, "the first long call is worth something");
+
         DeriveBlobBuilder.Opt[] memory os = new DeriveBlobBuilder.Opt[](2);
         os[0] = _opt(OPT_HYPE, 75e8, true, 10e12, LIVE);
         os[1] = _opt(OPT_HYPE, 75e8, true, 10e12, live2);
         DeriveBlobBuilder.Rec memory r = _recWith(100, alice, _coll2(_c(DERIVE_HYPE, 1e12), _c(DERIVE_SIX, 0)), os);
         DeriveBlobBuilder.Blob memory b = _blob1(r);
-
-        IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
-        fd.spots = _spots1(_spot(OPT_HYPE, SPOT, NOW_T - 150, DEADLINE));
         fd.forwards = new IDeriveOptionPricer.ForwardFeed[](2);
         fd.forwards[0] = _fwd(OPT_HYPE, LIVE, 0, 0, NOW_T - 200, DEADLINE);
         fd.forwards[1] = _fwd(OPT_HYPE, live2, 0, 0, NOW_T - 100, DEADLINE);
@@ -541,7 +548,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         fd.vols[1] = _vol(OPT_HYPE, live2, NOW_T - 100, DEADLINE);
 
         _submit(alice, b.payload(_proofsOf(b, 1), fd));
-        assertGt(_cashLeg(alice), 0, "both long calls are valued");
+        assertGt(_cashLeg(alice), one, "the second expiry's call is valued too");
     }
 
     /// @dev Deadline: an item whose deadline is this very second is accepted; one second later it is refused, for

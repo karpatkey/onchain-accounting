@@ -208,8 +208,8 @@ tested on real batches and on a fork of mainnet.
   program with Derive, deploy a new member with the new pair, swap it on `NAVCalculator`; the Derive leg reads
   0 in between. **Monitoring** (operator, offchain): VAPP's `CelestiaHeadBootstrapped`, `VKeyRotated` and
   `RootRotated`, its proxy's `Upgraded` and `AdminChanged`, the gateway's `RouteAdded` and `RouteFrozen`, and
-  `verifier()` itself, which `setVerifier` changes without an event. The settlement guard does not settle while
-  one of these is unexplained.
+  `verifier()` itself, which `setVerifier` changes without an event. Proposed, not yet implemented: the settlement
+  guard does not settle while one of these is unexplained.
 - **The format is reverse-engineered.** A format change makes proofs fail to decode: under-report, fail loud.
 - **Share positions are proven; framing is a consistency check.** Celestia's commitment fixes a share's index only
   under the true tree shape, so the member reads the share count from share 0 and checks each share at its stated

@@ -24,7 +24,7 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
    | Hook | Implementation |
    |---|---|
    | `_liveEpoch()` | `VAPP.celestiaLastCommitment()` |
-   | `_verifyPayload(epoch, account, data)` | Refuse if VAPP's newest batch is more than 30 minutes old. Verify the blob's share 0 at index 0 and read the share count from it. For each subaccount in `data`: verify its shares against `epoch` at their stated blob indices (the subtree layout comes from the share count, never from the submitter), require at least one share (`NoShares`) and consecutive indices, decode the record; require `owner == account`, zero perps; require the records of one submit to occupy ascending, non-overlapping byte ranges of the blob (`RecordsOverlap`); require `programVKey()` and `verifier()` equal the immutable values passed to the constructor (the reviewed pair at deployment). Have the pricer value every option and the spot of every non-cash collateral asset of the subaccounts that hold options or debt from the signed feeds in `data` (decision 5), require each such subaccount's own equity to be at least 0, and book its credit-only legs; sum per token, map each Derive asset id (collateral `subId` 0 only) to its Ethereum token through an immutable table, scale 12 decimals to the token's, and return every token the records cover or the account has cached, zero included. |
+   | `_verifyPayload(epoch, account, data)` | Refuse if VAPP's newest batch is more than 30 minutes old. Verify the blob's share 0 at index 0 and read the share count from it. For each subaccount in `data`: verify its shares against `epoch` at their stated blob indices (the subtree layout comes from the share count, never from the submitter), require at least one share (`NoShares`) and consecutive indices, decode the record; require `owner == account`, zero perps; require the records of one submit to occupy ascending, non-overlapping byte ranges of the blob (`RecordsOverlap`); require `programVKey()` and `verifier()` equal the immutable values passed to the constructor (the reviewed pair at deployment). In the subaccounts that hold options or debt, have the pricer value every option and price at its signed spot every non-cash collateral balance except a positive one of an asset it has no spot for (booked whole, outside the equity), from the signed feeds in `data` (decision 5); require each such subaccount's own equity to be at least 0, and book its credit-only legs; sum per token, map each Derive asset id (collateral `subId` 0 only) to its Ethereum token through an immutable table, scale 12 decimals to the token's, and return every token the records cover or the account has cached, zero included (the base removes a cached token that comes to 0). |
    | `_isLive` | Live iff the stored epoch equals the live commitment, the batch is at most 30 minutes old by VAPP's proven `lastOpTimestamp` (the batch's `maxOpTimestamp`, an SP1 public input; the same bound refuses submits), and the program pins still hold. Measuring from the batch, not from the write, means a late first submit or a replay cannot make a stalled batch count again. |
    | `_liveValue`, `_assetLegs` | The attested amount; one `Collateral` credit leg per asset, net of options and debt. |
 
@@ -41,7 +41,8 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
 3. **Written at settlement, not per batch.** The settlement guard holds `SUBMITTER_ROLE` and, in one transaction,
    calls `submit(safe, proof)`, then `getAccountNav`, then `processRequests`. No keeper resubmits each batch.
    Between settlements the Derive leg reads 0 (stale epoch); `attestations(safe, asset)` still returns the last
-   proven value, epoch and time for dashboards.
+   proven value, epoch and time for dashboards. A token that came to 0 has no entry: the submit removed it
+   (decision 5).
 
 4. **Freshness by touching the account.** A record is readable only while it is in the newest batch (provided every
    batch posts a new blob; Before acceptance 3). Before settling, a keeper moves a dust amount between two
@@ -66,23 +67,26 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      one subaccount to another (see Before acceptance). A subaccount with only non-negative collateral and no
      options needs no price and is booked as is.
    - **Credit-only legs, in the fund's units.** The family refuses debt legs (0022, `DebtLegRejected`), so debt is
-     netted before it reaches the book, per subaccount, and the legs are worth at most the equity at the signed
-     spot: (1) every non-cash asset with a positive balance stays in its own units (a HYPE-denominated fund needs
-     HYPE legs to stay in HYPE units); (2) cash, options and every debt, a non-cash debt at spot rounded up, net
-     into the cash token; (3) if that net is negative, the subaccount's priceable non-cash legs shrink by the
-     shortfall, in record order, each by the units worth it at spot, rounded up (against the fund). A leg without
-     a spot is never shrunk, so it cannot cover a shortfall; if the priceable legs cannot, the submit reverts
-     (`NegativeEquity`). A subaccount's shortfall is taken from its own legs, never covered by another subaccount's
-     cash. Example (subaccount 122119): net cash = −3.89 + 10 × 0.2139 = −1.75 USD, so the 0.12 HYPE leg becomes
-     0.12 − 1.75 / 62.37 = 0.0919 HYPE and the cash leg 0. The NAV Calculator prices each leg at its own feed, so
-     the USD total differs from the equity by that feed's spread to Derive's spot.
+     netted before it reaches the book, per subaccount, and the spot-priced legs are worth at most the equity at the
+     signed spot: (1) every non-cash asset with a positive balance stays in its own units (a HYPE-denominated fund
+     needs HYPE legs to stay in HYPE units); (2) cash, options and every debt, a non-cash debt at spot rounded up,
+     net into the cash token; (3) if that net is negative, the subaccount's priceable non-cash legs shrink by the
+     shortfall, in record order, each by the units worth it at spot, rounded up (against the fund). Only assets with
+     a spot in the pricer are priced. A positive balance without one (e.g. USDT) is booked whole beside those legs,
+     outside the equity, and never shrunk, so it cannot cover a shortfall; if the priceable legs cannot, the submit
+     reverts (`NegativeEquity`). A subaccount's shortfall is taken from its own legs, never covered by another
+     subaccount's cash. Example (subaccount 122119): net cash = −3.89 + 10 × 0.2139 = −1.75 USD, so the 0.12 HYPE
+     leg becomes 0.12 − 1.75 / 62.37 = 0.0919 HYPE and the cash leg 0. The NAV Calculator prices each leg at its own
+     feed, so the USD total differs from the equity by that feed's spread to Derive's spot.
    - **A submit replaces the whole figure; a zero leaves no entry.** Every token the account has cached is settled
      again, as is every token the submitted records cover and the cash token whenever a subaccount was priced. A
      token that comes to 0 is removed from the cache (`_dropsZeroValues`) rather than kept as a live 0, so there is
-     no live entry a third party could clear. A value that fell to zero (within one batch only prices move)
-     replaces the earlier positive one, and a subaccount left out contributes nothing. Every subaccount that holds
-     value must therefore be in the same submit, so the 8-subaccount cap is a per-fund limit, and a partial submit
-     by any `SUBMITTER_ROLE` holder zeroes the value of the subaccounts it leaves out.
+     no live entry a third party could clear: the base runs `_beforeAdmit` on the zero, deletes the entry and emits
+     `AttestationDropped(account, asset, submitter)`. After the fund's own fresh submit, a token absent from
+     `assetsOf` is 0. A value that fell to zero (within one batch only prices move) replaces the earlier positive
+     one, and a subaccount left out contributes nothing. Every subaccount that holds value must therefore be in the
+     same submit, so the 8-subaccount cap is a per-fund limit, and a partial submit by any `SUBMITTER_ROLE` holder
+     zeroes the value of the subaccounts it leaves out.
    - **Prices.** A submit carries Derive's signed spot, forward, rate and SVI vol items, as served by
      `public/get_latest_signed_feeds`. A separate immutable contract, `DeriveOptionPricer`, verifies them, prices the
      options and returns the signed spot of each non-cash collateral asset the adapter asks for (a constructor
@@ -103,10 +107,12 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      fetches. Without a pricer the adapter keeps the earlier behaviour: a negative balance
      ({NegativeBalance}) or an option is refused.
    - **Live option:** Black-76 on Derive's SVI slice. SVI as Derive publishes it: k = ln(K / SVI_fwd), clamped to
-     ±4·sqrt(a + b·σ); w = a + b·(ρ(k − m) + sqrt((k − m)² + σ²)), capped at 144; vol = sqrt(w / SVI_refTau). Black-76
-     with F = spot + fwd_diff, τ in 365-day years, a total-vol cap of 24. A negative rate item is refused
-     (`NegativeRate`): the math would floor it at 0, which undervalues a short's liability unless Derive's mark does
-     the same, and that is unconfirmed (Before acceptance 4).
+     ±4·sqrt(a + b·σ); w = a + b·(ρ(k − m) + sqrt((k − m)² + σ²)), capped at 144; vol = sqrt(w / SVI_refTau).
+     Black-76 with F = spot + fwd_diff, τ in 365-day years, a total-vol cap of 24. The math floors a negative rate at
+     0, which sets the discount to 1, below the true e^{|r|τ}; Black-76 scales linearly with it, so the floor
+     under-values the option. A long is priced with the floor (under-report). A short priced from a negative rate
+     item is refused (`NegativeRate`): its liability would be understated, unless Derive's mark floors the rate
+     too, which is unconfirmed (Before acceptance 4).
    - **Live option in its settlement window: refused.** In the last 30 minutes (1,800 s) before expiry, Derive's
      forward blends the running settlement TWAP into its price (Lyra v2 `LyraForwardFeed`). The pricer does not
      model that blend, so it refuses a live option that close to its expiry (`InSettlementWindow`); the settlement
@@ -236,7 +242,11 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
 - **Share positions are proven; framing is a consistency check.** Celestia's commitment fixes a share's index only
   under the true tree shape, so the member reads the share count from share 0 and checks each share at its stated
   index: the decoded bytes are exactly the posted ones, in order. Where the record starts within them comes from
-  the prover; the member requires the next record's head after it, or the previous record ending at it. Framing
+  the prover; the member requires the next record's head after it, or the previous record ending at it. The
+  record's own span is at most 32 shares, counted from the share it starts in; a proof framed by the next record's
+  head may carry one more share for that head, and no proof carries more than one share past the record
+  (`TooManyShares`). The extra share admits a record that is first in its blob section, fills exactly 32 shares and
+  ends on a share boundary: it has no previous record to frame by, and its next head lies in a 33rd share. Framing
   by the previous record needs that record's shares, from the one it starts in, and it may belong to anyone and be
   large (400 options span 39 shares), so those shares have their own cap (96, the boundary share included;
   `PreviousRecordTooLarge`) apart from the record's own 32; the previous record is walked, not decoded
@@ -248,12 +258,12 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
 - **A submit replaces the account's whole Derive figure, a deliberate departure from 0022 §3.** The family's rule is
   a per-element upsert that never drops an omitted element. This member instead settles every token the account has
   cached again, and removes a token that comes to 0, so a later submit that leaves a subaccount out reads that
-  subaccount's value as 0
-  instead of keeping it from an earlier valuation in the same batch (which, mixed with the new legs, could exceed
-  every valuation). Replacing can only lower the figure. The cost: every subaccount holding value must be in one
-  submit (decision 5), and a `SUBMITTER_ROLE` holder can zero the subaccounts it leaves out until the next full
-  submit.
-- Clears stay permissionless and stale-gated (0022): anyone can zero the leg after a batch. Under-report only.
+  subaccount's value as 0 instead of keeping it from an earlier valuation in the same batch (which, mixed with the
+  new legs, could exceed every valuation). Replacing can only lower the figure. The cost: every subaccount holding
+  value must be in one submit (decision 5), and a `SUBMITTER_ROLE` holder can zero the subaccounts it leaves out
+  until the next full submit.
+- Clears stay permissionless and stale-gated (0022): anyone can remove an entry that already reads 0. The only
+  other removal is the role-gated submit's own verified zero (decision 5). Under-report only.
 - Ethereum only, where VAPP is. A fund whose shares live on another chain combines the chains offchain (decision 7);
   the Derive leg itself is still read on Ethereum.
 - Collateral assets need an Ethereum price feed, unless the fund is denominated in the same asset. Options need none:
@@ -285,11 +295,16 @@ Payload: `abi.encode(ShareProof, SubaccountProof[], bytes feeds)` with
 stack under via-IR). Proof builder: `script/test/derive-celestia-proof.py` (about 1 s for the newest batch: one
 Ethereum call, one Celestia block, and one signed-feeds call per priced currency). For records valued as equity (options
 or a negative balance) it also writes the signed feed items they need, collateral spots included, and an `expected`
-amount that mirrors the adapter's equity booking with a float reference of the pricer. It mirrors the adapter's caps
-and its settlement-window, collateral `subId` and spot-less-collateral rules, retries failed RPC calls, and refetches
-a market's feeds when its expiries' items are not within 60 s of its spot. Caps: 8
-subaccounts per submit, 32 shares per subaccount record (about 330 options) plus up to 96 for a framing previous
-record, 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas cap (16,777,216,
+amount per token that mirrors the adapter's equity booking with a float reference of the pricer; a token that comes
+to 0 is left out of `expected`, since the adapter removes it. It mirrors the adapter's caps and its collateral `subId`,
+spot-less-collateral and negative-rate rules (a negative rate item is refused only when its currency and expiry hold
+a short). Its settlement-window check refuses an option within 1,800 s plus `MAX_FEED_AGE` (300 s) of expiry,
+because the submit lands after the fetch. curl fails on an HTTP error (`-f`) and retries at most 3 times within 60 s
+(`--retry 3 --retry-max-time 60`); Celestia blocks keep their own 4-attempt loop. It refetches a currency's cached
+feeds once they are stale, and a market's feeds when its expiries' items are not within 60 s of its spot. Caps: 8
+subaccounts per submit; a subaccount record's own span of 32 shares from the one it starts in (about 330 options),
+plus one share for the next record's head; up to 96 shares for a framing previous record, the boundary share
+included; 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas cap (16,777,216,
 EIP-7825) binds before these caps. Measured 2026-12-04/05: a share of an option-dense record the submit values costs
 about 105–118k execution gas (the record is decoded), plus about 1.6 KB of calldata; a framing previous record is
 walked, not decoded (`DeriveRecord.skip`), so a submit framed by a 990-option predecessor (a 95-share proof) costs
@@ -328,7 +343,8 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    arbitrary bytes: framing at a prover-chosen offset rests on no other user being able to write the fund's owner
    address into the blob. That concerns foreign bytes; reading the fund's own record a second time at another
    offset is closed by the non-overlap rule (Consequences). Ask whether Derive's mark floors a negative rate at 0 (the
-   pricer refuses negative rate items until then).
+   pricer refuses a short option priced from a negative rate item until then; a long is priced with the floor, which
+   under-values it).
 5. Audit pass, deployment config and the settlement-guard integration.
 6. One deposit and one withdrawal of the fund's dust: record the queue-to-batch time, confirm the payout in a
    `submitBatch` transaction, and see the preflight exit 1 while each is pending, then 0. Ask Derive for a per-fund

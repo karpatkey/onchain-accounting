@@ -180,7 +180,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
             if (o.amount == 0) continue;
             if (marketOf[o.asset].optionAsset == address(0)) revert UnmappedOption(o.asset);
             uint256 mag = o.amount > 0 ? uint256(o.amount) : uint256(-o.amount);
-            uint256 num = mag * _optionPrice18(o.asset, o.subId, fb);
+            uint256 num = mag * _optionPrice18(o.asset, o.subId, o.amount < 0, fb);
             // `num` fits in uint256 (checked multiply), so num / 1e18 + 1 < 2^255 and the casts cannot wrap.
             // forge-lint: disable-next-line(unsafe-typecast)
             out[k] = o.amount > 0 ? int256(num / 1e18) : -int256((num + 1e18 - 1) / 1e18);
@@ -194,8 +194,12 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         _requireAllUsed(fb);
     }
 
-    /// @dev One option's value per unit, 1e18 USD.
-    function _optionPrice18(address asset, uint256 subId, FeedBook memory fb) private view returns (uint256) {
+    /// @dev One option's value per unit, 1e18 USD; `isShort` is the held side (a negative rate is refused for it).
+    function _optionPrice18(address asset, uint256 subId, bool isShort, FeedBook memory fb)
+        private
+        view
+        returns (uint256)
+    {
         uint256 expiry = subId & _EXPIRY_MASK;
         uint256 strike18 = ((subId >> 32) & _STRIKE_MASK) * _STRIKE_TO_WAD;
         bool isCall = (subId >> _CALL_BIT) & 1 == 1;
@@ -220,7 +224,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         if (expiry - block.timestamp < _SETTLEMENT_SAMPLES) revert InSettlementWindow(asset, expiry);
 
         _requireFresh(fw.timestamp);
-        return _livePrice18(asset, expiry, strike18, isCall, fw, fb);
+        return _livePrice18(asset, expiry, strike18, isCall, isShort, fw, fb);
     }
 
     /// @dev Black-76 value of a live option from its spot, forward, rate and vol items.
@@ -229,6 +233,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         uint256 expiry,
         uint256 strike18,
         bool isCall,
+        bool isShort,
         ForwardFeed memory fw,
         FeedBook memory fb
     ) private view returns (uint256) {
@@ -239,9 +244,11 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         fb.rateUsed[ri] = true;
         RateFeed memory rt = fb.feeds.rates[ri];
         _requireFresh(rt.timestamp);
-        // DeriveOptionMath floors a negative rate at 0, which undervalues a short's liability unless Derive's mark
-        // floors too; unconfirmed (ADR 0031, Before acceptance 4), so a negative rate is refused.
-        if (rt.rate < 0) revert NegativeRate(asset, expiry);
+        // DeriveOptionMath floors a negative rate at 0, so it discounts by 1 instead of e^{|r|τ}; the Black-76 value
+        // here scales linearly with that discount, so the floor undervalues the option. For a long that is the safe
+        // direction; for a short it undervalues the liability unless Derive's mark floors too, which is unconfirmed
+        // (ADR 0031, Before acceptance 4), so a short is refused.
+        if (rt.rate < 0 && isShort) revert NegativeRate(asset, expiry);
 
         uint256 vi = _volIndex(fb.feeds.vols, asset, expiry);
         if (vi == _NONE) revert MissingFeed(asset, expiry);

@@ -268,43 +268,115 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         vapp.setCommitment(b.commitment);
     }
 
-    /// @dev Smallest row count whose proof needs `want` shares. The proof covers the record plus 12 bytes after it;
-    ///      rows are 31 bytes, so the record's length is linear in `n` (read from a 2-row blob).
-    function _rowsForShares(uint256 want) internal returns (uint256 n) {
-        DeriveBlobBuilder.Blob memory two = _bigRecordBlob(2);
-        uint256 start = two.starts[0];
-        uint256 len2 = two.ends[0] - start;
-        for (n = 2;; ++n) {
-            uint256 last = start + len2 + 31 * (n - 2) + 12 - 1; // last byte the proof covers
-            uint256 lastShare = last < DeriveBlobBuilder.FIRST_DATA
-                ? 0
-                : 1 + (last - DeriveBlobBuilder.FIRST_DATA) / DeriveBlobBuilder.CONT_DATA;
-            if (lastShare + 1 >= want) break;
+    /// @dev Smallest row count whose record spans `want` (≥ 17) shares of its own, from share 0, where it starts, to
+    ///      the one holding its last byte. From 251 rows on the row count's varint is 3 bytes and rows are 31 bytes,
+    ///      so the record's end is linear in `n` (read from a 251-row blob, about 16 shares).
+    function _rowsForOwnShares(uint256 want) internal returns (uint256 n) {
+        DeriveBlobBuilder.Blob memory base = _bigRecordBlob(251);
+        for (n = 251;; ++n) {
+            uint256 last = base.ends[0] + 31 * (n - 251) - 1; // the record's last byte
+            if (_shareAt(last) + 1 >= want) break;
         }
-        assertEq(_bigRecordBlob(n).proof(0, 100, false).shares.length, want, "fixture: exact share count");
+        DeriveBlobBuilder.Blob memory b = _bigRecordBlob(n);
+        assertEq(_shareAt(b.starts[0]), 0, "fixture: the record starts in share 0");
+        assertEq(_shareAt(b.ends[0] - 1) + 1, want, "fixture: exact own span");
     }
 
-    /// @dev Kills M006, M007, M010 (MAX_SHARES_PER_SUBACCOUNT bound). A record of 32 shares is accepted, one of 33
-    ///      refused.
+    /// @dev The blob share holding data byte `pos`.
+    function _shareAt(uint256 pos) internal pure returns (uint256) {
+        return
+            pos < DeriveBlobBuilder.FIRST_DATA
+                ? 0
+                : 1 + (pos - DeriveBlobBuilder.FIRST_DATA) / DeriveBlobBuilder.CONT_DATA;
+    }
+
+    /// @dev The first `n` of `shares`.
+    function _firstShares(DeriveCelestiaAttestedBalanceAdapter.ShareProof[] memory shares, uint256 n)
+        internal
+        pure
+        returns (DeriveCelestiaAttestedBalanceAdapter.ShareProof[] memory out)
+    {
+        out = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](n);
+        for (uint256 i; i < n; ++i) {
+            out[i] = shares[i];
+        }
+    }
+
+    /// @dev Kills M006, M007, M010 (MAX_SHARES_PER_SUBACCOUNT bound). A record spanning 32 shares of its own is
+    ///      accepted (with the share after it, for the next head), one spanning 33 refused by its own span.
     function test_missing_shareCapIsThirtyTwo() public {
         vm.pauseGasMetering();
-        uint256 n32 = _rowsForShares(32);
-        uint256 n33 = _rowsForShares(33);
+        uint256 n32 = _rowsForOwnShares(32);
+        uint256 n33 = _rowsForOwnShares(33);
         DeriveBlobBuilder.Blob memory b = _bigRecordBlob(n33);
-        bytes memory refused = b.payload(b.proof(0, 100, false));
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
+        p.shares = _firstShares(p.shares, 33); // the record's own shares: within the pre-decode bound
+        bytes memory refused = b.payload(p);
         b = _bigRecordBlob(n32);
         bytes memory accepted = b.payload(b.proof(0, 100, false));
         vm.resumeGasMetering();
 
         _submit(alice, accepted);
         (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
-        assertEq(amount, 1 ether, "32 shares accepted");
+        assertEq(amount, 1 ether, "own span of 32 shares accepted");
 
-        // 33 shares: against the commitment of the 33-share blob
+        // own span of 33 shares: against the commitment of the 33-share blob
         _bigRecordBlob(n33);
         _expectSubmitRevert(
             alice, refused, abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, 33)
         );
+    }
+
+    /// @dev A record first in its section has no previous record to frame by. When its own 32 shares end exactly on
+    ///      a share boundary, the next record's head is in a 33rd share, and the proof carrying it is accepted.
+    function test_ownThirtyTwoSharesEndingOnABoundaryFramedByTheNextHead() public {
+        vm.pauseGasMetering();
+        uint256 boundary = DeriveBlobBuilder.FIRST_DATA + 31 * DeriveBlobBuilder.CONT_DATA; // share 31's payload end
+        // Baseline at 251 rows: from there on the row count's varint is 3 bytes, so the end grows by 31 per row.
+        uint256 end251 = _bigRecordBlob(251).ends[0];
+        assertEq((boundary - end251) % 31, 0, "fixture: 31-byte rows reach the boundary");
+        DeriveBlobBuilder.Blob memory b = _bigRecordBlob(251 + (boundary - end251) / 31);
+        assertEq(b.ends[0], boundary, "fixture: the record ends on a share boundary");
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
+        assertEq(p.shares.length, 33, "fixture: the next head is in a 33rd share");
+        bytes memory data = b.payload(p);
+        vm.resumeGasMetering();
+
+        _submit(alice, data);
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 1 ether);
+    }
+
+    /// @dev A proof may carry one share past the record's last one (for the next head), not two.
+    function test_twoSharesPastTheRecordRefused() public {
+        DeriveBlobBuilder.Coll[] memory coll = new DeriveBlobBuilder.Coll[](40);
+        coll[0] = DeriveBlobBuilder.Coll(DERIVE_A, 1e12);
+        for (uint256 i = 1; i < coll.length; ++i) {
+            coll[i] = DeriveBlobBuilder.Coll(address(uint160(0xE000 + i)), 0);
+        }
+        DeriveBlobBuilder.Rec[] memory recs = new DeriveBlobBuilder.Rec[](2);
+        recs[0] = _rec(100, alice, DERIVE_A, 2e12);
+        recs[1] = _recWith(101, bob, coll, _noOpts());
+        DeriveBlobBuilder.Blob memory b = DeriveBlobBuilder.build(recs);
+        vapp.setCommitment(b.commitment);
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
+        assertEq(p.shares.length, 1, "fixture: the record and the next head are in share 0");
+        assertGt(b.shares.length, 2, "fixture: the blob has two shares past the record's");
+
+        p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](3);
+        for (uint256 i; i < 3; ++i) {
+            p.shares[i] = b.shareProof(i);
+        }
+        _expectSubmitRevert(
+            alice,
+            b.payload(p),
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, 3)
+        );
+
+        p.shares = _firstShares(p.shares, 2); // one share past: accepted
+        _submit(alice, b.payload(p));
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 2 ether);
     }
 
     /// @dev A record last in its section is framed by the previous record, which may be anyone's and large. Its

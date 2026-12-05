@@ -148,10 +148,14 @@ contract DeriveConformanceTest is AttestedAdapterConformance {
         vapp.setCommitment(keccak256("next-batch"));
     }
 
+    function _replacesWholeFigure() internal pure override returns (bool) {
+        return true;
+    }
+
     /// @notice Derive replaces the account's whole figure on each submit (ADR 0031), so the kit's upsert rule does not
-    ///         apply: a submit that omits a cached asset removes it, which can only lower the figure. Before this
-    ///         override the kit test passed here only because the omitted asset stayed cached as a live 0.
-    function test_conformance_submitOmittingAnAssetDoesNotSuppressIt() public override {
+    ///         apply (it skips that test): a submit that omits a cached asset removes it, which can only lower the
+    ///         figure.
+    function test_conformance_submitOmittingAnAssetRemovesIt() public {
         (bytes memory first, address[] memory firstAssets,) = _validPayload(alice);
         _submit(alice, first);
         (bytes memory second, address[] memory secondAssets, uint256[] memory secondValues) = _secondValidPayload(alice);

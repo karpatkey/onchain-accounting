@@ -124,9 +124,9 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
 
     /// @notice The consecutive shares that hold one subaccount record, plus where the record starts in their payload.
     /// @param recordOffset Offset of the record in the concatenated share payloads (share headers stripped).
-    /// @param usePrevious  Frame the record by the previous record ending at `recordOffset` (decoded from
-    ///                     `prevOffset`) instead of by the next record's head. Needed when the record is the last in
-    ///                     its section.
+    /// @param usePrevious  Frame the record by the previous record ending at `recordOffset` (walked from `prevOffset`
+    ///                     for its id and end, not decoded) instead of by the next record's head. Needed when the
+    ///                     record is the last in its section.
     struct SubaccountProof {
         uint256 subaccountId;
         uint256 recordOffset;
@@ -146,8 +146,9 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     ///         bounds the subaccounts holding value a fund can have read.
     uint256 public constant MAX_SUBACCOUNTS = 8;
 
-    /// @notice Upper bound on the shares that hold a subaccount's record, from the one it starts in; enforced in
-    ///         {DeriveRecordReader}. A collateral-only record fits in one or two. An option takes 30 to 46 bytes, so 32
+    /// @notice Upper bound on the shares that hold a subaccount's record, from the one it starts in to the one holding
+    ///         its last byte; enforced in {DeriveRecordReader}. A proof may carry one share past them, for the next
+    ///         record's head. A collateral-only record fits in one or two. An option takes 30 to 46 bytes, so 32
     ///         shares hold a record of about 330 options; a larger record is refused by size ({TooManyShares}).
     uint256 public constant MAX_SHARES_PER_SUBACCOUNT = DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT;
 

@@ -710,14 +710,21 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
             alice, b.payload(ps), DeriveCelestiaAttestedBalanceAdapter.TooManySubaccounts.selector, "9 subaccounts"
         );
 
-        // MAX_SHARES_PER_SUBACCOUNT + 1 shares in one proof
+        // MAX_SHARES_PER_SUBACCOUNT + 2 shares in one proof: refused before any share is verified (one share past
+        // the record's own may carry the next head, so + 1 gets as far as the share proofs)
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
-        p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](maxShares + 1);
-        for (uint256 i; i < p.shares.length; ++i) {
-            p.shares[i] = b.shareProof(0);
-            p.shares[i].index = i;
+        for (uint256 n = maxShares + 2; n > maxShares; --n) {
+            p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](n);
+            for (uint256 i; i < n; ++i) {
+                p.shares[i] = b.shareProof(0);
+                p.shares[i].index = i;
+            }
+            if (n == maxShares + 2) {
+                _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, "34 shares");
+            } else {
+                _refused(alice, b.payload(p), CelestiaShareProof.IndexOutOfRange.selector, "33 forged shares");
+            }
         }
-        _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, "33 shares");
     }
 
     /// @dev Blob of bob's one-row record 100, then alice's record 101 of `rows` collateral rows (one real, the rest

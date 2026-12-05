@@ -1306,24 +1306,45 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         assertEq(_cashLeg(alice), 0);
     }
 
-    /// @dev The math floors a negative rate at 0; until Derive confirms its mark does the same, the pricer refuses it.
-    function test_revert_negativeRate() public {
+    /// @dev Live HYPE feeds whose rate item is `rate`.
+    function _liveFeedsWithRate(int256 rate) internal view returns (bytes memory) {
         IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
         fd.spots = _spots1(_spot(OPT_HYPE, SPOT, NOW_T, DEADLINE));
         fd.forwards = _fwds1(_fwd(OPT_HYPE, LIVE, 0, 0, NOW_T, DEADLINE));
         IDeriveOptionPricer.RateFeed memory rt = _rate(OPT_HYPE, LIVE, NOW_T, DEADLINE);
-        rt.rate = -1;
+        rt.rate = rate;
         rt.signatures = _signBy(KEY_1, KEY_2, _rateDigest(rt));
         fd.rates = _rates1(rt);
         fd.vols = _vols1(_vol(OPT_HYPE, LIVE, NOW_T, DEADLINE));
+        return abi.encode(fd);
+    }
 
-        DeriveRecord.Option[] memory one = new DeriveRecord.Option[](1);
+    /// @dev One live HYPE 75-call of `amount` (negative = short).
+    function _liveCall(int256 amount) internal pure returns (DeriveRecord.Option[] memory one) {
+        one = new DeriveRecord.Option[](1);
         one[0] = DeriveRecord.Option({
-            asset: OPT_HYPE, subId: DeriveBlobBuilder.optionSubId(LIVE, 75e8, true), amount: -10e12
+            asset: OPT_HYPE, subId: DeriveBlobBuilder.optionSubId(LIVE, 75e8, true), amount: amount
         });
+    }
+
+    /// @dev The math floors a negative rate at 0, which undervalues a short's liability unless Derive's mark floors
+    ///      too; until Derive confirms it does, the pricer refuses a short with one.
+    function test_revert_negativeRate() public {
         IDeriveOptionPricer pricer = adapter.PRICER();
+        bytes memory feeds = _liveFeedsWithRate(-1);
+        DeriveRecord.Option[] memory short = _liveCall(-10e12);
         vm.expectRevert(abi.encodeWithSelector(IDeriveOptionPricer.NegativeRate.selector, OPT_HYPE, LIVE));
-        pricer.values(abi.encode(fd), one, new address[](0));
+        pricer.values(feeds, short, new address[](0));
+    }
+
+    /// @dev A long is priced with a negative rate floored at 0: the discount is 1, below e^{|r|τ}, so it is
+    ///      undervalued, the safe direction. Its value equals the value at a rate of 0.
+    function test_negativeRate_longPricedAtZeroRate() public {
+        IDeriveOptionPricer pricer = adapter.PRICER();
+        (int256[] memory atNeg,) = pricer.values(_liveFeedsWithRate(-1), _liveCall(10e12), new address[](0));
+        (int256[] memory atZero,) = pricer.values(_liveFeedsWithRate(0), _liveCall(10e12), new address[](0));
+        assertGt(atZero[0], 0, "fixture: the long has value");
+        assertEq(atNeg[0], atZero[0]);
     }
 
     /// @dev Long put in the money (strike 70 against 60: +10) on top of cash: it is credited to cash.

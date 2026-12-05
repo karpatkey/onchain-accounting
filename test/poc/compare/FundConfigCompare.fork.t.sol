@@ -15,6 +15,7 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {IPrices} from "src/prices/IPrices.sol";
 import {CompoundV3Module} from "poc/fundconfig/modules/CompoundV3Module.sol";
 import {MerklRewardsModule} from "poc/fundconfig/modules/MerklRewardsModule.sol";
+import {MerklRewardStore} from "poc/fundconfig/MerklRewardStore.sol";
 import {
     IMerklDistributor,
     MerklRewardsAttestedBalanceAdapter
@@ -162,6 +163,7 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
     AaveV3BorrowModule internal aaveBorrow;
     MorphoVaultModule internal morphoVaults;
     CompoundV3Module internal compound;
+    MerklRewardStore internal merklStore;
     MerklRewardsModule internal merkl;
     WalletTokenModule internal walletTokens;
     ERC4626VaultModule internal symbioticVaults;
@@ -176,7 +178,8 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         aaveBorrow = new AaveV3BorrowModule(keccak256("aave-v3-core-borrow"), AAVE_DP, AAVE_ADAPTER);
         morphoVaults = new MorphoVaultModule(MORPHO_ADAPTER, META_MORPHO_FACTORY, VAULT_V2_FACTORY);
         compound = new CompoundV3Module(keccak256("compound-v3"), COMPOUND_ADAPTER, NAV);
-        merkl = new MerklRewardsModule(keccak256("merkl-reward"), MERKL_ADAPTER, MERKL_DISTRIBUTOR);
+        merklStore = new MerklRewardStore(IMerklDistributor(MERKL_DISTRIBUTOR));
+        merkl = new MerklRewardsModule(keccak256("merkl-reward"), MERKL_ADAPTER, merklStore, 7 days);
         walletTokens = new WalletTokenModule(keccak256("wallet-token"));
         symbioticVaults = new ERC4626VaultModule(keccak256("symbiotic-vaults"), SYMBIOTIC_ADAPTER, NAV);
         registry.register(aaveSupply);
@@ -244,6 +247,7 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         vm.prank(f.safe);
         ISafeModules(f.safe).enableModule(roles);
 
+        if (f.merkl) _seedMerklStore(f.safe);
         (LeanFundReader.Leg[] memory legs, address[] memory declaredAttested, uint256 symbioticConvertGas) =
             _declareFundPositions(fc, f);
         address[] memory none = declaredAttested;
@@ -254,9 +258,10 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         console2.log("  positions declared in FundConfig", fc.positions().length);
         console2.log("  gas today getAccountNav", r.gToday);
         console2.log("  gas FundConfig fundNav (declared subset), stale", r.gFundConfig, r.fcStale ? 1 : 0);
-        // The reference NAV values unclaimed rewards; settlement excludes them until the Safe claims.
+        // Full-trust keeper submissions make the settlement leg match the attested NAV.
         int256 merklUnclaimed = f.merkl ? _adapterNavValue(f.safe, f.quote, _one(MERKL_ADAPTER)) : int256(0);
-        int256 fundLean = _logLeanComparison(fc, f.quote, r.leanStored - merklUnclaimed);
+        console2.log("  unclaimed Merkl NAV value (settlement)", merklUnclaimed);
+        int256 fundLean = _logLeanComparison(fc, f.quote, r.leanStored);
         console2.log("  gas lean over the same list, calldata / stored", r.gLeanCalldata, r.gLeanStored);
         if (symbioticConvertGas != 0) console2.log("  gas Symbiotic LiquidLane convertToAssets", symbioticConvertGas);
         console2.log("  gas lean registry scan, cached registry", r.gCached);
@@ -287,18 +292,16 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         } else if (f.safe == USD_ALPHA_SAFE) {
             int256 dustValue = _uncoveredAdapterNav(fc, f.safe, f.quote);
             console2.log("  USD Alpha undeclared adapter + wallet NAV value", dustValue);
-            console2.log("  USD Alpha unclaimed Merkl NAV value (left out of settlement)", merklUnclaimed);
             console2.log("  USD Alpha USDS blocked: no monitor, NAV value", _walletNavValue(f.safe, USDS, f.quote));
-            _assertResidualMatches(residual, dustValue + merklUnclaimed, "USD Alpha residual equals omitted value within 10 units");
+            _assertResidualMatches(residual, dustValue, "USD Alpha residual equals omitted value within 10 units");
         } else if (
             keccak256(bytes(f.name)) == keccak256("XAUt Yield")
                 || keccak256(bytes(f.name)) == keccak256("BTC Alpha")
                 || keccak256(bytes(f.name)) == keccak256("cbBTC Carry")
         ) {
             uint256 bound = keccak256(bytes(f.name)) == keccak256("cbBTC Carry") ? 1 : 2;
-            console2.log("  unclaimed Merkl NAV value (left out of settlement)", merklUnclaimed);
             assertGt(merklUnclaimed, 0, "carry fund holds unclaimed Merkl rewards at the fork block");
-            assertLe(_abs(residual - merklUnclaimed), bound, "carry residual net of unclaimed Merkl is bounded");
+            assertLe(_abs(residual), bound, "carry residual bounded by rounding");
         } else {
             _assertClose(fundLean, r.today, "fundNavLean equals today's getAccountNav");
         }
@@ -738,6 +741,29 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         return this.decodeMerklSubmit(vm.parseJsonBytes(json, ".input"));
     }
 
+    address internal constant MERKL_KEEPER = address(uint160(uint256(keccak256("merkl keeper"))));
+
+    function _seedMerklStore(address safe) internal {
+        (address[] memory users, MerklRewardsAttestedBalanceAdapter.Allocation[][] memory allocs) = _merklSubmissions();
+        vm.prank(safe);
+        merklStore.setKeeper(MERKL_KEEPER, true);
+        uint256 submitted;
+        for (uint256 i; i < users.length; ++i) {
+            if (users[i] != safe) continue;
+            for (uint256 j; j < allocs[i].length; ++j) {
+                uint256 cumulative = allocs[i][j].cumulativeAmount;
+                (uint208 claimedAmount,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(safe, allocs[i][j].token);
+                uint256 unclaimed = cumulative - claimedAmount;
+                uint256 gasBefore = gasleft();
+                vm.prank(MERKL_KEEPER);
+                merklStore.submit(safe, allocs[i][j].token, unclaimed, cumulative, allocs[i][j].proof);
+                console2.log("merkl store submit gas", gasBefore - gasleft());
+                ++submitted;
+            }
+        }
+        require(submitted != 0, "fixture holds proofs for this Safe");
+    }
+
 
     function _merklEntry(address safe, address token) internal view returns (uint256 cumulative, bytes32[] memory proof) {
         (address[] memory users, MerklRewardsAttestedBalanceAdapter.Allocation[][] memory allocs) = _merklSubmissions();
@@ -758,16 +784,44 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         vm.label(USD_ALPHA_SAFE, "USD Alpha Safe");
         walletUsdc = 5_000e6;
         deal(USDC, USD_ALPHA_SAFE, walletUsdc);
+        _seedMerklStore(USD_ALPHA_SAFE);
         (unclaimed,) = IMerklAssetsOf(MERKL_ADAPTER).getAdapterBalanceForAsset(USD_ALPHA_SAFE, USDC);
         assertGt(unclaimed, 0, "USD Alpha has unclaimed USDC rewards at the fork block");
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "unclaimed rewards are excluded from settlement NAV");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "submitted unclaimed rewards enter settlement NAV");
     }
 
-    function test_merklUnclaimedLeftOutOfSettlementAndClaimedBalanceCounted() public {
-        (FundConfig fc, bytes32 instance, uint256 walletUsdc,) = _merklUsdFund();
-        assertFalse(merkl.hasHolding(instance, USD_ALPHA_SAFE), "unclaimed rewards never block removal");
-        deal(USDC, USD_ALPHA_SAFE, walletUsdc + 1_000e6);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + 1_000e6), "claimed wallet tokens are counted");
+    function test_merklSubmissionRequiresAccountKeeperAndCapsToProof() public {
+        (FundConfig fc, bytes32 instance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
+        (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "full proven amount counted");
+
+        bytes32[] memory noProof = new bytes32[](0);
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardStore.NotKeeper.selector, USD_ALPHA_SAFE, address(this)));
+        merklStore.submit(USD_ALPHA_SAFE, USDC, unclaimed, cumulative, proof);
+
+        vm.prank(USD_ALPHA_SAFE);
+        merklStore.setKeeper(MERKL_KEEPER, true);
+        (uint208 claimedAmount,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
+        uint256 available = cumulative - claimedAmount;
+        uint256 tooMuch = available + 1;
+        vm.expectRevert(
+            abi.encodeWithSelector(MerklRewardStore.UnclaimedExceedsAvailable.selector, tooMuch, available)
+        );
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, tooMuch, cumulative, proof);
+
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardStore.InvalidProof.selector));
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, 1, cumulative + 1, noProof);
+
+        uint256 filtered = unclaimed / 3;
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, filtered, cumulative, proof);
+        assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), filtered, "filtered value is counted exactly");
+
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, 0, 0, noProof);
+        assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), 0, "zero entry needs no proof and reads zero");
     }
 
     function test_merklClaimThroughRolesAndRefreshesClaimTimestamp() public {
@@ -790,8 +844,8 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, claimData, 0, ROLE_KEY, true);
         console2.log("merkl claim via Roles gas", gasBefore - gasleft());
 
-        assertEq(IERC20BalanceCompare(USDC).balanceOf(USD_ALPHA_SAFE), walletUsdc + unclaimed, "claim pays exact unclaimed amount");
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "claimed amount enters settlement NAV");
+        assertEq(merkl.leanAmount(bytes32(uint256(uint160(USDC))), USD_ALPHA_SAFE), 0, "claimed reward leg is zero");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "claim leaves total NAV unchanged");
         (, uint48 firstClaimAt,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
         assertEq(uint256(firstClaimAt), block.timestamp, "Distributor stores claim timestamp");
 
@@ -803,6 +857,46 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         (, uint48 refreshedClaimAt,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
         assertEq(uint256(refreshedClaimAt), block.timestamp, "repeat claim refreshes timestamp");
     }
+    function test_merklStalenessAndAgeVariantNamespace() public {
+        MerklRewardsModule shortAge = new MerklRewardsModule(
+            keccak256("merkl-reward-short-age"), MERKL_ADAPTER, merklStore, 1 minutes
+        );
+        registry.register(shortAge);
+        FundConfig fc = _newFundConfig(USD_ALPHA_SAFE);
+        bytes32 usdcInstance = bytes32(uint256(uint160(USDC)));
+        FundConfig neverSubmitted = _newFundConfig(ETH_ALPHA_SAFE);
+        this.addAs(neverSubmitted, shortAge.moduleId(), usdcInstance);
+        this.addAs(fc, shortAge.moduleId(), usdcInstance);
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardsModule.MerklRewardStale.selector, USDC, 0));
+        fc.fundNavLean(USDC, USDC_DECIMALS);
+
+        vm.prank(USD_ALPHA_SAFE);
+        merklStore.setKeeper(MERKL_KEEPER, true);
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, 0, 0, new bytes32[](0));
+        (, uint48 submittedAt,) = merklStore.entries(USD_ALPHA_SAFE, USDC);
+        vm.warp(submittedAt + 1 minutes - 1);
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), 0, "fresh zero entry passes");
+        vm.warp(submittedAt + 1 minutes + 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(MerklRewardsModule.MerklRewardStale.selector, USDC, submittedAt)
+        );
+        fc.fundNavLean(USDC, USDC_DECIMALS);
+
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardsModule.MerklRewardStale.selector, USDC, 0));
+        neverSubmitted.fundNavLean(USDC, USDC_DECIMALS);
+
+        MerklRewardsModule otherAge = new MerklRewardsModule(
+            keccak256("merkl-reward-other-age"), MERKL_ADAPTER, merklStore, 2 hours
+        );
+        registry.register(otherAge);
+        bytes32 otherAgeId = otherAge.moduleId();
+        bytes32 duplicateKey = keccak256(abi.encode("position", merkl.canonicalNamespace(), usdcInstance));
+        vm.expectRevert(abi.encodeWithSelector(FundConfig.DuplicateCanonicalPosition.selector, duplicateKey));
+        vm.prank(curator);
+        fc.addPosition(otherAgeId, usdcInstance);
+    }
+
 
     function test_merklRolesRefusesOtherUsersAndUndeclaredTokens() public {
         (FundConfig fc,,,) = _merklUsdFund();
@@ -832,15 +926,16 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
     }
 
     function test_merklAndWalletDeclarationsOfOneTokenCountOnceAndSurviveRemoval() public {
-        (FundConfig fc, bytes32 usdcInstance, uint256 walletUsdc,) = _merklUsdFund();
+        (FundConfig fc, bytes32 usdcInstance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
         bytes32 merklId = merkl.moduleId();
         bytes32 walletId = walletTokens.moduleId();
         this.addAs(fc, walletId, usdcInstance);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "balance counted once");
+        int256 expected = int256(walletUsdc + unclaimed);
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), expected, "wallet and submitted rewards each counted once");
 
         vm.prank(curator);
         fc.removePosition(walletId, usdcInstance);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "Merkl declaration still covers USDC");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), expected, "Merkl declaration still covers USDC");
         vm.expectRevert(abi.encodeWithSelector(FundConfig.WalletAssetNotEmpty.selector, merklId, usdcInstance, USDC));
         vm.prank(curator);
         fc.removePosition(merklId, usdcInstance);

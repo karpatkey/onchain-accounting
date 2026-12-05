@@ -300,10 +300,13 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         if (f.safe == ETH_ALPHA_SAFE) {
             int256 omitted = _uncoveredAdapterNav(fc, f.safe, f.quote);
             console2.log("  ETH Alpha undeclared Kelp + Lido adapter NAV value", omitted);
+            // A one-off trace at this block (not committed, not reproduced here) attributes the 5,271,826 wei gap to
+            // getAccountNav's per-row conversion rounding on the two declared WETH rows (Aave +234,415, wallet
+            // +5,037,411) against the lean read's per-asset aggregation; the split moves with balances, so the bound stays loose.
             assertLe(
                 residual >= omitted ? uint256(residual - omitted) : uint256(omitted - residual),
                 10_000_000,
-                "ETH Alpha residual matches undeclared adapter NAV within 1e7 wei of per-asset rounding"
+                "ETH Alpha residual within 1e7 wei of undeclared Kelp + Lido adapter NAV"
             );
         } else if (f.safe == USD_ALPHA_SAFE) {
             // Includes undeclared wallet tokens, among them USDS (blocked: no monitor feed). Unclaimed Merkl rewards are

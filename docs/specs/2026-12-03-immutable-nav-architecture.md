@@ -253,8 +253,9 @@ funds (ETH Alpha unchanged). The run before that (Merkl wallet-only, `decimals()
 
 ¹ **Aggregate whole-fund NAV comparison, not a per-leg reconciliation.** Every position with value above the dust that §7 item 2 leaves undeclared is declared, including Compound III (supply-only: the read reverts on a base borrow and ignores gifted collateral) and Merkl reward tokens (kind 7: the store is seeded with the keeper's real proofs before any read, so unclaimed rewards are in the read and not in the residual). The undeclared positions with value are listed below with their measured values. `ERC4626VaultModule` is registered, but none of the five funds declares a generic ERC-4626 vault, so its lean read is untested on real holdings. The test asserts the exact set of undeclared non-wallet adapters with value, values undeclared wallet tokens per token from `getAccountPositions`, and checks that each nonzero Aave, Morpho, Compound or Merkl NAV leg has a declared position on the same adapter covering that token (coverage only: `fundNavLean` returns a fund total, so per-leg values are not compared). The carry residuals are asserted absolutely: ≤ 2 units for XAUt Yield and BTC Alpha and ≤ 1 unit for cbBTC Carry. Pass counts for `FundConfigCompare` and `FundConfigLeanCostCurve` include the 24 tests they inherit from `LeanRead.fork.t.sol`.
 - ETH Alpha: Kelp 49,647,052,396,692 wei and Lido 96,090,262,308,540 wei, sum 145,737,314,705,232 against a
-  residual of 145,737,309,433,406 (difference 5,271,826 wei, asserted ≤ 1e7 wei; its source is not measured per
-  adapter).
+  residual of 145,737,309,433,406 (difference 5,271,826 wei, asserted ≤ 1e7 wei). A one-off trace at the same block
+  (not a committed test) attributes the difference to `getAccountNav` converting each row separately on the two
+  declared WETH rows, against the lean read's per-asset aggregation: Aave +234,415 wei and wallet +5,037,411 wei.
 - USD Alpha: Symbiotic, sGHO via the Aave Savings adapter, and 1 unit of USDS (single-feed, §3.4), sum 81,591 against
   a residual of 81,582 (asserted ≤ 10 units).
 

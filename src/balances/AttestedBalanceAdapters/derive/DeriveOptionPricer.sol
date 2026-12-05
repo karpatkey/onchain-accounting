@@ -239,6 +239,9 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         fb.rateUsed[ri] = true;
         RateFeed memory rt = fb.feeds.rates[ri];
         _requireFresh(rt.timestamp);
+        // DeriveOptionMath floors a negative rate at 0, which undervalues a short's liability unless Derive's mark
+        // floors too; unconfirmed (ADR 0031, Before acceptance 4), so a negative rate is refused.
+        if (rt.rate < 0) revert NegativeRate(asset, expiry);
 
         uint256 vi = _volIndex(fb.feeds.vols, asset, expiry);
         if (vi == _NONE) revert MissingFeed(asset, expiry);

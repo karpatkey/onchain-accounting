@@ -13,6 +13,7 @@ import {DeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/De
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
 import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
+import {IAttestedBalanceAdapter} from "src/balances/IAttestedBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
@@ -1270,6 +1271,9 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         _submit(alice, b.payload(only101, DeriveBlobBuilder.noFeeds()));
         assertEq(_hypeLeg(alice), 0, "100's HYPE leg is not kept from the first submit");
         assertEq(_cashLeg(alice), 100_000_000);
+        address[] memory cached = adapter.assetsOf(alice);
+        assertEq(cached.length, 1, "the zeroed HYPE entry is removed, not cached as a live 0");
+        assertEq(cached[0], address(tokenSix));
     }
 
     /// @dev Live Black-76 call bought on credit: the option's value (from the pricer itself) pays down the USDC debt
@@ -1300,6 +1304,26 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         uint256 given = (shortfall * 1e18 + SPOT - 1) / SPOT;
         assertEq(_hypeLeg(alice), (1e12 - given) * 1e6);
         assertEq(_cashLeg(alice), 0);
+    }
+
+    /// @dev The math floors a negative rate at 0; until Derive confirms its mark does the same, the pricer refuses it.
+    function test_revert_negativeRate() public {
+        IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
+        fd.spots = _spots1(_spot(OPT_HYPE, SPOT, NOW_T, DEADLINE));
+        fd.forwards = _fwds1(_fwd(OPT_HYPE, LIVE, 0, 0, NOW_T, DEADLINE));
+        IDeriveOptionPricer.RateFeed memory rt = _rate(OPT_HYPE, LIVE, NOW_T, DEADLINE);
+        rt.rate = -1;
+        rt.signatures = _signBy(KEY_1, KEY_2, _rateDigest(rt));
+        fd.rates = _rates1(rt);
+        fd.vols = _vols1(_vol(OPT_HYPE, LIVE, NOW_T, DEADLINE));
+
+        DeriveRecord.Option[] memory one = new DeriveRecord.Option[](1);
+        one[0] = DeriveRecord.Option({
+            asset: OPT_HYPE, subId: DeriveBlobBuilder.optionSubId(LIVE, 75e8, true), amount: -10e12
+        });
+        IDeriveOptionPricer pricer = adapter.PRICER();
+        vm.expectRevert(abi.encodeWithSelector(IDeriveOptionPricer.NegativeRate.selector, OPT_HYPE, LIVE));
+        pricer.values(abi.encode(fd), one, new address[](0));
     }
 
     /// @dev Long put in the money (strike 70 against 60: +10) on top of cash: it is credited to cash.
@@ -1515,13 +1539,16 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         );
     }
 
-    /// @dev Equity exactly 0 is accepted and writes zero legs: HYPE 1 (60) against a 60 USDC debt.
-    function test_cdp_zeroEquity_writesZeroLegs() public {
+    /// @dev Equity exactly 0 is accepted and caches nothing: HYPE 1 (60) against a 60 USDC debt. A zero is not kept
+    ///      as a live entry, so there is nothing a third party could clear.
+    function test_cdp_zeroEquity_cachesNoLegs() public {
         _submit(alice, _zeroEquityData());
         assertEq(_hypeLeg(alice), 0);
         assertEq(_cashLeg(alice), 0);
-        assertTrue(adapter.isAttestationLive(alice, address(hype)));
-        assertTrue(adapter.isAttestationLive(alice, address(tokenSix)));
+        assertEq(adapter.assetsOf(alice).length, 0);
+        assertFalse(adapter.isAttestationLive(alice, address(hype)));
+        vm.expectRevert(IAttestedBalanceAdapter.NothingToClear.selector);
+        adapter.clearAttestation(alice, address(tokenSix));
     }
 
     function _zeroEquityData() internal returns (bytes memory) {

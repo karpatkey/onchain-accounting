@@ -76,12 +76,13 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      cash. Example (subaccount 122119): net cash = −3.89 + 10 × 0.2139 = −1.75 USD, so the 0.12 HYPE leg becomes
      0.12 − 1.75 / 62.37 = 0.0919 HYPE and the cash leg 0. The NAV Calculator prices each leg at its own feed, so
      the USD total differs from the equity by that feed's spread to Derive's spot.
-   - **Zeros are written; a submit replaces the whole figure.** Every token the account has cached is written
-     again, zero included, as is every token the submitted records cover and the cash token whenever a subaccount
-     was priced. A value that fell to zero (within one batch only prices move) replaces the earlier positive one,
-     and a subaccount left out contributes nothing. Every subaccount that holds value must therefore be in the same
-     submit, so the 8-subaccount cap is a per-fund limit, and a partial submit by any `SUBMITTER_ROLE` holder zeroes
-     the value of the subaccounts it leaves out.
+   - **A submit replaces the whole figure; a zero leaves no entry.** Every token the account has cached is settled
+     again, as is every token the submitted records cover and the cash token whenever a subaccount was priced. A
+     token that comes to 0 is removed from the cache (`_dropsZeroValues`) rather than kept as a live 0, so there is
+     no live entry a third party could clear. A value that fell to zero (within one batch only prices move)
+     replaces the earlier positive one, and a subaccount left out contributes nothing. Every subaccount that holds
+     value must therefore be in the same submit, so the 8-subaccount cap is a per-fund limit, and a partial submit
+     by any `SUBMITTER_ROLE` holder zeroes the value of the subaccounts it leaves out.
    - **Prices.** A submit carries Derive's signed spot, forward, rate and SVI vol items, as served by
      `public/get_latest_signed_feeds`. A separate immutable contract, `DeriveOptionPricer`, verifies them, prices the
      options and returns the signed spot of each non-cash collateral asset the adapter asks for (a constructor
@@ -103,7 +104,9 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      ({NegativeBalance}) or an option is refused.
    - **Live option:** Black-76 on Derive's SVI slice. SVI as Derive publishes it: k = ln(K / SVI_fwd), clamped to
      ±4·sqrt(a + b·σ); w = a + b·(ρ(k − m) + sqrt((k − m)² + σ²)), capped at 144; vol = sqrt(w / SVI_refTau). Black-76
-     with F = spot + fwd_diff, the rate clamped at 0, τ in 365-day years, a total-vol cap of 24.
+     with F = spot + fwd_diff, τ in 365-day years, a total-vol cap of 24. A negative rate item is refused
+     (`NegativeRate`): the math would floor it at 0, which undervalues a short's liability unless Derive's mark does
+     the same, and that is unconfirmed (Before acceptance 4).
    - **Live option in its settlement window: refused.** In the last 30 minutes (1,800 s) before expiry, Derive's
      forward blends the running settlement TWAP into its price (Lyra v2 `LyraForwardFeed`). The pricer does not
      model that blend, so it refuses a live option that close to its expiry (`InSettlementWindow`); the settlement
@@ -243,8 +246,9 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
   65,536 and 65,791 holds, eight bytes in, a valid head of a record with id 0, so the same owner and body decoded
   under two ids.
 - **A submit replaces the account's whole Derive figure, a deliberate departure from 0022 §3.** The family's rule is
-  a per-element upsert that never drops an omitted element. This member instead writes every token the account has
-  cached again, zero included, so a later submit that leaves a subaccount out reads that subaccount's value as 0
+  a per-element upsert that never drops an omitted element. This member instead settles every token the account has
+  cached again, and removes a token that comes to 0, so a later submit that leaves a subaccount out reads that
+  subaccount's value as 0
   instead of keeping it from an earlier valuation in the same batch (which, mixed with the new legs, could exceed
   every valuation). Replacing can only lower the figure. The cost: every subaccount holding value must be in one
   submit (decision 5), and a `SUBMITTER_ROLE` holder can zero the subaccounts it leaves out until the next full
@@ -323,7 +327,8 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    `managerId`, the perp fields and the four tail varints. Ask whether any user-chosen record field can carry 20
    arbitrary bytes: framing at a prover-chosen offset rests on no other user being able to write the fund's owner
    address into the blob. That concerns foreign bytes; reading the fund's own record a second time at another
-   offset is closed by the non-overlap rule (Consequences).
+   offset is closed by the non-overlap rule (Consequences). Ask whether Derive's mark floors a negative rate at 0 (the
+   pricer refuses negative rate items until then).
 5. Audit pass, deployment config and the settlement-guard integration.
 6. One deposit and one withdrawal of the fund's dust: record the queue-to-batch time, confirm the payout in a
    `submitBatch` transaction, and see the preflight exit 1 while each is pending, then 0. Ask Derive for a per-fund

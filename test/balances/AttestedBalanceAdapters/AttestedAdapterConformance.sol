@@ -193,7 +193,9 @@ abstract contract AttestedAdapterConformance is BalanceAdapterTestBase {
     ///      bug in an earlier draft, where submit cleared the account's set before storing. Until this existed the
     ///      kit's own section header claimed "never suppress" while asserting only that a REPEAT of the same
     ///      payload does not duplicate — so a member with clear-first/replace semantics passed the whole kit.
-    function test_conformance_submitOmittingAnAssetDoesNotSuppressIt() public {
+    ///      Virtual for the one member whose ADR replaces the whole figure on purpose (Derive, ADR 0031): it overrides
+    ///      this with an assertion of its own rule, so the replace is pinned rather than passing vacuously here.
+    function test_conformance_submitOmittingAnAssetDoesNotSuppressIt() public virtual {
         (bytes memory first, address[] memory firstAssets,) = _validPayload(alice);
         _submit(alice, first);
 

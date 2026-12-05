@@ -32,7 +32,7 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 ///      extend to auxiliary metadata a member caches beside that value, which may be submitter-controlled. Writes are a per-element **upsert** (add /
 ///      refresh a proven element); a submit **never drops** an element it omits, so a third party can never suppress
 ///      a live entry by submitting a partial or empty set. Member exception: a member may replace the account's whole
-///      figure on each submit, writing every cached element again (zero included), which can only lower it (Derive,
+///      figure on each submit, settling every cached element again (a 0 may remove it), which can only lower it (Derive,
 ///      ADR 0031); its submitters can then zero what a submit omits. Removal is only via the stale-gated `clearAccount` / `clearAttestation`
 ///      (both below, both universal). Stale entries read as 0 (e.g. cached root ≠ live root).
 ///
@@ -222,7 +222,7 @@ interface IAttestedBalanceAdapter is IAccessControl, IBalanceAdapter {
     ///
     ///      Semantics are **upsert**: each element in `data` adds or refreshes its own `(account, asset)` and
     ///      elements omitted from `data` are left untouched, so a submit can never suppress a live entry. Exception:
-    ///      a member may replace the account's whole figure, writing every cached element again (zero included),
+    ///      a member may replace the account's whole figure, settling every cached element again (a 0 may remove it),
     ///      which can only lower it (Derive, ADR 0031). Removal is only via the stale-gated clears. **Atomic** — any
     ///      invalid element reverts the whole call, leaving the prior set intact.
     ///

@@ -46,8 +46,9 @@ cap, which the operator runbook's mandatory GC pass exists to manage. The origin
 struck through, in that runbook because it explains what the role is protecting. *(This upsert rule is load-bearing: an earlier "clear-then-store whole list" draft let anyone wipe a victim's live rewards with an empty submit — see ADR 0007's amendment. Upsert closes that.)*
 
    **Member exception: replace instead of upsert.** A member may replace the account's whole figure on each submit:
-   its `_verifyPayload` returns every asset the account has cached, zero included, beside the ones the proof covers,
-   so an omitted element reads 0. `DeriveCelestiaAttestedBalanceAdapter` does
+   its `_verifyPayload` returns every asset the account has cached, beside the ones the proof covers, with a 0 for
+   those it no longer backs, so an omitted element reads 0. A member that opts into `_dropsZeroValues` has a 0
+   remove the entry instead of caching a live 0 (Derive does). `DeriveCelestiaAttestedBalanceAdapter` does
    ([ADR 0031](0031-derive-celestia-attested-adapter.md)): an omitted subaccount's legs from an earlier valuation,
    mixed with new ones, could exceed every valuation. Every written value is still proven, so replacing can only
    lower the figure. What it gives up is the suppression claim above toward `SUBMITTER_ROLE` holders: a partial

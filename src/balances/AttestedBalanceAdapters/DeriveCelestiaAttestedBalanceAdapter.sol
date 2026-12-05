@@ -94,8 +94,9 @@ interface IDeriveVerifiableApp {
 ///      the newest batch is older than {MAX_ATTESTATION_AGE} by VAPP's proven `lastOpTimestamp`: if Derive stops
 ///      posting batches while its sequencer keeps trading, neither a late first submit nor a replay can make the
 ///      stalled batch count again. A submit replaces the account's whole Derive figure: every token the account has
-///      cached is written again, zero included, with those its records cover, so legs of a subaccount left out of a
-///      later submit in the same batch read 0 instead of staying at an older valuation, and a value that fell to
+///      cached is settled again with those its records cover, and a token that comes to 0 is removed from the cache
+///      ({_dropsZeroValues}) rather than kept as a live 0 a third party could clear. So legs of a subaccount left out
+///      of a later submit in the same batch read 0 instead of staying at an older valuation, and a value that fell to
 ///      zero replaces the old one. Every subaccount holding value must therefore be in one submit, so
 ///      {MAX_SUBACCOUNTS} bounds them per fund.
 ///
@@ -484,7 +485,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         uint256[] memory spots,
         Book memory book
     ) private view {
-        uint256 cashSlot = _slot(book, CASH_TOKEN); // written even at zero: the subaccount was priced
+        uint256 cashSlot = _slot(book, CASH_TOKEN); // settled even at zero: the subaccount was priced
         int256 net; // cash, options and debts, USD
         uint256 nonCash; // positive non-cash collateral with a spot, USD rounded down
         for (uint256 j; j < rec.options.length; ++j) {
@@ -519,7 +520,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
             DeriveRecord.Collateral memory col = rec.collateral[c];
             address token = _tokenOf(col);
             if (token == address(0) || token == CASH_TOKEN) continue;
-            uint256 slot = _slot(book, token); // written even at zero
+            uint256 slot = _slot(book, token); // settled even at zero
             if (col.balance <= 0) continue;
             uint256 units = _toUint(col.balance);
             if (shortfall != 0 && _hasSpot[col.asset]) {
@@ -566,8 +567,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         return col.subId == 0 ? tokenOf[col.asset] : address(0);
     }
 
-    /// @dev Every covered token, zero included (a zero must replace an earlier positive value of the same batch),
-    ///      rounded down to the token's decimals.
+    /// @dev Every token in the book, zero included (a zero removes an earlier positive value of the same batch from
+    ///      the cache), rounded down to the token's decimals.
     function _settle(Book memory book) private view returns (address[] memory assets, uint256[] memory values) {
         assets = new address[](book.count);
         values = new uint256[](book.count);
@@ -622,6 +623,11 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         return MAX_TOKENS_PER_ACCOUNT;
     }
 
+    /// @inheritdoc AttestedValueCache
+    function _dropsZeroValues() internal pure override returns (bool) {
+        return true;
+    }
+
     function _protocolBrand() internal pure override returns (bytes32) {
         return ProtocolIds.DERIVE;
     }
@@ -655,8 +661,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         uint256 count;
     }
 
-    /// @dev The tokens the account has cached start in the book, so the submit writes each again (zero included)
-    ///      and replaces the account's whole Derive figure.
+    /// @dev The tokens the account has cached start in the book, so the submit settles each again (a zero removes
+    ///      it) and replaces the account's whole Derive figure.
     function _newBook(address account) private view returns (Book memory b) {
         b.account = account;
         b.tokens = new address[](MAX_TOKENS_PER_ACCOUNT);

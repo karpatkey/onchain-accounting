@@ -206,6 +206,10 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         if (values.length != assets.length || ctxs.length != assets.length) revert InvalidArguments();
 
         for (uint256 i; i < assets.length; ++i) {
+            if (values[i] == 0 && _dropsZeroValues()) {
+                _dropAttestation(account, assets[i]);
+                continue;
+            }
             // The member's own extra acceptance rule, applied BEFORE admission so a rejection leaves nothing behind.
             _beforeAdmit(account, assets[i], values[i], epoch);
             _upsertAttestation(account, assets[i], values[i], epoch);
@@ -444,8 +448,8 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     ///      **Upsert, never replace.** Only the named `(account, asset)` is touched; assets omitted by a feeder are
     ///      left alone, so a caller can add or refresh proven data but can NEVER suppress a live entry it omits.
     ///      Removal is only via the stale-gated clears. That holds for this function; a member's {_verifyPayload} may
-    ///      still return every asset the account has cached, zero included, to replace the account's whole figure
-    ///      (Derive, ADR 0031), which can only lower it.
+    ///      still return every asset the account has cached, a 0 for those its proof no longer backs, to replace the
+    ///      account's whole figure (Derive, ADR 0031), which can only lower it.
     ///
     ///      The new-asset branch keys on `epoch == 0`, NOT on `attestedAt`. That branch is the only thing standing
     ///      between the cache and a DUPLICATE entry in the enumeration list, which would value one asset twice — an
@@ -498,6 +502,16 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     ///      ordering is what closes it at the hook's.
     function _deleteAttestation(address account, address asset) private {
         delete _attestations[account][asset];
+    }
+
+    /// @dev A verified zero from a member that opts in ({_dropsZeroValues}): the entry is removed instead of cached,
+    ///      in the clears' order (record, enumeration, member hook last). Nothing to do when nothing is cached.
+    function _dropAttestation(address account, address asset) private {
+        if (_attestations[account][asset].epoch == bytes32(0)) return;
+        _deleteAttestation(account, asset);
+        _removeAsset(account, asset);
+        _deleteMemberState(account, asset);
+        emit AttestationCleared(account, asset);
     }
 
     /// @notice Drop any extra per-`(account, asset)` state the member keeps alongside the attestation (Merkl's
@@ -937,6 +951,14 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         account;
         asset;
         ctx;
+    }
+
+    /// @notice Whether a verified zero removes the account's entry for that asset instead of caching a live 0.
+    ///         Default: false (a zero is cached like any value). A member that rewrites every cached asset on each
+    ///         submit (Derive) opts in, so it leaves no live zero entry that a third party could clear, while the
+    ///         read is the same 0.
+    function _dropsZeroValues() internal pure virtual returns (bool) {
+        return false;
     }
 
     /// @notice Gas withheld from the per-asset stipends, per leg, so the read can complete after the last asset

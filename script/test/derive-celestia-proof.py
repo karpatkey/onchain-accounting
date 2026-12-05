@@ -492,6 +492,8 @@ def build_feeds(signed, opts, now, spot_currencies=()):
                 rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
                 if rt is None or vo is None:
                     raise FeedError(f"{cur} {e}: no signed rate or vol item")
+                if Decimal(rt["rate"]) < 0:
+                    raise FeedError(f"{cur} {e}: negative rate, which DeriveOptionPricer refuses (NegativeRate)")
                 v = vo["vol_data"]
                 entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
                                  **_signed(rt, now, True)}

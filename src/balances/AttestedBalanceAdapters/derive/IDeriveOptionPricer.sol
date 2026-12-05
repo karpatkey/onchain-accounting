@@ -108,12 +108,15 @@ interface IDeriveOptionPricer {
     /// @notice A live option expires within 30 minutes: Derive's forward blends the running settlement TWAP into its
     ///         last 30 minutes, and this pricer does not model that blend.
     error InSettlementWindow(address optionAsset, uint256 expiry);
+    /// @notice A live option's rate item is negative: whether Derive's mark floors it at 0, as the math here would, is
+    ///         unconfirmed.
+    error NegativeRate(address optionAsset, uint256 expiry);
 
     /// @notice Values `options` at Derive's mark and prices `spotAssets` at Derive's signed spot, from `feeds`
     ///         (`abi.encode(Feeds)`), at `block.timestamp`.
     /// @dev Every feed item must be signed by every signer, be within its deadline and not from the future, and be
     ///      used by an option or a spot asset. A live option (expiry after now) is Black-76 on Derive's SVI slice with
-    ///      F = spot + fwdDiff and the rate clamped at 0; its spot, forward, rate and vol items must be at most
+    ///      F = spot + fwdDiff, a negative rate refused ({NegativeRate}); its spot, forward, rate and vol items must be at most
     ///      `MAX_FEED_AGE` old. A live option expiring within 1800 s is refused ({InSettlementWindow}), since F no
     ///      longer equals spot + fwdDiff there. An expired option is its intrinsic value at Derive's settlement price,
     ///      (currentSpotAggregate − settlementStartAggregate) / 1800, from a forward item stamped at the expiry. A spot

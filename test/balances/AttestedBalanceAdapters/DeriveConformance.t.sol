@@ -9,6 +9,7 @@ import {
     DeriveCelestiaAttestedBalanceAdapter,
     IDeriveVerifiableApp
 } from "src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol";
+import {IAttestedBalanceAdapter} from "src/balances/IAttestedBalanceAdapter.sol";
 import {Mock_ERC20} from "test/mocks/tokens.sol";
 
 /// @notice Stand-in for Derive's `VerifiableApp`: a settable commitment, program pair and batch time.
@@ -145,6 +146,25 @@ contract DeriveConformanceTest is AttestedAdapterConformance {
 
     function _rotateValidity() internal override {
         vapp.setCommitment(keccak256("next-batch"));
+    }
+
+    /// @notice Derive replaces the account's whole figure on each submit (ADR 0031), so the kit's upsert rule does not
+    ///         apply: a submit that omits a cached asset removes it, which can only lower the figure. Before this
+    ///         override the kit test passed here only because the omitted asset stayed cached as a live 0.
+    function test_conformance_submitOmittingAnAssetDoesNotSuppressIt() public override {
+        (bytes memory first, address[] memory firstAssets,) = _validPayload(alice);
+        _submit(alice, first);
+        (bytes memory second, address[] memory secondAssets, uint256[] memory secondValues) = _secondValidPayload(alice);
+        _submit(alice, second);
+
+        IAttestedBalanceAdapter m = IAttestedBalanceAdapter(address(member));
+        (, bytes32 epoch,) = m.attestations(alice, firstAssets[0]);
+        assertEq(epoch, bytes32(0), "the omitted asset is removed, not kept at an older valuation");
+        address[] memory cached = m.assetsOf(alice);
+        assertEq(cached.length, 1, "only the second payload's asset is cached");
+        assertEq(cached[0], secondAssets[0]);
+        (uint256 amount,) = member.getAdapterBalanceForAsset(alice, secondAssets[0]);
+        assertEq(amount, secondValues[0]);
     }
 
     function _submitViaTypedEntrypoint(address account, bytes memory data) internal override {

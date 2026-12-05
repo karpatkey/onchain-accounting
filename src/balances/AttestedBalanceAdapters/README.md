@@ -87,8 +87,8 @@ A protocol needing that needs per-element epochs, which is a different cache —
 - **Upsert, never suppress.** A submit adds/refreshes the elements it carries and **never drops** an omitted one;
   removal is only via the **stale-gated** `clearAccount` / a per-element clear (which revert while any entry is live).
   So a third party can neither inflate an account's balance nor suppress an entry already in the cache.
-  **Member exception:** a member may replace the account's whole figure on each submit, writing every cached token
-  again (zero included), which can only lower it. Derive does
+  **Member exception:** a member may replace the account's whole figure on each submit, settling every cached token
+  again (a 0 removes it, via `_dropsZeroValues`), which can only lower it. Derive does
   ([ADR 0031](../../../docs/decisions/0031-derive-celestia-attested-adapter.md)); its role holders can then zero
   what a submit leaves out.
   **Cap-squatting by a third party is CLOSED** — since submits require `SUBMITTER_ROLE`, an outsider cannot
@@ -132,7 +132,7 @@ admin-injected amounts, no upgrade path.
   leaving a subaccount out of a submit can only lower the figure. It books as credit-only legs worth at most the
   equity: non-cash collateral in its own units, cash, options and debt netted into the USDC cash token, and a
   negative net taken from the same subaccount's priceable non-cash legs at spot (rounded up, record order). Every
-  cached token is written, zero included: a submit replaces the account's whole Derive figure, so every subaccount
+  cached token is settled again and a token that comes to 0 is removed, not cached as a live 0: a submit replaces the account's whole Derive figure, so every subaccount
   that holds value must be in the same submit (8 at most).
   One `Collateral` leg per token. The proof binds the bytes Derive posted to Celestia, not `stateRoot()`; option
   values rest on Derive's feed signers. Entries read 0 after the next batch (about 10 minutes), once the batch is

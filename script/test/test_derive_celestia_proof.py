@@ -327,6 +327,12 @@ class BuildFeedsTest(unittest.TestCase):
         with self.assertRaisesRegex(p.FeedError, "settlement window"):
             p.build_feeds(self.at_expiry(edge - 1), [self.opt(edge - 1)], self.now)
 
+    def test_negative_rate_refused(self):
+        negative = copy.deepcopy(self.signed)
+        negative["HYPE"]["rate_data"]["HYPE"][str(self.LIVE)]["rate"] = "-0.01"
+        with self.assertRaisesRegex(p.FeedError, "negative rate"):
+            p.build_feeds(negative, [self.opt(self.LIVE)], self.now)
+
     def test_incoherent_response_fetched_again(self):
         incoherent = copy.deepcopy(self.signed)
         incoherent["HYPE"]["vol_data"]["HYPE"][str(self.LIVE)]["timestamp"] = (

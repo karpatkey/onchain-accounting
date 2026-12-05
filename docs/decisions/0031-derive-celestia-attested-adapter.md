@@ -421,8 +421,9 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    offset is closed by the non-overlap rule (Consequences). Ask whether Derive's mark floors a negative rate at 0.
    Pricing does not wait on it: a short is priced at the signed rate and a long at the rate floored at 0, so the
    answer only decides how conservative the figure is.
-5. Audit pass, deployment config and the settlement-guard integration. The deployment config for the HYPE price is in
-   `custom-price-feeds/1.json` (`DeriveHypeSpot`) and `nav-config/assets-and-price-feeds/1.json` (`HYPE`); re-read
+5. Audit pass, deployment config and the settlement-guard integration. The HYPE price's deploy entry is
+   `custom-price-feeds/1.json` `DeriveHypeSpot`, `"enabled": false` until 5 and 5a close; enabling it adds the `HYPE`
+   asset to `nav-config/assets-and-price-feeds/1.json` in the same change (`src/prices/PRICE_ADAPTERS.md`); re-read
    VAPP's `programVKey()` and `verifier()` onchain before `03` runs.
 5a. Derive's answers on the blob's oracle-feed layout (section "A HYPE price from the same batch"); until then the
    price depends on a reverse-engineered layout.

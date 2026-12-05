@@ -1071,20 +1071,5 @@
         "heartbeat": 86400
       }
     ]
-  },
-  "HYPE": {
-    "address": "0x0762365e088Fb8D285b295d782BB7b23690713e2",
-    "$kindComment": "The LayerZero HYPE OFT Derive pays out for its HYPE collateral (WithdrawalOutbox.resolveAsset). Priced by DeriveHypeSpot: the engine's own HYPE spot (nobody signed it), proven from its Celestia batch blob (ADR 0031, 'A HYPE price from the same batch'); Chainlink has no HYPE/USD feed on Ethereum. The primary is stale 3600 s after the price's own timestamp and keeps its last price (ADR 0029). Registered only once DeriveHypeSpot is deployed (03) and enabled.",
-    "accrualKind": "None",
-    "labels": [
-      "Hyperliquid"
-    ],
-    "priceFeeds": [
-      {
-        "type": "Custom",
-        "feed": "DeriveHypeSpot",
-        "heartbeat": 3600
-      }
-    ]
   }
 }

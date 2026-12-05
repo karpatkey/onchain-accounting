@@ -368,7 +368,19 @@ proves the shares holding that entry against `VAPP.celestiaLastCommitment()` (th
 | Trust | The batch is the trust: Derive's sequencer authors the blob, as for the balance adapter. The blob is bound to Celestia, **not** to the state root, and its byte layout is reverse engineered from 70 batches (Derive publishes none). The submitter chooses only when to update; the sequencer chooses the price |
 
 Builder and fixtures: `script/test/derive-celestia-price-proof.py`, `test/integration/derive-celestia/spot_*.json`.
-Deploy config: `custom-price-feeds/1.json` `DeriveHypeSpot` and `nav-config/assets-and-price-feeds/1.json` `HYPE`.
+Deploy config: `custom-price-feeds/1.json` `DeriveHypeSpot`, `"enabled": false` until ADR 0031's Before acceptance 5
+and 5a close (`03` deploys every enabled feed in one run). Enabling it is one change: `"enabled": true` there and this
+asset in `nav-config/assets-and-price-feeds/1.json` (preflight refuses an asset whose Custom feed is disabled):
+
+```json
+"HYPE": {
+  "address": "0x0762365e088Fb8D285b295d782BB7b23690713e2",
+  "$kindComment": "The LayerZero HYPE OFT Derive pays out for its HYPE collateral (WithdrawalOutbox.resolveAsset). Priced by DeriveHypeSpot (ADR 0031, 'A HYPE price from the same batch'); Chainlink has no HYPE/USD feed on Ethereum. Stale 3600 s after the price's own timestamp, keeps its last price (ADR 0029).",
+  "accrualKind": "None",
+  "labels": ["Hyperliquid"],
+  "priceFeeds": [{ "type": "Custom", "feed": "DeriveHypeSpot", "heartbeat": 3600 }]
+}
+```
 
 ### Built but intentionally not deployed
 

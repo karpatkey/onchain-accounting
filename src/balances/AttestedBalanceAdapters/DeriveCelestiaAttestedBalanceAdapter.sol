@@ -188,7 +188,13 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     error EmptyPayload();
     error TooManySubaccounts(uint256 count);
     error TooManyShares(uint256 subaccountId, uint256 count);
+    /// @notice A subaccount proof carries no shares.
+    error NoShares(uint256 subaccountId);
+    /// @notice The framing previous record spans more than {MAX_PREVIOUS_SHARES} shares.
+    error PreviousRecordTooLarge(uint256 subaccountId, uint256 shares);
     error SubaccountsNotAscending(uint256 subaccountId);
+    /// @notice The record starts before the previous proof's record ends: the same blob bytes read twice.
+    error RecordsOverlap(uint256 subaccountId);
     error SharesNotContiguous(uint256 subaccountId);
     /// @notice A share does not hash to the live commitment: a forged or altered share, a wrong path, or a proof
     ///         built against an older batch.

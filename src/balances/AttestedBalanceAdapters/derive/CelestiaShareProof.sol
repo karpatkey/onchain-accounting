@@ -30,8 +30,8 @@ library CelestiaShareProof {
     /// @dev celestia-app `SubtreeRootThreshold`.
     uint256 private constant _SUBTREE_ROOT_THRESHOLD = 64;
     /// @dev Data bytes in the first share (namespace 29, info byte 1, sequence length 4) and in the others.
-    uint256 private constant _FIRST_DATA = SHARE_SIZE - 34;
-    uint256 private constant _CONT_DATA = SHARE_SIZE - 30;
+    uint256 internal constant FIRST_DATA = SHARE_SIZE - 34;
+    uint256 internal constant CONT_DATA = SHARE_SIZE - 30;
 
     error BadShareSize();
     error WrongNamespace();
@@ -52,7 +52,12 @@ library CelestiaShareProof {
         for (uint256 i = NS_SIZE + 1; i < NS_SIZE + 5; ++i) {
             len = (len << 8) | uint8(share[i]);
         }
-        return len <= _FIRST_DATA ? 1 : 1 + Math.ceilDiv(len - _FIRST_DATA, _CONT_DATA);
+        return len <= FIRST_DATA ? 1 : 1 + Math.ceilDiv(len - FIRST_DATA, CONT_DATA);
+    }
+
+    /// @notice Offset of share `index`'s first data byte in the blob's data (the concatenated share payloads).
+    function dataOffsetOf(uint256 index) internal pure returns (uint256) {
+        return index == 0 ? 0 : FIRST_DATA + (index - 1) * CONT_DATA;
     }
 
     /// @notice Where share `index` sits in the commitment tree of a blob of `numShares` shares.

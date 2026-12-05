@@ -27,6 +27,26 @@ library Cond {
         return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO_AVATAR, "");
     }
 
+    /// @notice Merkl `claim(address[] users, address[] tokens, uint256[] amounts, bytes32[][] proofs)` calldata whose
+    ///         users all equal the avatar and tokens all equal the declared token; amounts and proofs pass.
+    /// @dev Flat tree in breadth-first order. `amounts` and `proofs` are typed Static with `Pass`: Roles then reads only
+    ///      their head word and decodes nothing below it. Typing them as arrays makes Roles walk every proof element
+    ///      for no check, measured at +34,665 gas per claim through Roles.
+    function claimEveryUserAndToken(ConditionFlat memory user, ConditionFlat memory token)
+        internal
+        pure
+        returns (ConditionFlat[] memory out)
+    {
+        out = new ConditionFlat[](7);
+        out[0] = ConditionFlat(0, ParameterType.Calldata, Op.MATCHES, "");
+        out[1] = ConditionFlat(0, ParameterType.Array, Op.ARRAY_EVERY, "");
+        out[2] = ConditionFlat(0, ParameterType.Array, Op.ARRAY_EVERY, "");
+        out[3] = ConditionFlat(0, ParameterType.Static, Op.PASS, "");
+        out[4] = ConditionFlat(0, ParameterType.Static, Op.PASS, "");
+        out[5] = ConditionFlat(1, ParameterType.Static, user.operator, user.compValue);
+        out[6] = ConditionFlat(2, ParameterType.Static, token.operator, token.compValue);
+    }
+
     /// @notice Calldata-matching tree with one argument condition per parameter, in parameter order.
     function t1(ConditionFlat memory a) internal pure returns (ConditionFlat[] memory out) {
         out = _args(1);

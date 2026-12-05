@@ -15,8 +15,6 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {IPrices} from "src/prices/IPrices.sol";
 import {CompoundV3Module} from "poc/fundconfig/modules/CompoundV3Module.sol";
 import {MerklRewardsModule} from "poc/fundconfig/modules/MerklRewardsModule.sol";
-import {MerklCumulativeStore} from "poc/fundconfig/MerklCumulativeStore.sol";
-import {MerklProof} from "src/balances/AttestedBalanceAdapters/MerklProof.sol";
 import {
     IMerklDistributor,
     MerklRewardsAttestedBalanceAdapter
@@ -30,23 +28,6 @@ interface IMerklAssetsOf {
 }
 interface IMerklClaim {
     function claim(address[] calldata users, address[] calldata tokens, uint256[] calldata amounts, bytes32[][] calldata proofs) external;
-}
-/// Stand-in for an upgraded Distributor implementation: answers the root honestly and burns all gas in `claimed`.
-contract ClaimedGasBurner {
-    bytes32 private immutable ROOT;
-
-    constructor(bytes32 root) {
-        ROOT = root;
-    }
-
-    function getMerkleRoot() external view returns (bytes32) {
-        return ROOT;
-    }
-
-    function claimed(address, address) external pure returns (uint208, uint48, bytes32) {
-        while (true) {}
-        return (0, 0, bytes32(0));
-    }
 }
 interface IERC4626Compare {
     function asset() external view returns (address);
@@ -182,7 +163,6 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
     MorphoVaultModule internal morphoVaults;
     CompoundV3Module internal compound;
     MerklRewardsModule internal merkl;
-    MerklCumulativeStore internal merklStore;
     WalletTokenModule internal walletTokens;
     ERC4626VaultModule internal symbioticVaults;
     address internal curator;
@@ -196,8 +176,7 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         aaveBorrow = new AaveV3BorrowModule(keccak256("aave-v3-core-borrow"), AAVE_DP, AAVE_ADAPTER);
         morphoVaults = new MorphoVaultModule(MORPHO_ADAPTER, META_MORPHO_FACTORY, VAULT_V2_FACTORY);
         compound = new CompoundV3Module(keccak256("compound-v3"), COMPOUND_ADAPTER, NAV);
-        merklStore = new MerklCumulativeStore(IMerklDistributor(MERKL_DISTRIBUTOR));
-        merkl = new MerklRewardsModule(keccak256("merkl-reward"), MERKL_ADAPTER, merklStore);
+        merkl = new MerklRewardsModule(keccak256("merkl-reward"), MERKL_ADAPTER, MERKL_DISTRIBUTOR);
         walletTokens = new WalletTokenModule(keccak256("wallet-token"));
         symbioticVaults = new ERC4626VaultModule(keccak256("symbiotic-vaults"), SYMBIOTIC_ADAPTER, NAV);
         registry.register(aaveSupply);
@@ -268,8 +247,6 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         (LeanFundReader.Leg[] memory legs, address[] memory declaredAttested, uint256 symbioticConvertGas) =
             _declareFundPositions(fc, f);
         address[] memory none = declaredAttested;
-        // Proven with the keeper's real proofs before any read, so every NAV column sees the same unclaimed rewards.
-        if (f.merkl) _seedMerklStore(f.safe);
 
         NavReads memory r = _readNavs(fc, f, legs, none);
 
@@ -277,10 +254,9 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         console2.log("  positions declared in FundConfig", fc.positions().length);
         console2.log("  gas today getAccountNav", r.gToday);
         console2.log("  gas FundConfig fundNav (declared subset), stale", r.gFundConfig, r.fcStale ? 1 : 0);
-        // Logged from the deployed adapter for reference. The store-backed read is checked by the residual bounds below:
-        // without the seeded store each carry residual would equal this value instead of a few units.
+        // The reference NAV values unclaimed rewards; settlement excludes them until the Safe claims.
         int256 merklUnclaimed = f.merkl ? _adapterNavValue(f.safe, f.quote, _one(MERKL_ADAPTER)) : int256(0);
-        int256 fundLean = _logLeanComparison(fc, f.quote, r.leanStored);
+        int256 fundLean = _logLeanComparison(fc, f.quote, r.leanStored - merklUnclaimed);
         console2.log("  gas lean over the same list, calldata / stored", r.gLeanCalldata, r.gLeanStored);
         if (symbioticConvertGas != 0) console2.log("  gas Symbiotic LiquidLane convertToAssets", symbioticConvertGas);
         console2.log("  gas lean registry scan, cached registry", r.gCached);
@@ -309,23 +285,20 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
                 "ETH Alpha residual within 1e7 wei of undeclared Kelp + Lido adapter NAV"
             );
         } else if (f.safe == USD_ALPHA_SAFE) {
-            // Includes undeclared wallet tokens, among them USDS (blocked: no monitor feed). Unclaimed Merkl rewards are
-            // part of the settlement read (spec §3.1) and so not part of the residual.
             int256 dustValue = _uncoveredAdapterNav(fc, f.safe, f.quote);
             console2.log("  USD Alpha undeclared adapter + wallet NAV value", dustValue);
-            console2.log("  USD Alpha unclaimed Merkl NAV value (in the settlement read)", merklUnclaimed);
+            console2.log("  USD Alpha unclaimed Merkl NAV value (left out of settlement)", merklUnclaimed);
             console2.log("  USD Alpha USDS blocked: no monitor, NAV value", _walletNavValue(f.safe, USDS, f.quote));
-            _assertResidualMatches(residual, dustValue, "USD Alpha residual equals omitted value within 10 units");
+            _assertResidualMatches(residual, dustValue + merklUnclaimed, "USD Alpha residual equals omitted value within 10 units");
         } else if (
             keccak256(bytes(f.name)) == keccak256("XAUt Yield")
                 || keccak256(bytes(f.name)) == keccak256("BTC Alpha")
                 || keccak256(bytes(f.name)) == keccak256("cbBTC Carry")
         ) {
-            // Measured residuals with unclaimed Merkl in the read: XAUt −2, BTC −2, cbBTC −1 smallest units.
             uint256 bound = keccak256(bytes(f.name)) == keccak256("cbBTC Carry") ? 1 : 2;
-            console2.log("  unclaimed Merkl NAV value (in the settlement read)", merklUnclaimed);
+            console2.log("  unclaimed Merkl NAV value (left out of settlement)", merklUnclaimed);
             assertGt(merklUnclaimed, 0, "carry fund holds unclaimed Merkl rewards at the fork block");
-            assertLe(_abs(residual), bound, "carry fund residual is bounded");
+            assertLe(_abs(residual - merklUnclaimed), bound, "carry residual net of unclaimed Merkl is bounded");
         } else {
             _assertClose(fundLean, r.today, "fundNavLean equals today's getAccountNav");
         }
@@ -765,20 +738,6 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         return this.decodeMerklSubmit(vm.parseJsonBytes(json, ".input"));
     }
 
-    /// Submits every (token, cumulative, proof) the keeper proved for `safe`, from an account with no role.
-    function _seedMerklStore(address safe) internal {
-        (address[] memory users, MerklRewardsAttestedBalanceAdapter.Allocation[][] memory allocs) = _merklSubmissions();
-        uint256 submitted;
-        for (uint256 i; i < users.length; ++i) {
-            if (users[i] != safe) continue;
-            for (uint256 j; j < allocs[i].length; ++j) {
-                vm.prank(makeAddr("anyone"));
-                merklStore.submit(safe, allocs[i][j].token, allocs[i][j].cumulativeAmount, allocs[i][j].proof);
-                ++submitted;
-            }
-        }
-        require(submitted != 0, "fixture holds proofs for this Safe");
-    }
 
     function _merklEntry(address safe, address token) internal view returns (uint256 cumulative, bytes32[] memory proof) {
         (address[] memory users, MerklRewardsAttestedBalanceAdapter.Allocation[][] memory allocs) = _merklSubmissions();
@@ -791,168 +750,97 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         revert("no fixture proof for (safe, token)");
     }
 
-    /// USD Alpha with a Merkl USDC declaration, 5,000 USDC seeded in the Safe (it holds none at the fork block, and a
-    /// zero wallet would make "counted once" a 0 == 0 check) and the store proven with the keeper's real proofs.
     function _merklUsdFund() internal returns (FundConfig fc, bytes32 instance, uint256 walletUsdc, uint256 unclaimed) {
         fc = _newFundConfig(USD_ALPHA_SAFE);
         instance = bytes32(uint256(uint160(USDC)));
         this.addAs(fc, merkl.moduleId(), instance);
+        vm.label(USDC, "USDC");
+        vm.label(USD_ALPHA_SAFE, "USD Alpha Safe");
         walletUsdc = 5_000e6;
         deal(USDC, USD_ALPHA_SAFE, walletUsdc);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "an empty store adds nothing");
-        _seedMerklStore(USD_ALPHA_SAFE);
         (unclaimed,) = IMerklAssetsOf(MERKL_ADAPTER).getAdapterBalanceForAsset(USD_ALPHA_SAFE, USDC);
         assertGt(unclaimed, 0, "USD Alpha has unclaimed USDC rewards at the fork block");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "unclaimed rewards are excluded from settlement NAV");
     }
 
-    /// Unclaimed rewards come from the store at the value the deployed adapter reports; the adapter is not consulted,
-    /// and an unreadable root turns the leg into 0 rather than reverting the read.
-    function test_merklUnclaimedReadFromStoreIndependentOfAdapterAndRoot() public {
-        (FundConfig fc, bytes32 instance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
-        int256 expected = int256(walletUsdc + unclaimed);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), expected, "wallet plus unclaimed, as the deployed adapter values it");
-
-        vm.etch(MERKL_ADAPTER, hex"fe");
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), expected, "adapter gone: read unchanged");
-        vm.mockCallRevert(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), "no root");
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "root unreadable: unclaimed reads 0");
+    function test_merklUnclaimedLeftOutOfSettlementAndClaimedBalanceCounted() public {
+        (FundConfig fc, bytes32 instance, uint256 walletUsdc,) = _merklUsdFund();
         assertFalse(merkl.hasHolding(instance, USD_ALPHA_SAFE), "unclaimed rewards never block removal");
+        deal(USDC, USD_ALPHA_SAFE, walletUsdc + 1_000e6);
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + 1_000e6), "claimed wallet tokens are counted");
     }
 
-    /// A real Distributor claim moves the rewards into the Safe: the store's unclaimed figure drops by exactly what the
-    /// Safe receives, and the read does not move.
-    function test_merklRealClaimMovesValueWithoutChangingTheRead() public {
-        (FundConfig fc, bytes32 instance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
-        int256 before = fc.fundNavLean(USDC, USDC_DECIMALS);
+    function test_merklClaimThroughRolesAndRefreshesClaimTimestamp() public {
+        (FundConfig fc,, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
         (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
+        address manager = makeAddr("merkl manager");
+        vm.prank(curator);
+        fc.assignManager(manager, true);
+        IRolesV2 roles = fc.ROLES();
+
+        address[] memory users = _one(USD_ALPHA_SAFE);
+        address[] memory tokens = _one(USDC);
         uint256[] memory amounts = new uint256[](1);
         amounts[0] = cumulative;
         bytes32[][] memory proofs = new bytes32[][](1);
         proofs[0] = proof;
-        address[] memory users = _one(USD_ALPHA_SAFE);
-        address[] memory tokens = _one(USDC);
-        vm.prank(USD_ALPHA_SAFE);
-        IMerklClaim(MERKL_DISTRIBUTOR).claim(users, tokens, amounts, proofs);
+        bytes memory claimData = abi.encodeCall(IMerklClaim.claim, (users, tokens, amounts, proofs));
+        uint256 gasBefore = gasleft();
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, claimData, 0, ROLE_KEY, true);
+        console2.log("merkl claim via Roles gas", gasBefore - gasleft());
 
-        assertEq(IERC20BalanceCompare(USDC).balanceOf(USD_ALPHA_SAFE), walletUsdc + unclaimed, "claim paid the unclaimed amount");
-        assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), 0, "nothing left unclaimed");
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), before, "read unchanged by the claim");
+        assertEq(IERC20BalanceCompare(USDC).balanceOf(USD_ALPHA_SAFE), walletUsdc + unclaimed, "claim pays exact unclaimed amount");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "claimed amount enters settlement NAV");
+        (, uint48 firstClaimAt,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
+        assertEq(uint256(firstClaimAt), block.timestamp, "Distributor stores claim timestamp");
+
+        vm.warp(block.timestamp + 1);
+        uint256 balanceBeforeNoop = IERC20BalanceCompare(USDC).balanceOf(USD_ALPHA_SAFE);
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, claimData, 0, ROLE_KEY, true);
+        assertEq(IERC20BalanceCompare(USDC).balanceOf(USD_ALPHA_SAFE), balanceBeforeNoop, "repeat claim transfers nothing");
+        (, uint48 refreshedClaimAt,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
+        assertEq(uint256(refreshedClaimAt), block.timestamp, "repeat claim refreshes timestamp");
     }
 
-    /// When a Distributor read fails, burns its gas or answers in another layout, unclaimed rewards read as 0 and the
-    /// rest of the read still fits its gas. Reading `claimed` as 0 instead would count every past claim a second time.
-    function test_merklClaimedReadFailureUnderstates() public {
-        (FundConfig fc,, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "live read counts unclaimed");
-        bytes memory claimedCall = abi.encodeCall(IMerklDistributor.claimed, (USD_ALPHA_SAFE, USDC));
-
-        vm.mockCallRevert(MERKL_DISTRIBUTOR, claimedCall, "upgraded");
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "reverting claimed reads 0 unclaimed");
-        vm.clearMockedCalls();
-        vm.mockCall(MERKL_DISTRIBUTOR, claimedCall, abi.encode(uint256(0)));
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "short returndata reads 0 unclaimed");
-        vm.mockCall(MERKL_DISTRIBUTOR, claimedCall, abi.encode(uint256(0), block.timestamp + 1, bytes32(0)));
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "future claim timestamp reads 0 unclaimed");
-        vm.clearMockedCalls();
-
-        // A fixed gas budget the honest read fits in; a Distributor that burns all forwarded gas must not exhaust it.
-        uint256 budget = 400_000;
-        bytes memory read = abi.encodeCall(fc.fundNavLean, (USDC, USDC_DECIMALS));
-        (bool ok,) = address(fc).staticcall{gas: budget}(read);
-        assertTrue(ok, "control: the honest read fits the budget");
-        bytes32 liveRoot = IMerklDistributor(MERKL_DISTRIBUTOR).getMerkleRoot();
-        vm.etch(MERKL_DISTRIBUTOR, address(new ClaimedGasBurner(liveRoot)).code);
-        bytes memory ret;
-        (ok, ret) = address(fc).staticcall{gas: budget}(read);
-        assertTrue(ok, "claimed burning its gas does not exhaust the read");
-        assertEq(abi.decode(ret, (int256)), int256(walletUsdc), "gas-burning claimed reads 0 unclaimed");
-        vm.etch(MERKL_DISTRIBUTOR, hex"fe");
-        (ok, ret) = address(fc).staticcall{gas: budget}(read);
-        assertTrue(ok, "root read burning its gas does not exhaust the read");
-        assertEq(abi.decode(ret, (int256)), int256(walletUsdc), "gas-burning root read reads 0 unclaimed");
-    }
-
-    /// The store refuses a cumulative wider than Merkl's uint208 `Claim.amount` even when the live root proves it, and
-    /// refuses any write while the live root is zero.
-    function test_merklStoreRefusesUnclaimableAmountAndZeroRoot() public {
-        uint256 tooLarge = uint256(type(uint208).max) + 1;
-        // Mocked (labelled): a live one-leaf root proving the oversized amount, so only the width check can refuse it.
-        bytes32 oversizedRoot = MerklProof.leaf(USD_ALPHA_SAFE, USDC, tooLarge);
-        vm.mockCall(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), abi.encode(oversizedRoot));
-        vm.expectRevert(abi.encodeWithSelector(MerklCumulativeStore.CumulativeTooLarge.selector, tooLarge));
-        merklStore.submit(USD_ALPHA_SAFE, USDC, tooLarge, new bytes32[](0));
-
-        vm.mockCall(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), abi.encode(bytes32(0)));
-        vm.expectRevert(MerklCumulativeStore.ZeroRoot.selector);
-        merklStore.submit(USD_ALPHA_SAFE, USDC, 1, new bytes32[](0));
-    }
-
-    /// Anyone may write the store and nobody can write a value the live root does not prove. An entry counts only under
-    /// the root it was proven against: a later root with a lower cumulative (a clawed-back campaign) or without the
-    /// Safe's leaf at all never leaves the earlier, higher figure in the read.
-    function test_merklReadCountsOnlyValuesTheLiveRootProves() public {
-        (FundConfig fc,, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
+    function test_merklRolesRefusesOtherUsersAndUndeclaredTokens() public {
+        (FundConfig fc,,,) = _merklUsdFund();
         (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
-        address stranger = makeAddr("stranger");
-        vm.prank(stranger);
-        vm.expectRevert(MerklCumulativeStore.InvalidProof.selector);
-        merklStore.submit(USD_ALPHA_SAFE, USDC, cumulative + 1, proof);
-        vm.prank(stranger);
-        merklStore.submit(USD_ALPHA_SAFE, USDC, cumulative, proof);
-        (uint256 stored,) = merklStore.entries(USD_ALPHA_SAFE, USDC);
-        assertEq(stored, cumulative, "a stranger's real proof is recorded");
-
-        // Mocked (labelled): a new live root without the Safe's (USDC) leaf. Nothing can be written for the Safe, and
-        // the earlier entry no longer counts.
-        bytes32 rootWithoutSafe = MerklProof.leaf(address(0xBEEF), USDC, 1);
-        vm.mockCall(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), abi.encode(rootWithoutSafe));
-        vm.expectRevert(MerklCumulativeStore.InvalidProof.selector);
-        merklStore.submit(USD_ALPHA_SAFE, USDC, 0, new bytes32[](0));
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "a root without the Safe's leaf reads 0 unclaimed");
-
-        // Mocked (labelled): a new live root proving a lower cumulative (half the unclaimed amount clawed back), as a
-        // one-leaf tree.
-        uint256 unclaimedAfter = unclaimed / 2;
-        uint256 lower = cumulative - (unclaimed - unclaimedAfter);
-        bytes32 lowerRoot = MerklProof.leaf(USD_ALPHA_SAFE, USDC, lower);
-        vm.mockCall(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), abi.encode(lowerRoot));
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "the higher, earlier entry is not read");
-        vm.prank(stranger);
-        merklStore.submit(USD_ALPHA_SAFE, USDC, lower, new bytes32[](0));
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimedAfter), "the lower proven value is read");
-    }
-
-    /// Replacing the Merkl declaration with a module over a fresh store passes `replacePosition` (same Distributor
-    /// namespace, same token and kind) and reads 0 unclaimed until the new store is seeded, so a store migration seeds
-    /// first (spec §3.2).
-    function test_merklStoreReplacementReadsZeroUntilSeeded() public {
-        (FundConfig fc, bytes32 instance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
-        MerklCumulativeStore store2 = new MerklCumulativeStore(IMerklDistributor(MERKL_DISTRIBUTOR));
-        MerklRewardsModule merkl2 = new MerklRewardsModule(keccak256("merkl-reward-v2"), MERKL_ADAPTER, store2);
-        registry.register(merkl2);
-        bytes32 oldId = merkl.moduleId();
-        bytes32 newId = merkl2.moduleId();
+        address manager = makeAddr("merkl policy manager");
         vm.prank(curator);
-        fc.replacePosition(oldId, instance, newId, instance);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "unseeded store reads 0 unclaimed");
-        (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
-        store2.submit(USD_ALPHA_SAFE, USDC, cumulative, proof);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "seeded store restores the read");
+        fc.assignManager(manager, true);
+        IRolesV2 roles = fc.ROLES();
+
+        address[] memory users = _one(makeAddr("other user"));
+        address[] memory tokens = _one(USDC);
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = cumulative;
+        bytes32[][] memory proofs = new bytes32[][](1);
+        proofs[0] = proof;
+        bytes memory data = abi.encodeCall(IMerklClaim.claim, (users, tokens, amounts, proofs));
+        vm.expectPartialRevert(CONDITION_VIOLATION);
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, data, 0, ROLE_KEY, true);
+
+        users[0] = USD_ALPHA_SAFE;
+        tokens[0] = address(0xBEEF);
+        data = abi.encodeCall(IMerklClaim.claim, (users, tokens, amounts, proofs));
+        vm.expectPartialRevert(CONDITION_VIOLATION);
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, data, 0, ROLE_KEY, true);
     }
 
-    /// A Merkl reward declaration and a plain wallet declaration of the same token count the Safe's balance once and
-    /// the unclaimed rewards once; removing the wallet declaration keeps both, and the Merkl one cannot drop the balance.
     function test_merklAndWalletDeclarationsOfOneTokenCountOnceAndSurviveRemoval() public {
-        (FundConfig fc, bytes32 usdcInstance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
+        (FundConfig fc, bytes32 usdcInstance, uint256 walletUsdc,) = _merklUsdFund();
         bytes32 merklId = merkl.moduleId();
         bytes32 walletId = walletTokens.moduleId();
         this.addAs(fc, walletId, usdcInstance);
-        int256 expected = int256(walletUsdc + unclaimed);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), expected, "balance and unclaimed counted once");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "balance counted once");
 
         vm.prank(curator);
         fc.removePosition(walletId, usdcInstance);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), expected, "Merkl declaration still covers USDC");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "Merkl declaration still covers USDC");
         vm.expectRevert(abi.encodeWithSelector(FundConfig.WalletAssetNotEmpty.selector, merklId, usdcInstance, USDC));
         vm.prank(curator);
         fc.removePosition(merklId, usdcInstance);

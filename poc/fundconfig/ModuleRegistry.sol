@@ -8,14 +8,18 @@ contract ModuleRegistry {
     error NotOwner();
     error ModuleAlreadyRegistered(bytes32 moduleId);
     error UnknownModule(bytes32 moduleId);
+    error ModuleDeprecated(bytes32 moduleId);
 
-    /// @notice Emitted when a module is registered.
     event ModuleRegistered(bytes32 indexed moduleId, address module);
+    /// @notice Emitted when a registered module is deprecated for future declarations.
+    event ModuleDeprecationChanged(bytes32 indexed moduleId, bool deprecated);
 
     /// @notice Registry owner allowed to register modules.
     address public immutable owner;
 
     mapping(bytes32 => IPositionModule) private _modules;
+    mapping(bytes32 => bool) private _deprecated;
+
 
     constructor(address owner_) {
         owner = owner_;
@@ -28,6 +32,21 @@ contract ModuleRegistry {
         if (address(_modules[id]) != address(0)) revert ModuleAlreadyRegistered(id);
         _modules[id] = module;
         emit ModuleRegistered(id, address(module));
+    }
+    /// @notice Disables (or re-enables) future declarations of `moduleId`; existing positions remain readable.
+    function setDeprecated(bytes32 moduleId, bool deprecated_) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (address(_modules[moduleId]) == address(0)) revert UnknownModule(moduleId);
+        _deprecated[moduleId] = deprecated_;
+        emit ModuleDeprecationChanged(moduleId, deprecated_);
+    }
+
+    function isDeprecated(bytes32 moduleId) external view returns (bool) {
+        return _deprecated[moduleId];
+    }
+
+    function requireNotDeprecated(bytes32 moduleId) external view {
+        if (_deprecated[moduleId]) revert ModuleDeprecated(moduleId);
     }
 
     /// @notice Returns the module registered under `moduleId`, reverting if none is.

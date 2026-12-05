@@ -579,6 +579,34 @@ contract FundConfigForkTest is TestEnvConfigurator {
         amounts[0] = amount;
         (value,) = INAVCalculator(NAV_PROXY).calculateValue(assets, amounts, USDC);
     }
+
+    /// @notice The lean read values only Aave variable debt, so Roles must refuse a stable-rate (mode 1) borrow and
+    ///         repay. Aave itself rejects mode 1 on mainnet, so the expected error is Roles' own `ConditionViolation`,
+    ///         raised before the call reaches Aave; the mode-2 calls show the leaves still admit variable debt.
+    function test_T15_aaveBorrowAndRepayPinnedToVariableRate() public {
+        (address safe, FundConfig fc, IRolesV2 roles) = _newFund(150);
+        deal(WETH, safe, 1 ether);
+        _addPosition(fc, aave, _addr(WETH));
+        _addPosition(fc, aaveBorrow, _addr(USDC));
+        _manager(fc);
+        // Resolved once: `_aavePool()` is an external call and must not sit between `expectPartialRevert` and the call.
+        address pool = _aavePool();
+        _exec(roles, WETH, abi.encodeCall(IERC20.approve, (pool, 1 ether)), CALL);
+        _exec(roles, pool, abi.encodeCall(IAavePoolFork.supply, (WETH, 1 ether, safe, 0)), CALL);
+
+        vm.expectPartialRevert(CONDITION_VIOLATION);
+        _exec(roles, pool, abi.encodeCall(IAavePoolFork.borrow, (USDC, 100e6, 1, 0, safe)), CALL);
+        _exec(roles, pool, abi.encodeCall(IAavePoolFork.borrow, (USDC, 100e6, 2, 0, safe)), CALL);
+        assertEq(IERC20(USDC).balanceOf(safe), 100e6, "variable-rate borrow went through");
+
+        _exec(roles, USDC, abi.encodeCall(IERC20.approve, (pool, 100e6)), CALL);
+        vm.expectPartialRevert(CONDITION_VIOLATION);
+        _exec(roles, pool, abi.encodeWithSignature("repay(address,uint256,uint256,address)", USDC, 1e6, 1, safe), CALL);
+        _exec(roles, pool, abi.encodeWithSignature("repay(address,uint256,uint256,address)", USDC, 1e6, 2, safe), CALL);
+        assertEq(IERC20(USDC).balanceOf(safe), 99e6, "variable-rate repay went through");
+    }
+
+    bytes4 internal constant CONDITION_VIOLATION = bytes4(keccak256("ConditionViolation(uint8,bytes32)"));
 }
 
 /// @notice ERC4626-shaped contract that answers `asset()` but is claimed by no canonical Morpho factory.
@@ -639,6 +667,9 @@ contract MutablePermissionModule is IPositionModule {
 
     function receipts(bytes32) external pure returns (address[] memory out) {
         out = new address[](0);
+    }
+    function leanKind() external pure returns (uint8) {
+        return 0;
     }
 }
 

@@ -41,7 +41,7 @@ library LibraryPins {
     address internal constant PRICE_FEED_LIB = 0xaBCC2526a6ebCFE637EB2B660410adff60eCFB73;
     address internal constant NAV_REGISTRY_LIB = 0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D;
     /// @dev Salt `("DeriveRecordReader", 1)`. Linked into DeriveCelestiaAttestedBalanceAdapter.
-    address internal constant DERIVE_RECORD_READER = 0x5430D30C6443883993745c1cbE8da13CaA136282;
+    address internal constant DERIVE_RECORD_READER = 0x72AFCeeab583b5F762Bf298a649f53f87E696aAA;
 
     /// @dev True if the 20-byte `needle` address appears verbatim anywhere in `haystack` — the linker embeds a
     ///      pinned library's address directly in the linked creation bytecode.

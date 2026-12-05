@@ -1029,6 +1029,29 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), trusted - 1, "unpaid trusted remainder still counted");
     }
 
+    /// @dev No mocks: the cbBTC Carry Safe really claimed USDC at block 26,560,601 under root 0xa1f25f74…, which
+    ///      grew its leaf past the fixture's 177,825,955 to 180,638,287. A submission made against the fork-block
+    ///      root must stop counting once that payout lands in the wallet.
+    function test_merklRealClaimUnderLaterRootCountsOnce() public {
+        bytes32 instance = bytes32(uint256(uint160(USDC)));
+        vm.label(CBBTC_SAFE, "cbBTC Carry Safe");
+        _seedMerklStore(CBBTC_SAFE);
+        (uint256 cumulative,) = _merklEntry(CBBTC_SAFE, USDC);
+        (uint208 claimedAtSubmit,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(CBBTC_SAFE, USDC);
+        assertEq(claimedAtSubmit, 0, "fixture: never claimed at the fork block");
+        assertEq(merkl.leanAmount(instance, CBBTC_SAFE), cumulative, "whole proven leaf submitted and counted");
+        uint256 walletBefore = IERC20Metadata(USDC).balanceOf(CBBTC_SAFE);
+
+        vm.makePersistent(address(merklStore), address(merkl));
+        vm.rollFork(26_560_601);
+        (uint208 claimedNow,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(CBBTC_SAFE, USDC);
+        assertGt(claimedNow, cumulative, "the later root grew the leaf before the claim");
+        assertGe(
+            IERC20Metadata(USDC).balanceOf(CBBTC_SAFE), walletBefore + claimedNow, "payout is now in the wallet"
+        );
+        assertEq(merkl.leanAmount(instance, CBBTC_SAFE), 0, "submitted rewards are not counted beside the payout");
+    }
+
     function test_merklRejectsBadConstructionAndClaimedAboveCumulative() public {
         vm.expectRevert(abi.encodeWithSelector(MerklRewardsModule.InvalidMaxAge.selector, 0));
         new MerklRewardsModule(keccak256("zero-age"), MERKL_ADAPTER, merklStore, 0);

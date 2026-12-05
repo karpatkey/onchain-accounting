@@ -735,6 +735,26 @@ def is_option_candidate(r, max_options=12):
             and all(bal == 0 or (asset == CASH_ASSET and sid == 0 and bal > 0) for asset, bal, sid in r["collateral"]))
 
 
+def pick_option_record(recs, provable, feeds_for, clock=time.time):
+    """(k, feeds, expected, now) for the first USDC + options record that proves and values, or None.
+
+    Stops trying candidates MAX_FEED_AGE s after it starts: a market whose feeds stay incoherent costs every candidate
+    in it FEED_ATTEMPTS fetches, and the pinned batch ages meanwhile.
+    """
+    deadline = clock() + MAX_FEED_AGE
+    for k, r in enumerate(recs):
+        if clock() > deadline:
+            print(f"stopped picking after {MAX_FEED_AGE} s", file=sys.stderr)
+            return None
+        if not is_option_candidate(r) or not provable(k):
+            continue
+        try:
+            return (k, *feeds_for([r]))
+        except FeedError as e:
+            print(f"skip {r['id']}: {e}", file=sys.stderr)
+    return None
+
+
 # ------------------------------------------------------------------------------------------------ preflight
 # Settlement in-flight check (docs/plans/2026-11-27-derive-in-flight-value.md). Value between a fund Safe and Derive
 # is in neither NAV leg: a deposit queued on Ethereum but not yet applied by a batch, a withdrawal parked in the
@@ -1050,19 +1070,11 @@ def main():
             sys.exit("no provable subaccount holding only mapped collateral in the newest batch; try after the next "
                      "batch")
     elif a.pick_options:
-        ks = None
-        for k, r in enumerate(recs):
-            if not is_option_candidate(r) or not provable(k):
-                continue
-            try:
-                feeds, expected, now = feeds_for([r])
-            except FeedError as e:
-                print(f"skip {r['id']}: {e}", file=sys.stderr)
-                continue
-            ks = [k]
-            break
-        if ks is None:
+        picked = pick_option_record(recs, provable, feeds_for)
+        if picked is None:
             sys.exit("no USDC + options subaccount in the newest batch can be valued; try after the next batch")
+        k, feeds, expected, now = picked
+        ks = [k]
     else:
         missing = [s for s in a.subaccount if s not in by_id]
         if missing:

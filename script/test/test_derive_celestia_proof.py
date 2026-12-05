@@ -404,6 +404,20 @@ class BuildFeedsTest(unittest.TestCase):
                 self.assertEqual(len(fetched), len(responses))
                 self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE] * (len(responses) - 1))
 
+    def test_pick_options_stops_at_its_deadline(self):
+        recs = [{"id": i, "perps": 0, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
+                for i in (1, 2)]
+        t = [self.now]
+        tried = []
+
+        def feeds_for(rs):
+            tried.append(rs[0]["id"])
+            t[0] += p.MAX_FEED_AGE + 1  # the first candidate's fetches outlast the deadline
+            raise p.FeedSpreadError("incoherent")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(p.pick_option_record(recs, lambda k: True, feeds_for, clock=lambda: t[0]))
+        self.assertEqual(tried, [1])
+
 
 class CurlTest(unittest.TestCase):
     """_curl against a loopback server."""

@@ -339,8 +339,9 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    balances are index-scaled, a debt read unscaled is understated), `managerId`, the perp fields and the four tail
    varints. Ask whether any user-chosen record field can carry 20 arbitrary bytes: framing at a prover-chosen
    offset rests on no other user being able to write the fund's owner address into the blob.
-5. Audit pass, deployment config and the settlement-guard integration. The deployment config for the HYPE price is in
-   `custom-price-feeds/1.json` (`DeriveHypeSpot`) and `nav-config/assets-and-price-feeds/1.json` (`HYPE`); re-read
+5. Audit pass, deployment config and the settlement-guard integration. The HYPE price's deploy entry is
+   `custom-price-feeds/1.json` `DeriveHypeSpot`, `"enabled": false` until 5 and 5a close; enabling it adds the `HYPE`
+   asset to `nav-config/assets-and-price-feeds/1.json` in the same change (`src/prices/PRICE_ADAPTERS.md`); re-read
    VAPP's `programVKey()` and `verifier()` onchain before `03` runs.
 5a. Derive's answers on the blob's oracle-feed layout (section "A HYPE price from the same batch"); until then the
    price depends on a reverse-engineered layout.

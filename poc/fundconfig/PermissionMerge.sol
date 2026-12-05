@@ -31,7 +31,8 @@ library Cond {
     ///         users all equal the avatar and tokens all equal the declared token; amounts and proofs pass.
     /// @dev Flat tree in breadth-first order. `amounts` and `proofs` are typed Static with `Pass`: Roles then reads only
     ///      their head word and decodes nothing below it. Typing them as arrays makes Roles walk every proof element
-    ///      for no check, measured at +34,665 gas per claim through Roles.
+    ///      for no check: one fixture claim through Roles cost 261,390 gas array-typed against 226,725 Static-typed
+    ///      (one-off measurement on 2026-12-05, not a committed test).
     function claimEveryUserAndToken(ConditionFlat memory user, ConditionFlat memory token)
         internal
         pure

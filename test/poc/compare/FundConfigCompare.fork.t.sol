@@ -924,8 +924,8 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         vm.prank(MERKL_KEEPER);
         merklStore.submit(USD_ALPHA_SAFE, USDC, 0, 0, new bytes32[](0));
         (, uint48 submittedAt,) = merklStore.entries(USD_ALPHA_SAFE, USDC);
-        vm.warp(submittedAt + 1 minutes - 1);
-        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), 0, "fresh zero entry passes");
+        vm.warp(submittedAt + 1 minutes);
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), 0, "entry exactly MAX_AGE old still passes");
         vm.warp(submittedAt + 1 minutes + 1);
         vm.expectRevert(
             abi.encodeWithSelector(MerklRewardsModule.MerklRewardStale.selector, USDC, submittedAt)
@@ -972,6 +972,154 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         vm.expectPartialRevert(CONDITION_VIOLATION);
         vm.prank(manager);
         roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, data, 0, ROLE_KEY, true);
+    }
+
+    /// A Safe can approve keepers only for itself, and revoking one stops its submissions.
+    function test_merklKeeperIsPerAccountAndRevocable() public {
+        (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
+        (uint208 claimedAmount,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
+        uint256 unclaimed = cumulative - claimedAmount;
+        address outsider = makeAddr("self-approved outsider");
+        vm.prank(outsider);
+        merklStore.setKeeper(outsider, true);
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardStore.NotKeeper.selector, USD_ALPHA_SAFE, outsider));
+        vm.prank(outsider);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, unclaimed, cumulative, proof);
+
+        vm.prank(USD_ALPHA_SAFE);
+        merklStore.setKeeper(MERKL_KEEPER, true);
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, unclaimed, cumulative, proof);
+        vm.prank(USD_ALPHA_SAFE);
+        merklStore.setKeeper(MERKL_KEEPER, false);
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardStore.NotKeeper.selector, USD_ALPHA_SAFE, MERKL_KEEPER));
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, unclaimed, cumulative, proof);
+    }
+
+    /// A campaign the keeper excluded is reallocated, so the later leaf drops to claimed-at-submission plus the trusted
+    /// amount; the Safe's claim then pays exactly the trusted amount. The read must not also keep counting it.
+    function test_merklClaimUnderLowerLeafCountsTrustedRewardsOnce() public {
+        (FundConfig fc, bytes32 instance, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
+        (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
+        (uint208 claimedAtSubmit,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(USD_ALPHA_SAFE, USDC);
+        uint256 trusted = unclaimed / 2;
+        assertGt(trusted, 0, "fixture: at least 2 units unclaimed");
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, trusted, cumulative, proof);
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + trusted), "only the trusted amount is counted");
+
+        // Mocked (labelled): the Distributor state a real claim of the lower leaf leaves behind.
+        uint256 laterLeaf = uint256(claimedAtSubmit) + trusted;
+        vm.mockCall(
+            MERKL_DISTRIBUTOR,
+            abi.encodeCall(IMerklDistributor.claimed, (USD_ALPHA_SAFE, USDC)),
+            abi.encode(laterLeaf, block.timestamp, bytes32(uint256(1)))
+        );
+        deal(USDC, USD_ALPHA_SAFE, walletUsdc + trusted);
+        assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), 0, "nothing trusted is left unclaimed");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + trusted), "trusted rewards counted once");
+
+        // A smaller payout (an allowlisted creator reallocated part of the trusted amount) leaves the rest counted.
+        vm.mockCall(
+            MERKL_DISTRIBUTOR,
+            abi.encodeCall(IMerklDistributor.claimed, (USD_ALPHA_SAFE, USDC)),
+            abi.encode(uint256(claimedAtSubmit) + 1, block.timestamp, bytes32(uint256(1)))
+        );
+        assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), trusted - 1, "unpaid trusted remainder still counted");
+    }
+
+    function test_merklRejectsBadConstructionAndClaimedAboveCumulative() public {
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardsModule.InvalidMaxAge.selector, 0));
+        new MerklRewardsModule(keccak256("zero-age"), MERKL_ADAPTER, merklStore, 0);
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardsModule.InvalidMaxAge.selector, 7 days + 1));
+        new MerklRewardsModule(keccak256("long-age"), MERKL_ADAPTER, merklStore, 7 days + 1);
+        bytes32 wideInstance = bytes32((uint256(1) << 160) | uint160(USDC));
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardsModule.InvalidRewardAsset.selector, address(0)));
+        merkl.validate(wideInstance);
+
+        (uint256 cumulative, bytes32[] memory proof) = _merklEntry(USD_ALPHA_SAFE, USDC);
+        vm.prank(USD_ALPHA_SAFE);
+        merklStore.setKeeper(MERKL_KEEPER, true);
+        // Mocked (labelled): claimed above the proven leaf, the state after a later root lowered it below past claims.
+        vm.mockCall(
+            MERKL_DISTRIBUTOR,
+            abi.encodeCall(IMerklDistributor.claimed, (USD_ALPHA_SAFE, USDC)),
+            abi.encode(cumulative + 1, block.timestamp, bytes32(0))
+        );
+        vm.expectRevert(
+            abi.encodeWithSelector(MerklRewardStore.ClaimedExceedsCumulative.selector, cumulative + 1, cumulative)
+        );
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, 1, cumulative, proof);
+    }
+
+    /// With two reward tokens declared, the merged claim permission is one `Or` branch per token: each token claims
+    /// on its own; a batch mixing the two tokens, or adding another user or token, is refused.
+    function test_merklTwoTokenClaimPermission() public {
+        (FundConfig fc,,,) = _merklUsdFund();
+        (address[] memory fixtureUsers, MerklRewardsAttestedBalanceAdapter.Allocation[][] memory allocs) = _merklSubmissions();
+        MerklRewardsAttestedBalanceAdapter.Allocation memory a;
+        MerklRewardsAttestedBalanceAdapter.Allocation memory b;
+        for (uint256 i; i < fixtureUsers.length; ++i) {
+            if (fixtureUsers[i] != USD_ALPHA_SAFE) continue;
+            assertEq(allocs[i].length, 2, "fixture: USD Alpha has two reward tokens");
+            (a, b) = allocs[i][0].token == USDC ? (allocs[i][0], allocs[i][1]) : (allocs[i][1], allocs[i][0]);
+        }
+        this.addAs(fc, merkl.moduleId(), bytes32(uint256(uint160(b.token))));
+        address manager = makeAddr("merkl two-token manager");
+        vm.prank(curator);
+        fc.assignManager(manager, true);
+        IRolesV2 roles = fc.ROLES();
+
+        address safe = USD_ALPHA_SAFE;
+        address other = makeAddr("other address");
+        _expectClaimRefused(roles, manager, _two(safe, other), _two(a.token, a.token), a, a);
+        _expectClaimRefused(roles, manager, _two(safe, safe), _two(a.token, other), a, a);
+        _expectClaimRefused(roles, manager, _two(safe, safe), _two(a.token, b.token), a, b);
+
+        uint256 balanceA = IERC20BalanceCompare(a.token).balanceOf(safe);
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, _claimData(_one(safe), _one(a.token), a, a, 1), 0, ROLE_KEY, true);
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, _claimData(_one(safe), _one(b.token), b, b, 1), 0, ROLE_KEY, true);
+        (uint208 claimedA,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(safe, a.token);
+        (uint208 claimedB,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(safe, b.token);
+        assertEq(uint256(claimedA), a.cumulativeAmount, "first token claimed through its branch");
+        assertEq(uint256(claimedB), b.cumulativeAmount, "second token claimed through its branch");
+        assertGt(IERC20BalanceCompare(a.token).balanceOf(safe), balanceA, "first token paid to the Safe");
+    }
+
+    function _expectClaimRefused(
+        IRolesV2 roles,
+        address manager,
+        address[] memory users,
+        address[] memory tokens,
+        MerklRewardsAttestedBalanceAdapter.Allocation memory first,
+        MerklRewardsAttestedBalanceAdapter.Allocation memory second
+    ) internal {
+        bytes memory data = _claimData(users, tokens, first, second, 2);
+        vm.expectPartialRevert(CONDITION_VIOLATION);
+        vm.prank(manager);
+        roles.execTransactionWithRole(MERKL_DISTRIBUTOR, 0, data, 0, ROLE_KEY, true);
+    }
+
+    function _claimData(
+        address[] memory users,
+        address[] memory tokens,
+        MerklRewardsAttestedBalanceAdapter.Allocation memory first,
+        MerklRewardsAttestedBalanceAdapter.Allocation memory second,
+        uint256 n
+    ) internal pure returns (bytes memory) {
+        uint256[] memory amounts = new uint256[](n);
+        bytes32[][] memory proofs = new bytes32[][](n);
+        amounts[0] = first.cumulativeAmount;
+        proofs[0] = first.proof;
+        if (n == 2) {
+            amounts[1] = second.cumulativeAmount;
+            proofs[1] = second.proof;
+        }
+        return abi.encodeCall(IMerklClaim.claim, (users, tokens, amounts, proofs));
     }
 
     function test_merklAndWalletDeclarationsOfOneTokenCountOnceAndSurviveRemoval() public {

@@ -57,24 +57,26 @@ contract MerklRewardsModule is IPositionModule, IModuleLeanRead {
 
     function hasHolding(bytes32, address) external pure returns (bool) { return false; }
 
-    /// @notice Unclaimed rewards counted in settlement: the submitted amount, capped by the proven cumulative minus the
-    ///         live `claimed`. Reverts when no submission exists or the latest is older than `MAX_AGE`.
+    /// @notice Unclaimed rewards counted in settlement: the submitted amount minus everything the Distributor paid the
+    ///         account since the submission. Reverts when no submission exists or the latest is older than `MAX_AGE`.
     /// @dev Reverting, not reading 0: a missing value prices shares below NAV, and a stale one can also overstate after
-    ///      a reallocation lowered the cumulative. The keeper can always refresh; a zero amount needs no proof. A claim
-    ///      after the submission raises `claimed` to the cumulative, so the leg drops to 0 as the tokens reach the wallet
-    ///      pass. A failed or malformed Distributor read counts 0, which can only understate.
+    ///      a reallocation lowered the cumulative. The keeper can always refresh; a zero amount needs no proof.
+    ///      Subtracting payouts, not capping by the stored cumulative: when a later root lowers the leaf (a campaign the
+    ///      keeper excluded was reallocated) a claim pays less than the old cumulative, and a cumulative cap would keep
+    ///      counting tokens already in the wallet pass. A failed or malformed Distributor read counts 0, which can only
+    ///      understate.
     function leanAmount(bytes32 instance, address account) external view returns (uint256) {
         address token = _asset(instance);
-        (uint208 unclaimed, uint48 submittedAt, uint208 cumulative) = STORE.entries(account, token);
+        (uint208 unclaimed, uint48 submittedAt, uint208 claimedAtSubmit) = STORE.entries(account, token);
         if (submittedAt == 0 || block.timestamp - submittedAt > MAX_AGE) {
             revert MerklRewardStale(token, submittedAt);
         }
         if (unclaimed == 0) return 0;
         (bool ok, uint256 claimedAmount, uint256 claimedAt) =
             _distributorRead(abi.encodeCall(IMerklDistributor.claimed, (account, token)), 96);
-        if (!ok || claimedAt > block.timestamp) return 0;
-        uint256 remaining = cumulative > claimedAmount ? cumulative - claimedAmount : 0;
-        return unclaimed < remaining ? unclaimed : remaining;
+        if (!ok || claimedAt > block.timestamp || claimedAmount < claimedAtSubmit) return 0;
+        uint256 paid = claimedAmount - claimedAtSubmit;
+        return paid >= unclaimed ? 0 : unclaimed - paid;
     }
 
     function _distributorRead(bytes memory data, uint256 minReturn)

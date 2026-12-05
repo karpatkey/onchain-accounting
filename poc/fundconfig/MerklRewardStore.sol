@@ -12,12 +12,13 @@ import {IMerklDistributor} from "src/balances/AttestedBalanceAdapters/MerklRewar
 ///      off-chain creator allowlist); the proof bounds what it can claim, and only keepers the account itself approved
 ///      can write. Trust boundary: a compromised keeper can overstate up to the proven unclaimed amount.
 contract MerklRewardStore {
-    /// @dev Two slots. Amounts fit in uint208 because Merkl's `Claim.amount` is a uint208; the proven root is emitted
-    ///      but not stored because the read bounds the value by the live `claimed`, not by root liveness.
+    /// @dev Two slots. Amounts fit in uint208 because Merkl's `Claim.amount` is a uint208. The read subtracts whatever
+    ///      the Distributor paid since `claimedAtSubmit` (`claimed` only grows: a claim below it underflows in
+    ///      `Distributor._claim`), so it needs neither the cumulative nor the root; both are emitted.
     struct Entry {
         uint208 unclaimed;
         uint48 submittedAt;
-        uint208 cumulative;
+        uint208 claimedAtSubmit;
     }
 
     error NotKeeper(address account, address keeper);
@@ -53,6 +54,7 @@ contract MerklRewardStore {
     {
         if (!isKeeper[account][msg.sender]) revert NotKeeper(account, msg.sender);
         bytes32 root;
+        uint208 claimedAmount;
         if (unclaimed == 0) {
             cumulative = 0;
         } else {
@@ -60,13 +62,13 @@ contract MerklRewardStore {
             root = DISTRIBUTOR.getMerkleRoot();
             if (root == bytes32(0)) revert ZeroRoot();
             if (!MerklProof.verify(MerklProof.leaf(account, token, cumulative), proof, root)) revert InvalidProof();
-            (uint208 claimedAmount,,) = DISTRIBUTOR.claimed(account, token);
+            (claimedAmount,,) = DISTRIBUTOR.claimed(account, token);
             if (claimedAmount > cumulative) revert ClaimedExceedsCumulative(claimedAmount, cumulative);
             uint256 available = cumulative - claimedAmount;
             if (unclaimed > available) revert UnclaimedExceedsAvailable(unclaimed, available);
         }
-        // Both casts are lossless: unclaimed <= cumulative <= type(uint208).max, and timestamps fit in uint48.
-        entries[account][token] = Entry(uint208(unclaimed), uint48(block.timestamp), uint208(cumulative));
+        // Lossless: unclaimed <= cumulative <= type(uint208).max, and timestamps fit in uint48.
+        entries[account][token] = Entry(uint208(unclaimed), uint48(block.timestamp), claimedAmount);
         emit RewardSubmitted(account, token, unclaimed, cumulative, root, block.timestamp);
     }
 }

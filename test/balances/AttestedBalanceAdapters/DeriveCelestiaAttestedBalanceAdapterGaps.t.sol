@@ -716,4 +716,79 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         _expectSubmitRevert(alice, ratesOver, err);
         _expectSubmitRevert(alice, volsOver, err);
     }
+
+    // ───────────────────────────────────────────────────────────── settlement window, feed contract uniqueness
+
+    /// @dev Live feeds for `asset`'s `expiry`, all stamped now; the forward carries the given settlement aggregates.
+    function _windowFeeds(address asset, uint256 spot, uint256 expiry, uint256 start, uint256 latest)
+        internal
+        view
+        returns (IDeriveOptionPricer.Feeds memory fd)
+    {
+        fd = DeriveBlobBuilder.noFeeds();
+        fd.spots = _spots1(_spot(asset, spot, NOW_T, DEADLINE));
+        fd.forwards = _fwds1(_fwd(asset, expiry, start, latest, NOW_T, DEADLINE));
+        fd.rates = _rates1(_rate(asset, expiry, NOW_T, DEADLINE));
+        fd.vols = _vols1(_vol(asset, expiry, NOW_T, DEADLINE));
+    }
+
+    /// @dev alice holds one long call of `asset` at `strike8` expiring at `expiry`; bob frames the blob.
+    function _windowBlob(address asset, uint256 strike8, uint256 expiry)
+        internal
+        returns (DeriveBlobBuilder.Blob memory)
+    {
+        DeriveBlobBuilder.Rec memory r = _rec(100, alice, DERIVE_SIX, 0);
+        r.opts = _opts1(_opt(asset, strike8, true, 1e12, expiry));
+        return _blob(r, _rec(101, bob, DERIVE_A, 1e12));
+    }
+
+    /// @dev A live option 1799 s from expiry is inside Derive's 30-minute settlement window, where its forward is no
+    ///      longer spot + fwdDiff: refused.
+    function test_liveOptionInsideSettlementWindowIsRefused() public {
+        uint256 expiry = NOW_T + 1799;
+        DeriveBlobBuilder.Blob memory b = _windowBlob(OPT_HYPE, 50e8, expiry);
+        _expectSubmitRevert(
+            alice,
+            b.payload(_ps1(b.proof(0, 100, false)), _windowFeeds(OPT_HYPE, 60e18, expiry, 0, 0)),
+            abi.encodeWithSelector(IDeriveOptionPricer.InSettlementWindow.selector, OPT_HYPE, expiry)
+        );
+    }
+
+    /// @dev 1800 s from expiry the window has not opened: the option is priced from the live feeds.
+    function test_liveOptionAtSettlementWindowEdgeIsPriced() public {
+        uint256 expiry = NOW_T + 1800;
+        DeriveBlobBuilder.Blob memory b = _windowBlob(OPT_HYPE, 50e8, expiry);
+        _submit(alice, b.payload(_ps1(b.proof(0, 100, false)), _windowFeeds(OPT_HYPE, 60e18, expiry, 0, 0)));
+        assertGt(_cashLeg(alice), 0, "the in-the-money call is worth something");
+    }
+
+    /// @dev The review's PoC: a long ETH 2000-call 300 s from expiry, spot 2100, and 25 of the window's 30 minutes
+    ///      sampled at 1900. Derive's blended forward is (1500 * 1900 + 300 * 2100) / 1800 ≈ 1933, so the call is
+    ///      worth ~0; F = spot + fwdDiff = 2100 would credit ~100. Refused instead.
+    function test_settlementWindowPocIsRefused() public {
+        uint256 expiry = NOW_T + 300;
+        uint256 start = 1_000_000e18;
+        DeriveBlobBuilder.Blob memory b = _windowBlob(OPT_ETH, 2000e8, expiry);
+        IDeriveOptionPricer.Feeds memory fd = _windowFeeds(OPT_ETH, 2100e18, expiry, start, start + 1900e18 * 1500);
+        _expectSubmitRevert(
+            alice,
+            b.payload(_ps1(b.proof(0, 100, false)), fd),
+            abi.encodeWithSelector(IDeriveOptionPricer.InSettlementWindow.selector, OPT_ETH, expiry)
+        );
+    }
+
+    /// @dev An item names its market only through its feed contract: two markets sharing a spot feed are refused,
+    ///      or an ETH spot item could be relabelled as BTC's.
+    function test_pricerConstructorRefusesFeedSharedAcrossMarkets() public {
+        IDeriveOptionPricer.OptionMarket[] memory markets = _markets();
+        markets[1].spotFeed = markets[0].spotFeed;
+        _expectPricerRevert(markets, feedSigners);
+    }
+
+    /// @dev The uniqueness spans feed kinds too: one market's rate feed reused as another's vol feed is refused.
+    function test_pricerConstructorRefusesFeedSharedAcrossKinds() public {
+        IDeriveOptionPricer.OptionMarket[] memory markets = _markets();
+        markets[2].volFeed = markets[0].rateFeed;
+        _expectPricerRevert(markets, feedSigners);
+    }
 }

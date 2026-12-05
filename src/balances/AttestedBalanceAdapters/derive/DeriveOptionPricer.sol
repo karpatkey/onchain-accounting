@@ -42,16 +42,19 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
 
     /// @notice Maximum spread between the oldest and newest of the four items (spot, forward, rate, vol) that price one
     ///         live option. Without it a submitter could mix items from different moments of the {MAX_FEED_AGE} window
-    ///         (the highest spot with the highest vol); with it each option is valued from one snapshot. Per option,
-    ///         not per call, so independently updated markets and expiries cannot refuse a submit. Derive's four kinds
-    ///         sit within 22 s of each other for every option in the recorded fetches, hence 60 s.
+    ///         (the highest spot with the highest vol); with it each option is valued from one snapshot. Checked per
+    ///         option, not per call, so markets are independent of each other. The expiries of one market share its
+    ///         one spot item (a second item would be unused), so each expiry's items must lie within
+    ///         `MAX_FEED_SPREAD` of that item; the proof builder stops and asks for a new fetch when they don't.
+    ///         Derive's four kinds sit within 22 s of each other for every option in the recorded fetches, hence 60 s.
     uint256 public constant MAX_FEED_SPREAD = 60 seconds;
 
     /// @dev A strike is 8-decimal USD; prices are 1e18.
     uint256 private constant _STRIKE_TO_WAD = 1e10;
 
     /// @dev Settlement price = (currentSpotAggregate − settlementStartAggregate) / 1800 (a 30-minute TWAP; checked
-    ///      against Derive's published settlement of ETH-20261116: 1819.511710943306, all digits).
+    ///      against Derive's published settlement of ETH-20261116: 1819.511710943306, all digits). 1800 s is also the
+    ///      settlement window in which a live option is refused (see {IDeriveOptionPricer-InSettlementWindow}).
     uint256 private constant _SETTLEMENT_SAMPLES = 1800;
 
     /// @dev Expiry occupies bits 0-31 of an option's `subId`; strike bits 32-94; bit 95 marks a call.
@@ -110,13 +113,24 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
 
         uint256 m = markets_.length;
         if (m == 0 || m > MAX_MARKETS) revert InvalidArguments();
+        // A feed item names its market only through its EIP-712 `verifyingContract`, so a feed contract shared by two
+        // markets would let an item signed for one price the other: every feed address is unique.
+        address[] memory feedsSeen = new address[](4 * m);
+        uint256 nFeeds;
         for (uint256 i; i < m; ++i) {
             OptionMarket memory om = markets_[i];
-            if (
-                om.optionAsset == address(0) || om.spotFeed == address(0) || om.forwardFeed == address(0)
-                    || om.rateFeed == address(0) || om.volFeed == address(0)
-                    || marketOf[om.optionAsset].optionAsset != address(0)
-            ) revert InvalidArguments();
+            if (om.optionAsset == address(0) || marketOf[om.optionAsset].optionAsset != address(0)) {
+                revert InvalidArguments();
+            }
+            address[4] memory feeds = [om.spotFeed, om.forwardFeed, om.rateFeed, om.volFeed];
+            for (uint256 k; k < 4; ++k) {
+                address feed = feeds[k];
+                if (feed == address(0)) revert InvalidArguments();
+                for (uint256 j; j < nFeeds; ++j) {
+                    if (feedsSeen[j] == feed) revert InvalidArguments();
+                }
+                feedsSeen[nFeeds++] = feed;
+            }
             marketOf[om.optionAsset] = om;
             _optionAssets.push(om.optionAsset);
         }
@@ -200,6 +214,10 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
             if (isCall) return settle > strike18 ? settle - strike18 : 0;
             return strike18 > settle ? strike18 - settle : 0;
         }
+
+        // Lyra v2's forward blends the running settlement TWAP into its last 1800 s; spot + fwdDiff alone would
+        // misprice the option there, so it is refused until it expires and settles.
+        if (expiry - block.timestamp < _SETTLEMENT_SAMPLES) revert InSettlementWindow(asset, expiry);
 
         _requireFresh(fw.timestamp);
         return _livePrice18(asset, expiry, strike18, isCall, fw, fb);

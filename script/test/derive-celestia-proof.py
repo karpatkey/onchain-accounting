@@ -34,7 +34,8 @@ expiry). A spot is included for each currency with a live option and for each no
 record that the pricer prices (COLLATERAL_SPOTS). They are fetched at run time, not at --block, and `valuationTime`
 is the fetch time: the pricer takes live-option and spot items for 5 minutes, each option's four items within 60 s of
 each other, so fetch once and submit together; when one response's items are further apart, the feeds are fetched
-again (FEED_ATTEMPTS). A live option less than 30 minutes from expiry is refused, as the pricer refuses it. An
+again (FEED_ATTEMPTS). A live option less than 35 minutes from expiry is refused: the pricer refuses one within 30
+minutes of the inclusion block's time, which can come up to 5 minutes (MAX_FEED_AGE) after the fetch. An
 expired expiry needs Derive's settlement item (forward timestamp == expiry). `expected` then mirrors the adapter's
 equity booking, with options at an independent float reference of the pricer's formulas, which the adapter matches to
 1 micro-USDC (test/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.t.sol).
@@ -107,10 +108,11 @@ SECONDS_PER_YEAR = 365 * 86400
 
 # ------------------------------------------------------------------------------------------------ transport
 
-def _curl(args):
-    # --retry: curl retries a timeout and HTTP 408/429/5xx; a failure that persists still surfaces.
-    return subprocess.run(["curl", "-s", "--retry", "3", "-m", "120", *args], capture_output=True,
-                          check=True).stdout
+def _curl(args, retry=True):
+    # -f: a failed attempt writes no body, else a retry's output is two JSON documents. --retry-max-time bounds
+    # retries curl would otherwise stretch by an unbounded Retry-After.
+    extra = ["--retry", "3", "--retry-max-time", "60"] if retry else []
+    return subprocess.run(["curl", "-s", "-f", "-m", "120", *extra, *args], capture_output=True, check=True).stdout
 
 
 def eth(url, method, params):
@@ -124,7 +126,7 @@ def eth(url, method, params):
 def celestia_block(url, height):
     for _ in range(4):  # the public node times out on large blocks now and then
         try:
-            out = json.loads(_curl([f"{url}/block?height={height}"]))
+            out = json.loads(_curl([f"{url}/block?height={height}"], retry=False))
         except (ValueError, subprocess.CalledProcessError):  # bad JSON, or curl's timeout / transport error
             continue
         if "result" in out:
@@ -371,20 +373,28 @@ def check_subaccount_ids(ids):
         raise ProofError(f"subaccounts {dup} given more than once")
 
 
-def check_share_caps(sid, k, first_index, record_offset, use_prev):
-    """DeriveRecordReader.readRecord's share caps for a proof of `k` shares from blob index `first_index`."""
+def check_share_caps(sid, k, first_index, record_offset, record_end, use_prev):
+    """DeriveRecordReader.readRecord's share caps for a proof of `k` shares from blob index `first_index`, the
+    record spanning [record_offset, record_end) of the proof's joined payload."""
+    head = FIRST_DATA if first_index == 0 else CONT_DATA  # payload bytes in the proof's first share
     before = 0  # shares wholly before the one the record starts in
     if use_prev:
-        head = FIRST_DATA if first_index == 0 else CONT_DATA
         if record_offset >= head:
             before = 1 + (record_offset - head) // CONT_DATA
         last = 0 if record_offset <= head else 1 + (record_offset - 1 - head) // CONT_DATA
         if last >= MAX_PREVIOUS_SHARES:
             raise ProofError(f"subaccount {sid}: its previous record spans {last + 1} shares, the reader takes at "
                              f"most {MAX_PREVIOUS_SHARES}")
-    if k > before + MAX_SHARES_PER_SUBACCOUNT:
-        raise ProofError(f"subaccount {sid}: its proof needs {k} shares, the reader takes at most "
-                         f"{before + MAX_SHARES_PER_SUBACCOUNT}")
+    # One share past the record's own MAX_SHARES_PER_SUBACCOUNT may carry the next record's head.
+    if k > before + MAX_SHARES_PER_SUBACCOUNT + 1:
+        raise ProofError(f"subaccount {sid}: its proof has {k} shares, the reader takes at most "
+                         f"{before + MAX_SHARES_PER_SUBACCOUNT + 1}")
+    own_last = 0 if record_end - 1 < head else 1 + (record_end - 1 - head) // CONT_DATA
+    if own_last >= before + MAX_SHARES_PER_SUBACCOUNT:
+        raise ProofError(f"subaccount {sid}: its record spans {own_last + 1 - before} shares, the reader takes at "
+                         f"most {MAX_SHARES_PER_SUBACCOUNT}")
+    if k > own_last + 2:
+        raise ProofError(f"subaccount {sid}: its proof has {k} shares, more than one past its record's last")
 
 
 def prove_record(tree, recs, k):
@@ -403,7 +413,7 @@ def prove_record(tree, recs, k):
         # DeriveRecord.isHeadAfter reads the next record's head, at most 11 bytes: 0xfc+u32, 0x01, 0xfc+u32.
         s0, s1 = share_of(b0), share_of(b1 + 10)
     record_offset = b0 - data_start(s0)
-    check_share_caps(rec["id"], s1 - s0 + 1, s0, record_offset, use_prev)
+    check_share_caps(rec["id"], s1 - s0 + 1, s0, record_offset, b1 - data_start(s0), use_prev)
     return {"subaccountId": rec["id"], "recordOffset": record_offset,
             "usePrevious": use_prev, "prevOffset": (p0 - data_start(s0)) if use_prev else 0,
             "shares": [tree.prove(i) for i in range(s0, s1 + 1)]}
@@ -419,10 +429,16 @@ class FeedSpreadError(FeedError):
     """A live option's items in one response are more than MAX_FEED_SPREAD apart: a later fetch can cure it."""
 
 
+class FeedStaleError(FeedError):
+    """A live item is older than MAX_FEED_AGE: a later fetch can cure it."""
+
+
 def _check_window(cur, expiry, now):
-    if now < expiry < now + SETTLEMENT_WINDOW:
+    # The pricer judges the window at the inclusion block, up to MAX_FEED_AGE after `now` (older items it refuses).
+    if now < expiry < now + SETTLEMENT_WINDOW + MAX_FEED_AGE:
         raise FeedError(f"{cur} {expiry}: expires in {expiry - now} s, inside the pricer's {SETTLEMENT_WINDOW} s "
-                        "settlement window: value it after expiry")
+                        f"settlement window plus the {MAX_FEED_AGE} s its items may age before inclusion: value it "
+                        "after expiry")
 
 
 def _wad(s):
@@ -450,7 +466,7 @@ def _signed(item, now, live):
     if item["deadline"] < now or item["timestamp"] > now:
         raise FeedError(f"{item['currency']}: item outside [timestamp, deadline] at {now}")
     if live and now - item["timestamp"] > MAX_FEED_AGE:
-        raise FeedError(f"{item['currency']}: item from {item['timestamp']} is stale at {now}")
+        raise FeedStaleError(f"{item['currency']}: item from {item['timestamp']} is stale at {now}")
     return {"deadline": item["deadline"], "timestamp": item["timestamp"],
             "signatures": item["signatures"]["signatures"]}
 
@@ -463,12 +479,16 @@ def build_feeds(signed, opts, now, spot_currencies=()):
     `spot_currencies`; per (currency, expiry) a forward, plus a rate and a vol when the expiry is live.
     """
     need = {cur: set() for cur in spot_currencies}
+    shorts = set()  # (currency, expiry) with a short option
     for o in opts:
         if o["amount"] == 0:
             continue
         if o["asset"] not in OPTION_MARKETS:
             raise FeedError(f"option asset {o['asset']} has no configured market")
-        need.setdefault(OPTION_MARKETS[o["asset"]], set()).add(series(o["subId"])[0])
+        cur, expiry = OPTION_MARKETS[o["asset"]], series(o["subId"])[0]
+        need.setdefault(cur, set()).add(expiry)
+        if o["amount"] < 0:
+            shorts.add((cur, expiry))
     feeds = {"spots": [], "expiries": []}
     for cur, expiries in sorted(need.items()):
         f = signed[cur]
@@ -492,8 +512,10 @@ def build_feeds(signed, opts, now, spot_currencies=()):
                 rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
                 if rt is None or vo is None:
                     raise FeedError(f"{cur} {e}: no signed rate or vol item")
-                if Decimal(rt["rate"]) < 0:
-                    raise FeedError(f"{cur} {e}: negative rate, which DeriveOptionPricer refuses (NegativeRate)")
+                # The pricer floors a negative rate at 0, which under-values an option: safe for a long only.
+                if Decimal(rt["rate"]) < 0 and (cur, e) in shorts:
+                    raise FeedError(f"{cur} {e}: negative rate with a short option, which DeriveOptionPricer refuses "
+                                    "(NegativeRate)")
                 v = vo["vol_data"]
                 entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
                                  **_signed(rt, now, True)}
@@ -621,8 +643,8 @@ def expected_amounts(recs, feeds=None, now=None):
     non-cash collateral at its signed spot (debt rounded up), options at the reference. Non-cash legs keep their
     units; cash, options and debt net into USDC; a negative net is taken from the same record's priced non-cash legs
     at spot, rounded up, and one larger than they are worth is refused (NegativeEquity). A positive non-cash balance
-    without a spot (not in COLLATERAL_SPOTS) is booked in full, never shrunk, and covers no shortfall. Every mapped
-    token a record covers is listed, zero included, as the adapter writes it.
+    without a spot (not in COLLATERAL_SPOTS) is booked in full, never shrunk, and covers no shortfall. A token that
+    comes to 0 is omitted, as the adapter removes it rather than caching it.
     """
     raw = {}
 
@@ -668,8 +690,8 @@ def expected_amounts(recs, feeds=None, now=None):
                 units -= _ceil_div(take * 10**18, spot)
                 shortfall -= take
             add(asset, units)
-    return {token: (bal * 10 ** (dec - 12) if dec >= 12 else bal // 10 ** (12 - dec))
-            for (token, dec), bal in raw.items()}
+    out = {token: bal * 10 ** (dec - 12) if dec >= 12 else bal // 10 ** (12 - dec) for (token, dec), bal in raw.items()}
+    return {token: amount for token, amount in out.items() if amount != 0}
 
 
 def value_with_feeds(recs, signed, now):
@@ -687,8 +709,9 @@ def feed_currencies(recs):
 def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
     """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
 
-    On FeedSpreadError every needed currency is fetched again, up to FEED_ATTEMPTS fetches in all. `now` is read
-    after each fetch, so the items are judged at the time they are valued.
+    On FeedSpreadError or FeedStaleError (a cached currency can be stale by now) every needed currency is fetched
+    again, up to FEED_ATTEMPTS fetches in all. `now` is read after each fetch, so the items are judged at the time
+    they are valued.
     """
     curs = sorted(feed_currencies(recs))
     for attempt in range(FEED_ATTEMPTS):
@@ -698,7 +721,7 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
         now = int(clock())
         try:
             return (*value_with_feeds(recs, signed, now), now)
-        except FeedSpreadError:
+        except (FeedSpreadError, FeedStaleError):
             if attempt == FEED_ATTEMPTS - 1:
                 raise
             sleep(FEED_RETRY_PAUSE)

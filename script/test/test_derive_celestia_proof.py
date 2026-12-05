@@ -3,20 +3,24 @@
 reference of DeriveOptionPricer, against the real-batch fixtures the Solidity tests use; and the settlement
 preflight's verdicts against a stubbed chain.
 
-Run from this directory with `python3 -m unittest test_derive_celestia_proof` (also under `python3 -O`). No network.
+Run from this directory with `python3 -m unittest test_derive_celestia_proof` (also under `python3 -O`). No network
+beyond a loopback HTTP server.
 The reference values asserted here are the ones DeriveCelestiaAttestedBalanceAdapter.t.sol pins for the adapter,
 so the two implementations are held to each other; test_scriptFixture_optionsMatchReference closes the loop on
 a fixture the script wrote itself.
 """
 import contextlib
 import copy
+import http.server
 import importlib.util
 import io
 import json
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parent.parent / "test" / "integration" / "derive-celestia"
@@ -109,7 +113,7 @@ class ReferenceValueTest(unittest.TestCase):
         # test_realBatch_hypeSplitCdp_matchesMarginWatch: the adapter books 91,641,218,458 (12 decimals) HYPE, 0 USDC.
         fx = load("hype_split_122119_cdp.json")
         got = p.expected_amounts([record_of(fx)], fx["subaccounts"]["122119"], fx["valuationTime"])
-        self.assertEqual(got, {USDC_TOKEN: 0, HYPE_TOKEN: 91_641_218_458 * 10**6})
+        self.assertEqual(got, {HYPE_TOKEN: 91_641_218_458 * 10**6})  # USDC comes to 0: omitted
 
     def test_borrow_beyond_collateral_refused(self):
         fx = load("hype_split_122119_cdp.json")
@@ -136,7 +140,7 @@ class ReferenceValueTest(unittest.TestCase):
         self.assertEqual(p.spot_currencies([r]), {"HYPE"})  # USDT is not requested from the pricer
         # Same HYPE as without USDT (test_122119_usdc_borrow_comes_out_of_hype): the borrow comes out of HYPE only.
         self.assertEqual(p.expected_amounts([r], feeds, now),
-                         {USDC_TOKEN: 0, HYPE_TOKEN: 91_641_218_458 * 10**6, USDT_TOKEN: 5 * 10**6})
+                         {HYPE_TOKEN: 91_641_218_458 * 10**6, USDT_TOKEN: 5 * 10**6})
 
     def test_shortfall_covered_only_by_spotless_collateral_refused(self):
         r, feeds, now = self.cdp([(DERIVE_USDT, 10**18, 0)], drop_hype=True)
@@ -163,9 +167,10 @@ class ReferenceValueTest(unittest.TestCase):
         r = record_of(load("mark_119408.json"))
         feeds = self.mf["subaccounts"]["119408"]
         expiry = p.series(r["options"][0]["subId"])[0]
-        self.assertIsInstance(p.option_value12(r["options"][0], feeds, expiry - p.SETTLEMENT_WINDOW), int)
+        edge = expiry - p.SETTLEMENT_WINDOW - p.MAX_FEED_AGE
+        self.assertIsInstance(p.option_value12(r["options"][0], feeds, edge), int)
         with self.assertRaisesRegex(p.FeedError, "settlement window"):
-            p.option_value12(r["options"][0], feeds, expiry - p.SETTLEMENT_WINDOW + 1)
+            p.option_value12(r["options"][0], feeds, edge + 1)
 
 
 def encode_varint(v):
@@ -196,18 +201,31 @@ class ProofCapTest(unittest.TestCase):
         recs = [{"id": i + 1, "span": s} for i, s in enumerate(spans)]
         return p.prove_record(StubTree(), recs, k)
 
-    def test_next_head_framing_takes_at_most_its_11_bytes(self):
-        # The next head's 11 bytes end on the last byte of share 31: 32 shares, at the cap.
+    def test_next_head_framing_may_take_one_share_past_the_record(self):
+        # The next head's 11 bytes end on the last byte of share 31: 32 shares.
         b1 = p.FIRST_DATA + 31 * p.CONT_DATA - 11
         self.assertEqual(self.prove([[0, b1], [b1, b1 + 40]], 0)["shares"], list(range(32)))
-        with self.assertRaisesRegex(p.ProofError, "subaccount 1: its proof needs 33 shares, .* at most 32"):
-            self.prove([[0, b1 + 1], [b1 + 1, b1 + 41]], 0)
+        # A record first in its section, filling 32 shares to the boundary: its head framing takes share 32.
+        end = p.FIRST_DATA + 31 * p.CONT_DATA
+        self.assertEqual(self.prove([[0, end], [end, end + 40]], 0)["shares"], list(range(33)))
+        with self.assertRaisesRegex(p.ProofError, "subaccount 1: its record spans 33 shares, .* at most 32"):
+            self.prove([[0, end + 1], [end + 1, end + 41]], 0)
 
     def test_own_record_cap_when_framed_by_the_previous(self):
         end = p.FIRST_DATA + 31 * p.CONT_DATA
         self.assertEqual(len(self.prove([[0, 100], [100, end]], 1)["shares"]), 32)
-        with self.assertRaisesRegex(p.ProofError, "subaccount 2: its proof needs 33 shares, .* at most 32"):
+        with self.assertRaisesRegex(p.ProofError, "subaccount 2: its record spans 33 shares, .* at most 32"):
             self.prove([[0, 100], [100, end + 1]], 1)
+
+    def test_proof_length_caps(self):
+        # A record in share 0 only: at most one share after it.
+        p.check_share_caps(1, 2, 0, 0, 100, False)
+        with self.assertRaisesRegex(p.ProofError, "its proof has 3 shares, more than one past its record's last"):
+            p.check_share_caps(1, 3, 0, 0, 100, False)
+        # Past the shares before the record plus 33, refused before decoding, whatever the record's span.
+        start = p.FIRST_DATA + p.CONT_DATA  # the record starts in share 2: 2 shares before it
+        with self.assertRaisesRegex(p.ProofError, "its proof has 36 shares, the reader takes at most 35"):
+            p.check_share_caps(1, 36, 0, start, start + 100, True)
 
     def test_previous_record_cap(self):
         for first in (0, 1):  # share 0 has the longer header
@@ -321,17 +339,45 @@ class BuildFeedsTest(unittest.TestCase):
         return signed
 
     def test_settlement_window(self):
-        edge = self.now + p.SETTLEMENT_WINDOW
+        # The window plus MAX_FEED_AGE: the pricer judges it at the inclusion block, up to that much after the fetch.
+        edge = self.now + p.SETTLEMENT_WINDOW + p.MAX_FEED_AGE
         f = p.build_feeds(self.at_expiry(edge), [self.opt(edge)], self.now)
         self.assertEqual([e["forward"]["expiry"] for e in f["expiries"]], [edge])
         with self.assertRaisesRegex(p.FeedError, "settlement window"):
             p.build_feeds(self.at_expiry(edge - 1), [self.opt(edge - 1)], self.now)
 
-    def test_negative_rate_refused(self):
+    def negative_rate(self):
         negative = copy.deepcopy(self.signed)
         negative["HYPE"]["rate_data"]["HYPE"][str(self.LIVE)]["rate"] = "-0.01"
-        with self.assertRaisesRegex(p.FeedError, "negative rate"):
-            p.build_feeds(negative, [self.opt(self.LIVE)], self.now)
+        return negative
+
+    def test_negative_rate_refused_with_a_short(self):
+        with self.assertRaisesRegex(p.FeedError, "negative rate with a short option"):
+            p.build_feeds(self.negative_rate(), [self.opt(self.LIVE), self.opt(self.LIVE, -10**12)], self.now)
+
+    def test_negative_rate_on_a_long_only_expiry_priced_at_0(self):
+        long_ = self.opt(self.LIVE)
+        f = p.build_feeds(self.negative_rate(), [long_], self.now)
+        self.assertEqual(f["expiries"][0]["rate"]["rate"], str(-10**16))
+        at_zero = copy.deepcopy(f)
+        at_zero["expiries"][0]["rate"]["rate"] = "0"
+        self.assertEqual(p.option_value12(long_, f, self.now), p.option_value12(long_, at_zero, self.now))
+
+    def test_stale_cached_currency_fetched_again(self):
+        stale = copy.deepcopy(self.signed["HYPE"])
+        stale["spot_data"]["HYPE"]["timestamp"] -= p.MAX_FEED_AGE + 1
+        for kind in ("fwd_data", "rate_data", "vol_data"):
+            stale[kind]["HYPE"][str(self.LIVE)]["timestamp"] -= p.MAX_FEED_AGE + 1
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
+        fetched, sleeps = [], []
+
+        def fetch(cur):
+            fetched.append(cur)
+            return self.signed["HYPE"]
+        feeds, _, _ = p.value_fresh([rec], fetch, {"HYPE": stale}, clock=lambda: self.now, sleep=sleeps.append)
+        self.assertEqual(fetched, ["HYPE"])
+        self.assertEqual(feeds["spots"][0]["timestamp"], self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"])
+        self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE])
 
     def test_incoherent_response_fetched_again(self):
         incoherent = copy.deepcopy(self.signed)
@@ -357,6 +403,38 @@ class BuildFeedsTest(unittest.TestCase):
                         run()
                 self.assertEqual(len(fetched), len(responses))
                 self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE] * (len(responses) - 1))
+
+
+class CurlTest(unittest.TestCase):
+    """_curl against a loopback server."""
+
+    def test_retried_failure_leaves_only_the_successful_body(self):
+        answers = [(503, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "busy"}}),
+                   (200, {"jsonrpc": "2.0", "id": 1, "result": "0x10"})]
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["content-length"]))
+                code, body = answers.pop(0)
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}):
+                self.assertEqual(p.eth(f"http://127.0.0.1:{server.server_port}/", "eth_blockNumber", []), "0x10")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(answers, [])
 
 
 SAFE = "0x8c79753aad88183f5747c91684d6c0cbfcb27476"

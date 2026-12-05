@@ -285,10 +285,14 @@ amount that mirrors the adapter's equity booking with a float reference of the p
 and its settlement-window, collateral `subId` and spot-less-collateral rules, retries failed RPC calls, and refetches
 a market's feeds when its expiries' items are not within 60 s of its spot. Caps: 8
 subaccounts per submit, 32 shares per subaccount record (about 330 options) plus up to 96 for a framing previous
-record (a single submit's worst case, 8 × 128 shares at about 15k gas, is near the 16.8M per-transaction cap; the
-guard submits the fund's own few subaccounts), 8 tokens per account, 8 option markets, 32
-feed items of each kind. Gas: a submit for subaccount 117522 (8 options, 4 expiries, 2 markets) costs about 1.07M
-(1.02M before `DeriveRecordReader` was split out: the DELEGATECALL copies each proof's shares across).
+record, 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas cap (16,777,216,
+EIP-7825) binds before these caps. Measured 2026-12-04/05: a share of an option-dense record the submit values costs
+about 105–118k execution gas (the record is decoded), plus about 1.6 KB of calldata; a framing previous record is
+walked, not decoded (`DeriveRecord.skip`), so a submit framed by a 990-option predecessor (a 95-share proof) costs
+3.36M in total (10.62M when it was decoded) and one framed by a 400-option predecessor 1.28M (4.17M). The caps' worst
+case (8 × 128 shares) cannot be mined; the guard submits the fund's own few small subaccounts, each framing the other.
+Gas: a submit for subaccount 117522 (8 options, 4 expiries, 2 markets) costs about 1.07M (1.02M before
+`DeriveRecordReader` was split out: the DELEGATECALL copies each proof's shares across).
 Tests: the family conformance kit (`DeriveConformance.t.sol`), unit tests on synthetic blobs and signed feeds (long
 and short options on credit, covered calls and puts, a pure USDC borrow, deficits, rounding), real batches (including
 two option books priced from Derive's real signed feeds, an expired ETH series at Derive's published settlement,

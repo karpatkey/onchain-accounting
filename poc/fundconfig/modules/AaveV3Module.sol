@@ -132,6 +132,15 @@ contract AaveV3Module is IPositionModule {
         out = new address[](1);
         out[0] = aToken;
     }
+    function leanKind() external pure returns (uint8) {
+        return 1;
+    }
+
+    /// @notice Exposure identity shared by every version of this module on one market (FundConfig `replacePosition`).
+    ///         Keyed on the market's PoolAddressesProvider, which outlives data-provider redeployments.
+    function canonicalNamespace() external view returns (bytes32) {
+        return keccak256(abi.encode("aave-v3-supply", DATA_PROVIDER.ADDRESSES_PROVIDER()));
+    }
 
     function _asset(bytes32 instance) internal pure returns (address) {
         if (uint256(instance) >> 160 != 0) revert InvalidInstance(instance);

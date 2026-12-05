@@ -124,6 +124,14 @@ contract MorphoVaultModule is IPositionModule {
         out = new address[](1);
         out[0] = _vault(instance);
     }
+    function leanKind() external pure returns (uint8) {
+        return 3;
+    }
+
+    /// @notice Same namespace as `ERC4626VaultModule`: the exposure is the vault share, whichever module reads it.
+    function canonicalNamespace() external pure returns (bytes32) {
+        return keccak256("erc4626-vault-shares");
+    }
 
     /// @dev Decodes the instance, requires it to be a contract answering `asset()`, and requires one of the
     ///      canonical factories to claim it. Guarded staticcalls: a factory that reverts simply does not claim.

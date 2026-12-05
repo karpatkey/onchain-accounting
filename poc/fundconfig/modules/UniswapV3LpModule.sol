@@ -172,6 +172,9 @@ contract UniswapV3LpModule is IPositionModule {
         out = new address[](1);
         out[0] = NPM;
     }
+    function leanKind() external pure returns (uint8) {
+        return 0;
+    }
 
     /// @notice Roles `Custom` condition, in the 7-argument form the deployed Roles mastercopy (0x9646…, selector
     ///         0xb0acb980) calls. The clone (`msg.sender`) passes the calldata slice of the constrained `uint256 tokenId`

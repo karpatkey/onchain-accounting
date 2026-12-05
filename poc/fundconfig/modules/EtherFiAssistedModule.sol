@@ -103,4 +103,7 @@ contract EtherFiAssistedModule is IPositionModule {
         out = new address[](1);
         out[0] = IAdapterWithdrawNftMin(ADAPTER).WITHDRAW_REQUEST_NFT();
     }
+    function leanKind() external pure returns (uint8) {
+        return 0;
+    }
 }

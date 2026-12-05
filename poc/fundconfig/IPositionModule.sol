@@ -19,7 +19,8 @@ struct PermissionLeaf {
 enum LegFilter {
     Both,
     CreditOnly,
-    DebtOnly
+    DebtOnly,
+    WalletOnly
 }
 
 /// @notice How a declared position is valued through the repo's balance adapters.
@@ -69,4 +70,14 @@ interface IPositionModule {
     ///      overlap another's receipts: the same token would then be valued once through the adapter and again as a
     ///      wallet balance.
     function receipts(bytes32 instance) external view returns (address[] memory);
+
+    /// @notice How FundConfig.fundNavLean reads this position: 0 = not lean-readable (fund is not settlement-eligible),
+    ///         1 = token balance is underlying, 2 = token balance is debt, 3 = ERC-4626 shares converted to assets,
+    ///         5 = wallet-only declaration, 6 = runtime coordinate, 7 = module-specific strict read. 4 (the former
+    ///         attested kind) is refused at declaration.
+    function leanKind() external view returns (uint8);
+}
+/// @notice Optional strict balance read used by lean kind 7 modules.
+interface IModuleLeanRead {
+    function leanAmount(bytes32 instance, address account) external view returns (uint256);
 }

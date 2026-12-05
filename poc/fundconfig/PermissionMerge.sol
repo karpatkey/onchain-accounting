@@ -17,9 +17,35 @@ library Cond {
         return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO, abi.encode(a));
     }
 
+    /// @notice Static argument must equal the given integer.
+    function equalTo(uint256 v) internal pure returns (ConditionFlat memory) {
+        return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO, abi.encode(v));
+    }
+
     /// @notice Argument must equal the fund Safe (the Roles avatar).
     function equalToAvatar() internal pure returns (ConditionFlat memory) {
         return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO_AVATAR, "");
+    }
+
+    /// @notice Merkl `claim(address[] users, address[] tokens, uint256[] amounts, bytes32[][] proofs)` calldata whose
+    ///         users all equal the avatar and tokens all equal the declared token; amounts and proofs pass.
+    /// @dev Flat tree in breadth-first order. `amounts` and `proofs` are typed Static with `Pass`: Roles then reads only
+    ///      their head word and decodes nothing below it. Typing them as arrays makes Roles walk every proof element
+    ///      for no check: one fixture claim through Roles cost 261,390 gas array-typed against 226,725 Static-typed
+    ///      (one-off measurement on 2026-12-05, not a committed test).
+    function claimEveryUserAndToken(ConditionFlat memory user, ConditionFlat memory token)
+        internal
+        pure
+        returns (ConditionFlat[] memory out)
+    {
+        out = new ConditionFlat[](7);
+        out[0] = ConditionFlat(0, ParameterType.Calldata, Op.MATCHES, "");
+        out[1] = ConditionFlat(0, ParameterType.Array, Op.ARRAY_EVERY, "");
+        out[2] = ConditionFlat(0, ParameterType.Array, Op.ARRAY_EVERY, "");
+        out[3] = ConditionFlat(0, ParameterType.Static, Op.PASS, "");
+        out[4] = ConditionFlat(0, ParameterType.Static, Op.PASS, "");
+        out[5] = ConditionFlat(1, ParameterType.Static, user.operator, user.compValue);
+        out[6] = ConditionFlat(2, ParameterType.Static, token.operator, token.compValue);
     }
 
     /// @notice Calldata-matching tree with one argument condition per parameter, in parameter order.

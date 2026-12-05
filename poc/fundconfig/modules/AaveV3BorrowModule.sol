@@ -12,7 +12,7 @@ import {IAaveDataProvider, IAavePoolAddressesProvider} from "poc/fundconfig/modu
 ///      reserve, which emits the reserve's `Borrowed` leg (variable + legacy stable summed, `isDebt` true).
 ///
 ///      Limitations inherited from the frozen `IPositionModule` and `FundConfig`:
-///      - `interestRateMode` is Pass: either rate mode is permitted. The adapter values both, so NAV holds either way.
+///      - `interestRateMode` is pinned to 2 (variable) on borrow and repay: the lean read values only variable debt.
 ///      - `onBehalfOf` must be the Safe, so the fund never borrows against a third party's account.
 ///      - `Accounting.legFilter` is `DebtOnly` and `hasHolding` reads the reserve's debt only, so the removal
 ///        guard is per leg: a co-declared `AaveV3Module` supply of the same asset neither counts twice in
@@ -24,6 +24,7 @@ contract AaveV3BorrowModule is IPositionModule {
     bytes4 private constant SEL_APPROVE = bytes4(keccak256("approve(address,uint256)"));
     bytes4 private constant SEL_BORROW = bytes4(keccak256("borrow(address,uint256,uint256,uint16,address)"));
     bytes4 private constant SEL_REPAY = bytes4(keccak256("repay(address,uint256,uint256,address)"));
+    uint256 private constant VARIABLE_RATE = 2;
 
     bytes32 public immutable MODULE_ID;
 
@@ -63,18 +64,19 @@ contract AaveV3BorrowModule is IPositionModule {
             conditions: Cond.t2(Cond.equalTo(pool), Cond.pass()),
             options: ExecutionOptions.None
         });
-        // borrow(asset, amount, interestRateMode, referralCode, onBehalfOf)
+        // borrow(asset, amount, interestRateMode, referralCode, onBehalfOf). Mode pinned to variable (2): the lean
+        // read values only the variable-debt token, so a stable-rate borrow would be a liability it never subtracts.
         leaves[1] = PermissionLeaf({
             target: pool,
             selector: SEL_BORROW,
-            conditions: _args5(Cond.equalTo(asset), Cond.pass(), Cond.pass(), Cond.pass(), Cond.equalToAvatar()),
+            conditions: _args5(Cond.equalTo(asset), Cond.pass(), Cond.equalTo(VARIABLE_RATE), Cond.pass(), Cond.equalToAvatar()),
             options: ExecutionOptions.None
         });
         // repay(asset, amount, interestRateMode, onBehalfOf)
         leaves[2] = PermissionLeaf({
             target: pool,
             selector: SEL_REPAY,
-            conditions: Cond.t4(Cond.equalTo(asset), Cond.pass(), Cond.pass(), Cond.equalToAvatar()),
+            conditions: Cond.t4(Cond.equalTo(asset), Cond.pass(), Cond.equalTo(VARIABLE_RATE), Cond.equalToAvatar()),
             options: ExecutionOptions.None
         });
     }
@@ -107,13 +109,23 @@ contract AaveV3BorrowModule is IPositionModule {
         out[0] = _asset(instance);
     }
 
-    /// @inheritdoc IPositionModule
-    /// @dev The reserve's variable debt token. The legacy stable debt token is not listed: the adapter sums it into
-    ///      this same leg, and Aave debt tokens are non-transferable, so no other position can hold it.
+    /// @dev Stable-debt token may be a shared placeholder when stable borrowing is disabled; only variable debt is a
+    ///      reserve-specific transferable receipt suitable for balance-based lean valuation.
     function receipts(bytes32 instance) external view returns (address[] memory out) {
         (,, address variableDebt) = DATA_PROVIDER.getReserveTokensAddresses(_asset(instance));
+        if (variableDebt == address(0)) revert UnknownReserve(_asset(instance));
         out = new address[](1);
         out[0] = variableDebt;
+    }
+
+    function leanKind() external pure returns (uint8) {
+        return 2;
+    }
+
+    /// @notice Exposure identity shared by every version of this module on one market (FundConfig `replacePosition`).
+    ///         Keyed on the market's PoolAddressesProvider, which outlives data-provider redeployments.
+    function canonicalNamespace() external view returns (bytes32) {
+        return keccak256(abi.encode("aave-v3-variable-debt", DATA_PROVIDER.ADDRESSES_PROVIDER()));
     }
 
     /// @dev Five-argument calldata tree. `Cond` only builds up to four arguments.

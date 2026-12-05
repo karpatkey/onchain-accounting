@@ -202,6 +202,9 @@ contract CurveGaugeModule is IPositionModule {
         out = new address[](1);
         out[0] = _gauge(instance);
     }
+    function leanKind() external pure returns (uint8) {
+        return 0;
+    }
 
     function _gauge(bytes32 instance) private view returns (address gauge) {
         if (uint256(instance) >> 160 != 0) revert InvalidInstance(instance);

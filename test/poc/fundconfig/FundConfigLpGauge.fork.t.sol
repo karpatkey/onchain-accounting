@@ -305,6 +305,17 @@ contract FundConfigLpGaugeForkTest is TestEnvConfigurator {
 
     // ---------------------------------------------------------------- Uniswap V3 LP
 
+    /// @notice Every pool's receipt is the position manager. Two pools sharing a token (USDC/WETH 0.05% and 0.3%) must
+    ///         both declare: kind 0 records no receipt legs, so the duplicate-receipt rule does not apply to it.
+    function test_UNI_twoPoolsSharingATokenBothDeclare() public {
+        (, FundConfig fc,) = _newFund(901);
+        _addPosition(fc, uniModule, _addr(POOL_500));
+        _addPosition(fc, uniModule, _addr(POOL_3000));
+        FundConfig.Declared[] memory declared = fc.positions();
+        assertEq(declared.length, 2);
+        assertEq(declared[1].instance, _addr(POOL_3000));
+    }
+
     /// @notice mint / increase / decrease / collect through Roles on a declared pool; NFT is Safe-owned.
     function test_UNI_lifecycleAllowed() public {
         (address safe, FundConfig fc, IRolesV2 roles) = _newFund(10);

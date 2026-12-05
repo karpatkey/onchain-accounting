@@ -37,6 +37,7 @@ library Op {
     uint8 internal constant PASS = 0;
     uint8 internal constant OR = 2;
     uint8 internal constant MATCHES = 5;
+    uint8 internal constant ARRAY_EVERY = 7;
     uint8 internal constant EQUAL_TO_AVATAR = 15;
     uint8 internal constant EQUAL_TO = 16;
 }

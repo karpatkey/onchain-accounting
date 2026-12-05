@@ -5,6 +5,7 @@ import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
+import {MerklProof} from "src/balances/AttestedBalanceAdapters/MerklProof.sol";
 import {IPositionDescribable} from "src/balances/IPositionDescribable.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
@@ -12,7 +13,6 @@ import "src/errors.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 import {ProtocolNames} from "src/utils/ProtocolNames.sol";
-import {MerklProof} from "src/balances/AttestedBalanceAdapters/MerklProof.sol";
 
 /// @title Merkl Rewards Balance Adapter (role-gated submit, proof-verified cache)
 /// @author KPK
@@ -490,7 +490,6 @@ contract MerklRewardsAttestedBalanceAdapter is AttestedValueCache {
             if (sumShares != cumulativeAmount) revert CampaignSumMismatch(token, sumShares, cumulativeAmount);
         }
     }
-
 }
 
 /// @notice Minimal interface for Merkl's Distributor (Angle Labs).

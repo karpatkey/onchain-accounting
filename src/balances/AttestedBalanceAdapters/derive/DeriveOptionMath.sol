@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity ^0.8.0;
+pragma solidity ^0.8;
 
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @title DeriveOptionMath
+/// @author KPK
 /// @notice Black-76 pricing of Derive's cash-settled European options on Derive's SVI volatility slice.
 /// @dev All values are 1e18 fixed point. Written from the published formulas (Black 1976; Gatheral's SVI
 ///      parameterisation), not from Derive's or any third-party implementation. The exponential and

@@ -87,6 +87,10 @@ A protocol needing that needs per-element epochs, which is a different cache —
 - **Upsert, never suppress.** A submit adds/refreshes the elements it carries and **never drops** an omitted one;
   removal is only via the **stale-gated** `clearAccount` / a per-element clear (which revert while any entry is live).
   So a third party can neither inflate an account's balance nor suppress an entry already in the cache.
+  **Member exception:** a member may replace the account's whole figure on each submit, writing every cached token
+  again (zero included), which can only lower it. Derive does
+  ([ADR 0031](../../../docs/decisions/0031-derive-celestia-attested-adapter.md)); its role holders can then zero
+  what a submit leaves out.
   **Cap-squatting by a third party is CLOSED** — since submits require `SUBMITTER_ROLE`, an outsider cannot
   occupy slots at all (the runbook keeps the original analysis struck through, because it explains what the role
   is actually protecting). The cap still binds for the *keeper's own* accumulated entries, which is why the
@@ -112,18 +116,24 @@ admin-injected amounts, no upgrade path.
   `submit(account, abi.encode(firstShare, SubaccountProof[], feeds))`) proves the blob's share 0, which fixes the
   share count and so the tree shape, then the shares holding each subaccount record at their blob indices
   (`derive/CelestiaShareProof.sol`), decodes the record (`derive/DeriveRecord.sol`, reverse-engineered format) and
-  requires owner = account, no perps, mapped assets only, and VAPP's program key and verifier equal to the pinned
-  pair. Options are valued at Derive's mark by a separate immutable `derive/DeriveOptionPricer.sol`
+  requires owner = account, no perps, mapped assets only (a collateral entry with a non-zero `subId` counts as
+  unmapped), records at ascending, non-overlapping byte ranges of the blob, and VAPP's program key and verifier
+  equal to the pinned pair. Options are valued at Derive's mark by a separate immutable `derive/DeriveOptionPricer.sol`
   from Derive's signed spot/forward/rate/vol feeds carried in `feeds` (`abi.encode(IDeriveOptionPricer.Feeds)`):
   every item signed by every pricer signer, within its deadline, at most 5 minutes old when pricing a live option
   or a spot (a live option's four items within 60 s of each other: one snapshot, not a mix), and used; Black-76 on
-  the SVI slice for a live option, intrinsic at Derive's settlement TWAP for an expired one.
+  the SVI slice for a live option, intrinsic at Derive's settlement TWAP for an expired one. A live option in the
+  last 30 minutes before its expiry is refused (`InSettlementWindow`): Derive's forward blends the settlement TWAP
+  in then, which the pricer does not model.
   A subaccount that holds options or a negative balance (a USDC borrow) is valued as equity in USD: cash at 1, every
   other collateral asset at Derive's signed spot (the pricer's `CollateralSpot` table), long options at their value,
-  short options and debt at theirs rounded up. Equity must be at least 0 on its own, so leaving a subaccount out of
-  a submit can only lower the figure. It books as credit-only legs worth at most the equity: non-cash collateral in
-  its own units, cash, options and debt netted into the USDC cash token, and a negative net taken from the same
-  subaccount's non-cash legs at spot (rounded up, record order). Every covered token is written, zero included.
+  short options and debt at theirs rounded up. A positive balance of an asset without a spot (e.g. USDT) is booked
+  in its own units and left out of the equity; a debt in one is refused. Equity must be at least 0 on its own, so
+  leaving a subaccount out of a submit can only lower the figure. It books as credit-only legs worth at most the
+  equity: non-cash collateral in its own units, cash, options and debt netted into the USDC cash token, and a
+  negative net taken from the same subaccount's priceable non-cash legs at spot (rounded up, record order). Every
+  cached token is written, zero included: a submit replaces the account's whole Derive figure, so every subaccount
+  that holds value must be in the same submit (8 at most).
   One `Collateral` leg per token. The proof binds the bytes Derive posted to Celestia, not `stateRoot()`; option
   values rest on Derive's feed signers. Entries read 0 after the next batch (about 10 minutes), once the batch is
   older than 30 minutes by VAPP's proven `lastOpTimestamp` (the same bound refuses submits, so a replay cannot
@@ -137,11 +147,13 @@ admin-injected amounts, no upgrade path.
 
 `IAttestedBalanceAdapter` carries one universal read: **`previewPositions(address account, bytes calldata data)` →
 `PositionBalance[]`**. It is a **stateless, account-agnostic** `view` that values `account`'s positions from
-**caller-supplied** proof data, with no prior submit and **without touching the cache** — each member `abi.decode`s the
-opaque `data` into its own proof shape, verifies every proof against the protocol's live root, and values it with the
-SAME helpers as the write path, so it can only ever surface the account's real figure (under-report, never
-over-report). It writes nothing and has no effect on the NAV read (`getAdapterPositions`, which continues to read the
-agent-fed cache). It is an *extra* for a portal / frontend / third party that computes proofs off-chain.
+**caller-supplied** proof data, with no prior submit and **without writing the cache** (a replacing member such as
+Derive reads its own cache to list the tokens a submit would rewrite, which changes only zero entries and leg
+order) — each member `abi.decode`s the opaque `data` into its own proof shape, verifies every proof against the
+protocol's live root, and values it with the SAME helpers as the write path, so it can only ever surface the
+account's real figure (under-report, never over-report). It writes nothing and has no effect on the NAV read
+(`getAdapterPositions`, which continues to read the agent-fed cache). It is an *extra* for a portal / frontend /
+third party that computes proofs off-chain.
 
 The proof `data` is opaque `bytes` **on purpose**: one signature serves every attested adapter, present and future,
 with `data` being whatever that protocol needs ([ADR 0022](../../../docs/decisions/0022-attested-balance-adapter-family.md)).
@@ -157,8 +169,8 @@ Implement `IAttestedBalanceAdapter` (+ `IBalanceAdapter`, and `IPositionDescriba
 per-protocol `submit` surface (typed element shape + its on-chain proof check) **and** the universal
 `previewPositions(account, bytes)` (decode `bytes` into your proof shape, verify, value — reusing the same helpers as
 `submit` so proof + campaign-shape validation and valuation stay identical between the two paths; each may still add
-its own extra acceptance rules). Uphold the invariant above (upsert; proof per write; stale→0; stale-gated
-removal), and register it on `NAVCalculator` like any balance adapter. No assistant contract — unlike the
-assisted family — but **the constructor takes an `admin_` and the keeper must be granted `SUBMITTER_ROLE`**
-before it can write. Merkl's is `(distributor_, navCalculator_, admin_)`; `04_DeployBalanceAdapters.s.sol`
-supplies the admin from the chain config's security council.
+its own extra acceptance rules). Uphold the invariant above (upsert, or replace as its documented exception; proof
+per write; stale→0; stale-gated removal), and register it on `NAVCalculator` like any balance adapter. No assistant
+contract — unlike the assisted family — but **the constructor takes an `admin_` and the keeper must be granted
+`SUBMITTER_ROLE`** before it can write. Merkl's is `(distributor_, navCalculator_, admin_)`;
+`04_DeployBalanceAdapters.s.sol` supplies the admin from the chain config's security council.

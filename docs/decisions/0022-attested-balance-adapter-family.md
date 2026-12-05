@@ -20,7 +20,7 @@
 
 Status: accepted
 
-> Peer ADRs: the **assisted** family — [ADR 0015](0015-assisted-balance-adapter-family.md) + [ADR 0018](0018-assistant-fed-assisted-balance-adapters.md) — and the meta family ([ADR 0010](0010-meta-balance-adapters.md)). Immutability-exception context: [ADR 0005](0005-aave-safety-module-hardcoded-immutable.md). The first (and currently only) member is the Merkl rewards adapter — protocol-specific rationale in [ADR 0007](0007-merkl-trust-minimized-cache.md).
+> Peer ADRs: the **assisted** family — [ADR 0015](0015-assisted-balance-adapter-family.md) + [ADR 0018](0018-assistant-fed-assisted-balance-adapters.md) — and the meta family ([ADR 0010](0010-meta-balance-adapters.md)). Immutability-exception context: [ADR 0005](0005-aave-safety-module-hardcoded-immutable.md). Members: the Merkl rewards adapter (protocol-specific rationale in [ADR 0007](0007-merkl-trust-minimized-cache.md)) and the Derive v3 adapter ([ADR 0031](0031-derive-celestia-attested-adapter.md)).
 
 ## Context
 
@@ -44,6 +44,14 @@ can GET in — admission is capped and fails loud. **A third party can no longer
 require `SUBMITTER_ROLE` (see the amendment at the top); what remains is the keeper's OWN accumulation against the
 cap, which the operator runbook's mandatory GC pass exists to manage. The original squatting analysis is kept,
 struck through, in that runbook because it explains what the role is protecting. *(This upsert rule is load-bearing: an earlier "clear-then-store whole list" draft let anyone wipe a victim's live rewards with an empty submit — see ADR 0007's amendment. Upsert closes that.)*
+
+   **Member exception: replace instead of upsert.** A member may replace the account's whole figure on each submit:
+   its `_verifyPayload` returns every asset the account has cached, zero included, beside the ones the proof covers,
+   so an omitted element reads 0. `DeriveCelestiaAttestedBalanceAdapter` does
+   ([ADR 0031](0031-derive-celestia-attested-adapter.md)): an omitted subaccount's legs from an earlier valuation,
+   mixed with new ones, could exceed every valuation. Every written value is still proven, so replacing can only
+   lower the figure. What it gives up is the suppression claim above toward `SUBMITTER_ROLE` holders: a partial
+   submit zeroes what it leaves out. Third parties still cannot submit at all.
 4. **Stale reads → 0.** Whenever a cached entry's root ≠ the protocol's live root, the read returns 0 (conservative), rather than extrapolating across a root rotation.
 
 These adapters are documented exceptions to the immutability rule (like the assisted family; cf. ADR 0005) — narrowly-scoped mutable cache state, no admin-injected amounts, no upgrade path.
@@ -58,7 +66,7 @@ These adapters are documented exceptions to the immutability rule (like the assi
 | Valued | **live on-chain** each read | the cached (proven) amount, minus on-chain `claimed`; 0 if stale |
 | Fed by | the **owner**, via a `msg.sender`-keyed delegatecall assistant | an independent **agent** holding `SUBMITTER_ROLE`, submit-**on-behalf-of** (explicit `account`) |
 | Integrity from | `msg.sender`-keying + live ownership re-verification | the **on-chain proof** carried by every write |
-| Suppression-safe via | per-element `msg.sender`-keyed removal | per-element **upsert** (never drops omitted) + stale-gated clear |
+| Suppression-safe via | per-element `msg.sender`-keyed removal | per-element **upsert** (never drops omitted; a member may replace the whole figure instead, ADR 0031) + stale-gated clear |
 | Under-report-only via | value-live + re-verify | proof-verification + stale-root→0 |
 
 ### The shared base: `AttestedValueCache`
@@ -126,8 +134,10 @@ and the cache-free preview share one leg builder and therefore never diverge.
   - Isolation and the cap product are **not substitutes**: stipends partition read cost, they do not shrink it, so an isolated-but-oversized fan-out is still unaffordable; and a bounded-but-unisolated one still loses the whole set to a single failing element. Members need both.
 - **Universal cache-free preview — `previewPositions(address account, bytes calldata data)`.** The interface carries a
   stateless, account-agnostic `view` that verifies **caller-supplied** proofs against the live root and returns
-  positions **without touching the cache** — an *extra* read for a portal / frontend / third party that has proofs
-  off-chain and wants a live answer without waiting for the agent. It writes nothing and has no effect on the NAV read
+  positions **without writing the cache** (a replacing member such as Derive reads its own cache to list the tokens a
+  submit would rewrite, which changes only zero entries and leg order) — an *extra* read for a portal / frontend /
+  third party that has proofs off-chain and wants a live answer without waiting for the agent. It writes nothing and
+  has no effect on the NAV read
   (`getAdapterPositions`, which still reads the agent-fed cache). The proof data is **opaque `bytes` on the interface**
   (each member `abi.decode`s it into its own shape — Merkl: `Allocation[]`), so the single signature serves every
   attested adapter, present and future, with `bytes` being whatever the protocol needs. Members reuse their own verify

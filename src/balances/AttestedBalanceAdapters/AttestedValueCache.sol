@@ -443,7 +443,9 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     ///
     ///      **Upsert, never replace.** Only the named `(account, asset)` is touched; assets omitted by a feeder are
     ///      left alone, so a caller can add or refresh proven data but can NEVER suppress a live entry it omits.
-    ///      Removal is only via the stale-gated clears.
+    ///      Removal is only via the stale-gated clears. That holds for this function; a member's {_verifyPayload} may
+    ///      still return every asset the account has cached, zero included, to replace the account's whole figure
+    ///      (Derive, ADR 0031), which can only lower it.
     ///
     ///      The new-asset branch keys on `epoch == 0`, NOT on `attestedAt`. That branch is the only thing standing
     ///      between the cache and a DUPLICATE entry in the enumeration list, which would value one asset twice — an

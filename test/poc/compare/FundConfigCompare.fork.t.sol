@@ -16,6 +16,7 @@ import {IPrices} from "src/prices/IPrices.sol";
 import {CompoundV3Module} from "poc/fundconfig/modules/CompoundV3Module.sol";
 import {MerklRewardsModule} from "poc/fundconfig/modules/MerklRewardsModule.sol";
 import {MerklRewardStore} from "poc/fundconfig/MerklRewardStore.sol";
+import {MerklProof} from "src/balances/AttestedBalanceAdapters/MerklProof.sol";
 import {
     IMerklDistributor,
     MerklRewardsAttestedBalanceAdapter
@@ -822,6 +823,54 @@ contract FundConfigCompareForkTest is AaveLeanReadForkTest {
         vm.prank(MERKL_KEEPER);
         merklStore.submit(USD_ALPHA_SAFE, USDC, 0, 0, noProof);
         assertEq(merkl.leanAmount(instance, USD_ALPHA_SAFE), 0, "zero entry needs no proof and reads zero");
+    }
+
+    /// When the Distributor's `claimed` read fails, burns its gas or answers in another layout, the unclaimed leg reads
+    /// 0 and the rest of the read still fits its gas. Reading `claimed` as 0 instead would count every past claim again.
+    function test_merklClaimedReadFailureUnderstates() public {
+        (FundConfig fc,, uint256 walletUsdc, uint256 unclaimed) = _merklUsdFund();
+        bytes memory claimedCall = abi.encodeCall(IMerklDistributor.claimed, (USD_ALPHA_SAFE, USDC));
+
+        vm.mockCallRevert(MERKL_DISTRIBUTOR, claimedCall, "mocked: upgraded Distributor reverts");
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "reverting claimed reads 0 unclaimed");
+        vm.clearMockedCalls();
+        vm.mockCall(MERKL_DISTRIBUTOR, claimedCall, abi.encode(uint256(0)));
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "mocked short returndata reads 0 unclaimed");
+        vm.mockCall(MERKL_DISTRIBUTOR, claimedCall, abi.encode(uint256(0), block.timestamp + 1, bytes32(0)));
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc), "mocked future timestamp reads 0 unclaimed");
+        vm.clearMockedCalls();
+        assertEq(fc.fundNavLean(USDC, USDC_DECIMALS), int256(walletUsdc + unclaimed), "control: live read counts unclaimed");
+
+        // A fixed budget the honest read fits in; a Distributor that burns all forwarded gas must not exhaust it.
+        uint256 budget = 400_000;
+        bytes memory read = abi.encodeCall(fc.fundNavLean, (USDC, USDC_DECIMALS));
+        (bool ok,) = address(fc).staticcall{gas: budget}(read);
+        assertTrue(ok, "control: the honest read fits the budget");
+        vm.etch(MERKL_DISTRIBUTOR, hex"fe"); // mocked: INVALID consumes all gas forwarded to `claimed`
+        bytes memory ret;
+        (ok, ret) = address(fc).staticcall{gas: budget}(read);
+        assertTrue(ok, "gas-burning claimed does not exhaust the read");
+        assertEq(abi.decode(ret, (int256)), int256(walletUsdc), "gas-burning claimed reads 0 unclaimed");
+    }
+
+    /// The store refuses a cumulative wider than Merkl's uint208 `Claim.amount` even when the live root proves it, and
+    /// refuses a non-zero submission while the live root is zero.
+    function test_merklStoreRefusesUnclaimableAmountAndZeroRoot() public {
+        vm.prank(USD_ALPHA_SAFE);
+        merklStore.setKeeper(MERKL_KEEPER, true);
+        uint256 tooLarge = uint256(type(uint208).max) + 1;
+        // Mocked: a live one-leaf root proving the oversized amount, so only the width check can refuse it.
+        bytes32 oversizedRoot = MerklProof.leaf(USD_ALPHA_SAFE, USDC, tooLarge);
+        vm.mockCall(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), abi.encode(oversizedRoot));
+        bytes32[] memory noProof = new bytes32[](0);
+        vm.expectRevert(abi.encodeWithSelector(MerklRewardStore.CumulativeTooLarge.selector, tooLarge));
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, 1, tooLarge, noProof);
+
+        vm.mockCall(MERKL_DISTRIBUTOR, abi.encodeWithSelector(IMerklDistributor.getMerkleRoot.selector), abi.encode(bytes32(0)));
+        vm.expectRevert(MerklRewardStore.ZeroRoot.selector);
+        vm.prank(MERKL_KEEPER);
+        merklStore.submit(USD_ALPHA_SAFE, USDC, 1, 1, noProof);
     }
 
     function test_merklClaimThroughRolesAndRefreshesClaimTimestamp() public {

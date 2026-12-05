@@ -3,9 +3,11 @@ pragma solidity ^0.8;
 
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
+import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 import {DeriveRecordReader} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol";
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
@@ -52,42 +54,50 @@ interface IDeriveVerifiableApp {
 ///      **Debt and covered options: equity per subaccount.** A subaccount that holds options or a negative balance
 ///      (Derive auto-borrows USDC to buy an option) has its equity worked out in USD, 12 decimals: cash at 1, every
 ///      other collateral asset at the signed spot (positive balances rounded down, a debt rounded up), options as
-///      above. **The equity must be at least 0 on its own** ({NegativeEquity}). A contract cannot prove the submitter
-///      showed every subaccount of the wallet, so this, with every submit rewriting all the account's cached tokens
-///      (see Freshness), is what keeps omission safe: leaving a subaccount out can only lower the figure, never keep
-///      its legs from an earlier submit. Netting a deficit in one subaccount against another's surplus would let a
-///      submitter drop the deficit's subaccount and over-report. This assumes Derive has no recourse from one
-///      subaccount to another (each is its own margin account; ADR 0031 lists the confirmation as open).
+///      above; a positive balance of an asset {PRICER} has no spot for counts as 0 (see the legs). **The equity must
+///      be at least 0 on its own** ({NegativeEquity}). A contract cannot prove the submitter showed every subaccount
+///      of the wallet, so this, with every submit rewriting all the account's cached tokens (see Freshness), is what
+///      keeps omission safe: leaving a subaccount out can only lower the figure, never keep its legs from an earlier
+///      submit. Netting a deficit in one subaccount against another's surplus would let a submitter drop the
+///      deficit's subaccount and over-report. This assumes Derive has no recourse from one subaccount to another
+///      (each is its own margin account; ADR 0031 lists the confirmation as open).
 ///
-///      **Legs are credit-only** (ADR 0022 refuses debt legs), worth at most the subaccount's equity at the signed
-///      spot, in this order: (1) a non-cash asset with a positive balance stays in its own units, so a fund
-///      denominated in that asset keeps its legs in that asset; (2) cash, options and every debt, a non-cash debt at
-///      spot rounded up, net into {CASH_TOKEN}; (3) if that net is negative, the subaccount's non-cash legs shrink by
-///      the shortfall, in record order, each by the units worth it at spot rounded up (against the fund). The
-///      shortfall is never covered by another subaccount's cash: each subaccount's legs are its own. A subaccount
-///      with only non-negative collateral and no options needs no price and books as is. The NAV Calculator then
-///      prices each leg at its own feed, so the USD total differs from the equity by that feed's spread to Derive's.
+///      **Legs are credit-only** (ADR 0022 refuses debt legs), in this order: (1) a non-cash asset with a positive
+///      balance stays in its own units, so a fund denominated in that asset keeps its legs in that asset; (2) cash,
+///      options and every debt, a non-cash debt at spot rounded up, net into {CASH_TOKEN}; (3) if that net is
+///      negative, the subaccount's spot-priced non-cash legs shrink by the shortfall, in record order, each by the
+///      units worth it at spot rounded up (against the fund), so they are worth at most the equity at the signed
+///      spot. A non-cash asset {PRICER} has no spot for (`isSpotAsset`, read at deployment) is booked whole when
+///      positive and neither priced nor shrunk: it stays out of the equity, so the priced legs alone must cover the
+///      shortfall ({NegativeEquity}); a debt in it is refused by the pricer. The shortfall is never covered by another
+///      subaccount's cash: each subaccount's legs are its own. A subaccount with only non-negative collateral and no
+///      options needs no price and books as is. The NAV Calculator then prices each leg at its own feed, so the USD
+///      total differs from the equity by that feed's spread to Derive's.
 ///
 ///      **Acceptance rules,** each fail-loud in {_verifyPayload}: the blob's first share must verify at index 0 (it
 ///      fixes the share count, and so the tree shape); every record share must verify at its stated blob index, and
 ///      a record's shares must be consecutive, so the decoded bytes are exactly the posted bytes; the record's owner
 ///      must be the account; the subaccount must hold no perps; options and negative balances need a {PRICER}, which
 ///      applies its own feed rules (every item signed by every signer, within its deadline, fresh, and used); every
-///      non-zero balance must be in a mapped asset; each priced subaccount's equity must be at least 0; subaccount
-///      ids must be strictly ascending (no double counting); VAPP's
-///      `programVKey()` and `verifier()` must equal the reviewed pair passed to the constructor, and its newest batch
-///      must be at most {MAX_ATTESTATION_AGE} old. A later rotation or an older batch also makes cached entries read
-///      0 ({_isLive}).
+///      non-zero balance must be in a mapped asset at `subId` 0 (the asset table ignores `subId`); each priced
+///      subaccount's equity must be at least 0; subaccount ids must be strictly ascending, and each record must start
+///      at or after the end of the previous one in the blob, so no bytes are read twice (a multi-byte id's head also
+///      decodes, a few bytes in, as a record with a smaller id); VAPP's `programVKey()` and `verifier()` must equal
+///      the reviewed pair passed to the constructor, and its newest batch must be at most {MAX_ATTESTATION_AGE} old.
+///      A later rotation or an older batch also makes cached entries read 0 ({_isLive}).
 ///
 ///      **Freshness.** Only the newest batch's commitment is on Ethereum, and a blob only carries subaccounts that
 ///      changed, so a submit needs the fund's records in the newest batch. The intended flow touches the account
 ///      first (a dust transfer between the fund's own subaccounts) and submits in the settlement transaction.
-///      Cached entries read 0 after the next batch (about 10 minutes), or once the batch itself is older than
-///      {MAX_ATTESTATION_AGE} by VAPP's proven `lastOpTimestamp`: if Derive stops posting batches while its sequencer
-///      keeps trading, neither a late first submit nor a replay can make the stalled batch count again. A submit
-///      replaces the account's whole Derive figure: every token the account has cached is written again, zero
-///      included, with those its records cover, so legs of a subaccount left out of a later submit in the same
-///      batch read 0 instead of staying at an older valuation, and a value that fell to zero replaces the old one.
+///      Cached entries read 0 after the next batch (about 10 minutes), assuming every batch posts a new blob: VAPP
+///      does not require `celestiaLastCommitment` to change (ADR 0031, Before acceptance 3). They also read 0 once
+///      the newest batch is older than {MAX_ATTESTATION_AGE} by VAPP's proven `lastOpTimestamp`: if Derive stops
+///      posting batches while its sequencer keeps trading, neither a late first submit nor a replay can make the
+///      stalled batch count again. A submit replaces the account's whole Derive figure: every token the account has
+///      cached is written again, zero included, with those its records cover, so legs of a subaccount left out of a
+///      later submit in the same batch read 0 instead of staying at an older valuation, and a value that fell to
+///      zero replaces the old one. Every subaccount holding value must therefore be in one submit, so
+///      {MAX_SUBACCOUNTS} bounds them per fund.
 ///
 ///      **Framing is a consistency check, not a proof.** The record's offset is chosen by the submitter; the adapter
 ///      requires the next record's head right after it, or the previous record ending exactly where it starts.
@@ -131,7 +141,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     /// @notice Derive's Celestia namespace (share version 0). Defined in {DeriveRecordReader}, which proves against it.
     bytes29 public constant NAMESPACE = DeriveRecordReader.NAMESPACE;
 
-    /// @notice Upper bound on subaccounts per submit.
+    /// @notice Upper bound on subaccounts per submit. A submit replaces the account's whole figure, so this also
+    ///         bounds the subaccounts holding value a fund can have read.
     uint256 public constant MAX_SUBACCOUNTS = 8;
 
     /// @notice Upper bound on the shares that hold a subaccount's record, from the one it starts in; enforced in
@@ -140,8 +151,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     uint256 public constant MAX_SHARES_PER_SUBACCOUNT = DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT;
 
     /// @notice Upper bound on the shares a framing previous record spans (`usePrevious`), the one the record starts
-    ///         in included: about 1,150 options. That record may be anyone's; 400 options span 39 shares. Verifying
-    ///         a share costs about 15k gas.
+    ///         in included: about 1,150 options. That record may be anyone's; 400 options span 39 shares. The
+    ///         per-transaction gas cap, not these share caps, bounds a submit first (ADR 0031, Implementation).
     uint256 public constant MAX_PREVIOUS_SHARES = DeriveRecordReader.MAX_PREVIOUS_SHARES;
 
     /// @notice Upper bound on distinct tokens cached per account.
@@ -178,6 +189,10 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     /// @dev Token decimals, read once in the constructor.
     mapping(address token => uint8) private _decimals;
 
+    /// @dev Whether {PRICER} has a spot for a mapped non-cash Derive asset, read once in the constructor. A positive
+    ///      balance of one it has none for is booked whole and kept out of the equity.
+    mapping(address deriveAsset => bool) private _hasSpot;
+
     address[] private _deriveAssets;
 
     //
@@ -212,6 +227,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     error BatchTooOld(uint256 lastOpTimestamp);
     /// @notice A negative collateral balance and no {PRICER} to value the debt.
     error NegativeBalance(uint256 subaccountId, address deriveAsset);
+    /// @notice A non-zero balance in an unmapped asset, or in a mapped one under a non-zero `subId`.
     error UnmappedAsset(uint256 subaccountId, address deriveAsset);
 
     //
@@ -225,7 +241,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     /// @param pinnedVerifier_ The reviewed `verifier`. Must equal VAPP's at deployment.
     /// @param deriveAssets_   Derive protocol asset ids (as `WithdrawalOutbox.resolveAsset` knows them).
     /// @param tokens_         The Ethereum token for each Derive asset id.
-    /// @param cashAsset_      Derive asset id options settle into (USDC). Must be mapped when `pricer_` is set.
+    /// @param cashAsset_      Derive asset id options settle into (USDC). Must be mapped when `pricer_` is set, and
+    ///                        then be the only asset mapped to its token (another would be valued at $1, never priced).
     /// @param pricer_         The pricer, or zero to refuse records holding options or debt.
     constructor(
         address vapp_,
@@ -267,6 +284,12 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
             if (cash == address(0)) revert InvalidArguments();
             CASH_TOKEN = cash;
             PRICER = IDeriveOptionPricer(pricer_);
+            for (uint256 i; i < n; ++i) {
+                address asset = deriveAssets_[i];
+                if (asset == cashAsset_) continue;
+                if (tokens_[i] == cash) revert InvalidArguments();
+                _hasSpot[asset] = IDeriveOptionPricer(pricer_).isSpotAsset(asset);
+            }
         }
     }
 
@@ -348,11 +371,16 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
 
         DeriveRecord.Record[] memory recs = new DeriveRecord.Record[](n);
         uint256 total;
+        uint256 prevEnd; // blob data offset just past the previous proof's record
         for (uint256 i; i < n; ++i) {
             SubaccountProof memory p = proofs[i];
             if (i != 0 && p.subaccountId <= proofs[i - 1].subaccountId) revert SubaccountsNotAscending(p.subaccountId);
 
             DeriveRecord.Record memory rec = DeriveRecordReader.readRecord(epoch, numShares, p);
+            // Ascending ids alone let one record be read twice, once through an alias head inside its own bytes.
+            uint256 base = CelestiaShareProof.dataOffsetOf(p.shares[0].index);
+            if (base + p.recordOffset < prevEnd) revert RecordsOverlap(p.subaccountId);
+            prevEnd = base + rec.end;
             if (rec.owner != account) revert WrongOwner(p.subaccountId, rec.owner);
             if (rec.perpCount != 0) revert PerpsNotAllowed(p.subaccountId, rec.perpCount);
             if (rec.options.length != 0 && address(PRICER) == address(0)) {
@@ -421,7 +449,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         return false;
     }
 
-    /// @dev Appends to `assets` (length `ns`) each non-cash mapped asset `rec` holds a non-zero balance of, once.
+    /// @dev Appends to `assets` (length `ns`) each non-cash mapped asset `rec` holds a debt of, or a positive balance
+    ///      of with a spot at {PRICER}, once.
     function _addSpotAssets(DeriveRecord.Record memory rec, address[] memory assets, uint256 ns)
         private
         view
@@ -429,8 +458,9 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     {
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
-            address token = tokenOf[col.asset];
+            address token = _tokenOf(col);
             if (col.balance == 0 || token == address(0) || token == CASH_TOKEN) continue;
+            if (col.balance > 0 && !_hasSpot[col.asset]) continue;
             uint256 j;
             while (j < ns && assets[j] != col.asset) ++j;
             if (j == ns) assets[ns++] = col.asset;
@@ -439,12 +469,12 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     }
 
     /// @dev Books one subaccount from its equity in USD (12 decimals): cash at 1, every other collateral asset at its
-    ///      signed spot, long options at their value, short options and debt at theirs rounded up. The equity must be
-    ///      at least 0. It is booked as credit-only legs worth at most the equity, in this order:
+    ///      signed spot, long options at their value, short options and debt at theirs rounded up; a positive balance
+    ///      with no spot counts as 0. The equity must be at least 0. It is booked as credit-only legs, in this order:
     ///      1. each non-cash asset with a positive balance stays in its own units;
     ///      2. cash, options and debts (including a non-cash debt, at spot rounded up) net into {CASH_TOKEN};
-    ///      3. if that net is negative, the non-cash legs shrink by the shortfall, in record order, each by the units
-    ///         worth it at spot, rounded up (against the fund).
+    ///      3. if that net is negative, the spot-priced non-cash legs shrink by the shortfall, in record order, each
+    ///         by the units worth it at spot, rounded up (against the fund). A leg with no spot is booked whole.
     ///      The subaccount's own non-cash legs bear its own debt: they are never reduced by another subaccount's cash.
     function _addEquity(
         DeriveRecord.Record memory rec,
@@ -456,13 +486,13 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     ) private view {
         uint256 cashSlot = _slot(book, CASH_TOKEN); // written even at zero: the subaccount was priced
         int256 net; // cash, options and debts, USD
-        uint256 nonCash; // positive non-cash collateral, USD rounded down
+        uint256 nonCash; // positive non-cash collateral with a spot, USD rounded down
         for (uint256 j; j < rec.options.length; ++j) {
             net += v[from + j];
         }
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
-            address token = tokenOf[col.asset];
+            address token = _tokenOf(col);
             if (token == address(0)) {
                 if (col.balance == 0) continue;
                 revert UnmappedAsset(rec.subaccountId, col.asset);
@@ -471,11 +501,10 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
                 net += col.balance;
                 continue;
             }
-            if (col.balance != 0) {
-                uint256 spot = _spotOf(rec, col.asset, spotAssets, spots);
-                if (col.balance > 0) nonCash += _usd(col.balance, spot, false);
-                else net -= _toInt(_usd(col.balance, spot, true));
-            }
+            if (col.balance == 0 || (col.balance > 0 && !_hasSpot[col.asset])) continue;
+            uint256 spot = _spotOf(rec, col.asset, spotAssets, spots);
+            if (col.balance > 0) nonCash += _usd(col.balance, spot, false);
+            else net -= SafeCast.toInt256(_usd(col.balance, spot, true));
         }
 
         uint256 shortfall;
@@ -488,12 +517,12 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
 
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
-            address token = tokenOf[col.asset];
+            address token = _tokenOf(col);
             if (token == address(0) || token == CASH_TOKEN) continue;
             uint256 slot = _slot(book, token); // written even at zero
             if (col.balance <= 0) continue;
             uint256 units = _toUint(col.balance);
-            if (shortfall != 0) {
+            if (shortfall != 0 && _hasSpot[col.asset]) {
                 uint256 spot = _spotOf(rec, col.asset, spotAssets, spots);
                 uint256 take = Math.min(shortfall, _usd(col.balance, spot, false));
                 units -= Math.mulDiv(take, 1e18, spot, Math.Rounding.Ceil);
@@ -508,8 +537,8 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         return Math.mulDiv(_abs(balance), spot, 1e18, up ? Math.Rounding.Ceil : Math.Rounding.Floor);
     }
 
-    /// @dev The verified spot the pricer returned for `asset`. Every non-zero non-cash balance of a priced
-    ///      subaccount was requested, so a miss is a pricer fault, refused as an unpriced asset.
+    /// @dev The verified spot the pricer returned for `asset`. Every balance this is called for was requested, so a
+    ///      miss is a pricer fault, refused as an unpriced asset.
     function _spotOf(DeriveRecord.Record memory rec, address asset, address[] memory spotAssets, uint256[] memory spots)
         private
         pure
@@ -531,9 +560,10 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         return uint256(x);
     }
 
-    function _toInt(uint256 x) private pure returns (int256) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return int256(x);
+    /// @dev The token `col` is booked as. The table keys on the asset alone, so a balance under a non-zero `subId`
+    ///      is treated as unmapped.
+    function _tokenOf(DeriveRecord.Collateral memory col) private view returns (address) {
+        return col.subId == 0 ? tokenOf[col.asset] : address(0);
     }
 
     /// @dev Every covered token, zero included (a zero must replace an earlier positive value of the same batch),
@@ -651,7 +681,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
             if (col.balance < 0) revert NegativeBalance(rec.subaccountId, col.asset);
-            address token = tokenOf[col.asset];
+            address token = _tokenOf(col);
             if (token == address(0)) {
                 if (col.balance == 0) continue;
                 revert UnmappedAsset(rec.subaccountId, col.asset);

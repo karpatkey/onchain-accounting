@@ -4,6 +4,7 @@ pragma solidity ^0.8;
 import {etchDeriveRecordReader} from "test/balances/AttestedBalanceAdapters/derive/DeriveLibs.sol";
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.sol";
 import {DeriveBlobBuilder} from "test/balances/AttestedBalanceAdapters/derive/DeriveBlobBuilder.sol";
+import {ForgedBlob} from "test/balances/AttestedBalanceAdapters/derive/DeriveForgedBlob.sol";
 import {MockDeriveVapp} from "test/balances/AttestedBalanceAdapters/DeriveConformance.t.sol";
 import {
     DeriveCelestiaAttestedBalanceAdapter
@@ -877,6 +878,68 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         );
     }
 
+    /// @dev The asset table keys on the asset alone: a mapped asset under a non-zero `subId` is not the mapped token.
+    function test_revert_mappedAssetUnderOtherSubId() public {
+        _expectSubmitRevert(
+            alice,
+            _subIdOnePayload(_rec(100, alice, DERIVE_A, 5e12), DeriveBlobBuilder.noFeeds()),
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.UnmappedAsset.selector, 100, DERIVE_A)
+        );
+    }
+
+    /// @dev The same in a priced subaccount: cash under `subId` 1 beside a short put is not cash.
+    function test_revert_mappedAssetUnderOtherSubId_priced() public {
+        DeriveBlobBuilder.Rec memory r = _recWith(
+            100,
+            alice,
+            _coll2(_c(DERIVE_SIX, 100e12), _c(DERIVE_HYPE, 0)),
+            _opts1(_opt(OPT_HYPE, 70e8, false, -1e12, EXPIRED))
+        );
+        _expectSubmitRevert(
+            alice,
+            _subIdOnePayload(r, _expiredFeeds()),
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.UnmappedAsset.selector, 100, DERIVE_SIX)
+        );
+    }
+
+    /// @dev The payload proving `r` (ids below 251) in a blob framed by 900, with `r`'s first collateral entry
+    ///      moved to `subId` 1.
+    function _subIdOnePayload(DeriveBlobBuilder.Rec memory r, IDeriveOptionPricer.Feeds memory fd)
+        internal
+        returns (bytes memory)
+    {
+        (ForgedBlob.Blob memory fb, uint256 start, uint256 end) = _subIdOneBlob(r);
+        return ForgedBlob.payload(fb, _ps1(ForgedBlob.proofAt(fb, r.id, start, end + 12, start, false, 0)), fd);
+    }
+
+    function _subIdOneBlob(DeriveBlobBuilder.Rec memory r)
+        internal
+        returns (ForgedBlob.Blob memory fb, uint256 start, uint256 end)
+    {
+        DeriveBlobBuilder.Blob memory b = _blob1(r);
+        (start, end) = (b.starts[0], b.ends[0]);
+        bytes memory d = bytes.concat(b.data);
+        // Head `id, 1, id, 0, managerId`, owner, perp count, collateral count: the first asset is 27 bytes in.
+        _setSubIdOne(d, start + 27, r.coll[0].asset);
+        fb = this.forgedBlobOf(d);
+        vapp.setCommitment(fb.commitment);
+    }
+
+    /// @dev External so via-IR does not inline the share split into the caller (stack too deep).
+    function forgedBlobOf(bytes memory d) external pure returns (ForgedBlob.Blob memory) {
+        return ForgedBlob.fromData(d, ForgedBlob.NS);
+    }
+
+    function _setSubIdOne(bytes memory d, uint256 at, address expected) internal pure {
+        uint160 asset;
+        for (uint256 j; j < 20; ++j) {
+            asset = (asset << 8) | uint8(d[at + j]);
+        }
+        assertEq(address(asset), expected, "fixture: first collateral asset");
+        assertEq(uint8(d[at + 20]), 0, "fixture: subId 0");
+        d[at + 20] = 0x01;
+    }
+
     function test_revert_openPerps() public {
         DeriveBlobBuilder.Rec memory r = _rec(100, alice, DERIVE_A, 5e12);
         r.perps = 2;
@@ -912,6 +975,29 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
             b.payload(ps),
             abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.SubaccountsNotAscending.selector, 100)
         );
+    }
+
+    /// @dev An id from 65,536 to 65,791 is the varint `fc xx 00 01 00`, so 8 bytes into its record the bytes
+    ///      `00 01 00 00 M owner…` decode as a record with id 0, the same owner and the same body. Ascending ids
+    ///      let that alias and the real record both count; byte ranges must not overlap.
+    function test_revert_recordReadTwiceThroughAliasHead() public {
+        uint256 s = 65_536 + 0xb0;
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(s, alice, DERIVE_SIX, 100e12), _rec(s + 1, bob, DERIVE_A, 1e12));
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory honest = b.proof(0, s, false);
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory aliased = b.proof(0, s, false);
+        aliased.subaccountId = 0;
+        aliased.recordOffset += 8;
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory ps =
+            new DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[](2);
+        (ps[0], ps[1]) = (aliased, honest);
+        _expectSubmitRevert(
+            alice,
+            b.payload(ps),
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.RecordsOverlap.selector, s)
+        );
+
+        _submit(alice, b.payload(honest));
+        assertEq(_cashLeg(alice), 100_000_000);
     }
 
     function test_revert_proofAgainstOlderBatch() public {
@@ -1014,6 +1100,13 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
     function test_constructor_refusesMarketsWithoutCashAsset() public {
         (address[] memory ids, address[] memory toks) = _assets();
         _expectConstructRevert(ids, toks, address(0), _pricer(_markets(), feedSigners));
+    }
+
+    /// @dev Another asset on the cash token would be booked at $1 and never priced.
+    function test_constructor_refusesSecondAssetOnCashToken() public {
+        (address[] memory ids, address[] memory toks) = _assets();
+        toks[0] = address(tokenSix);
+        _expectConstructRevert(ids, toks, DERIVE_SIX, _pricer(_markets(), feedSigners));
     }
 
     function test_constructor_refusesNoSigners() public {
@@ -1332,6 +1425,54 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         _expectSubmitRevert(
             alice,
             b.payload(b.proof(0, 100, false)),
+            abi.encodeWithSelector(IDeriveOptionPricer.UnmappedSpotAsset.selector, DERIVE_A)
+        );
+    }
+
+    function _coll3(DeriveBlobBuilder.Coll memory a, DeriveBlobBuilder.Coll memory b, DeriveBlobBuilder.Coll memory c)
+        internal
+        pure
+        returns (DeriveBlobBuilder.Coll[] memory out)
+    {
+        out = new DeriveBlobBuilder.Coll[](3);
+        (out[0], out[1], out[2]) = (a, b, c);
+    }
+
+    /// @dev DERIVE_A has no spot at the pricer. Held beside HYPE 10 (600) and a 1 USDC debt, it is booked whole and
+    ///      the shortfall comes from HYPE alone: 10 − 1 / 60 rounded up.
+    function test_cdp_assetWithoutSpot_bookedWhole_shortfallFromPricedLegs() public {
+        DeriveBlobBuilder.Rec memory r = _recWith(
+            100, alice, _coll3(_c(DERIVE_HYPE, 10e12), _c(DERIVE_A, 1000e12), _c(DERIVE_SIX, -1e12)), _noOpts()
+        );
+        DeriveBlobBuilder.Blob memory b = _blob1(r);
+        _submit(alice, b.payload(_proofsOf(b, 1), _spotFeeds(SPOT)));
+
+        (uint256 a,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(a, 1000 ether);
+        assertEq(_hypeLeg(alice), 9.983333333333 ether);
+        assertEq(_cashLeg(alice), 0);
+    }
+
+    /// @dev An asset without a spot counts for nothing toward the equity: it cannot cover a debt.
+    function test_cdp_revert_debtCoveredOnlyByAssetWithoutSpot() public {
+        DeriveBlobBuilder.Rec memory r =
+            _recWith(100, alice, _coll2(_c(DERIVE_A, 1000e12), _c(DERIVE_SIX, -1e12)), _noOpts());
+        DeriveBlobBuilder.Blob memory b = _blob1(r);
+        _expectSubmitRevert(
+            alice,
+            b.payload(_proofsOf(b, 1), DeriveBlobBuilder.noFeeds()),
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.NegativeEquity.selector, 100)
+        );
+    }
+
+    /// @dev A debt in an asset without a spot is still asked of the pricer, which refuses it, beside a priced asset.
+    function test_cdp_revert_debtInAssetWithoutSpot_besideHype() public {
+        DeriveBlobBuilder.Rec memory r =
+            _recWith(100, alice, _coll2(_c(DERIVE_HYPE, 10e12), _c(DERIVE_A, -1e12)), _noOpts());
+        DeriveBlobBuilder.Blob memory b = _blob1(r);
+        _expectSubmitRevert(
+            alice,
+            b.payload(_proofsOf(b, 1), _spotFeeds(SPOT)),
             abi.encodeWithSelector(IDeriveOptionPricer.UnmappedSpotAsset.selector, DERIVE_A)
         );
     }

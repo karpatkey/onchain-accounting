@@ -31,6 +31,8 @@ USDC_TOKEN = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 HYPE_TOKEN = "0x0762365e088Fb8D285b295d782BB7b23690713e2"
 DERIVE_HYPE = "0x2dd469db6ee0dbf0277f0f3021fd8a6486a751ce"
 DERIVE_USDC = "0x57b03e14d409adc7fab6cfc44b5886cad2d5f02b"
+DERIVE_USDT = "0x5e72430ec945ccc183c34e2860ffc2b5bac712c2"
+USDT_TOKEN = "0xdAC17F958D2ee523a2206206994597C13D831ec7"
 
 
 def load(name):
@@ -112,15 +114,117 @@ class ReferenceValueTest(unittest.TestCase):
     def test_borrow_beyond_collateral_refused(self):
         fx = load("hype_split_122119_cdp.json")
         r = record_of(fx)
-        r["collateral"] = [(DERIVE_HYPE, 10**10), (DERIVE_USDC, -3890496741630)]
+        r["collateral"] = [(DERIVE_HYPE, 10**10, 0), (DERIVE_USDC, -3890496741630, 0)]
         with self.assertRaises(p.FeedError):
             p.expected_amounts([r], fx["subaccounts"]["122119"], fx["valuationTime"])
 
     def test_spot_needed_only_for_equity_records(self):
-        held = {"id": 1, "collateral": [(DERIVE_HYPE, 10**12)], "options": []}
-        borrowing = dict(held, collateral=[(DERIVE_HYPE, 10**12), (DERIVE_USDC, -10**12)])
+        held = {"id": 1, "collateral": [(DERIVE_HYPE, 10**12, 0)], "options": []}
+        borrowing = dict(held, collateral=[(DERIVE_HYPE, 10**12, 0), (DERIVE_USDC, -10**12, 0)])
         self.assertEqual(p.spot_currencies([held]), set())
         self.assertEqual(p.spot_currencies([held, borrowing]), {"HYPE"})
+
+    def cdp(self, extra=(), drop_hype=False):
+        """hype_split 122119 (HYPE, a USDC borrow and an option) with `extra` collateral entries appended."""
+        fx = load("hype_split_122119_cdp.json")
+        r = record_of(fx)
+        r["collateral"] = [c for c in r["collateral"] if not (drop_hype and c[0] == DERIVE_HYPE)] + list(extra)
+        return r, fx["subaccounts"]["122119"], fx["valuationTime"]
+
+    def test_spotless_collateral_booked_in_full_and_never_shrunk(self):
+        r, feeds, now = self.cdp([(DERIVE_USDT, 5 * 10**12, 0)])
+        self.assertEqual(p.spot_currencies([r]), {"HYPE"})  # USDT is not requested from the pricer
+        # Same HYPE as without USDT (test_122119_usdc_borrow_comes_out_of_hype): the borrow comes out of HYPE only.
+        self.assertEqual(p.expected_amounts([r], feeds, now),
+                         {USDC_TOKEN: 0, HYPE_TOKEN: 91_641_218_458 * 10**6, USDT_TOKEN: 5 * 10**6})
+
+    def test_shortfall_covered_only_by_spotless_collateral_refused(self):
+        r, feeds, now = self.cdp([(DERIVE_USDT, 10**18, 0)], drop_hype=True)
+        with self.assertRaisesRegex(p.FeedError, "equity below 0"):
+            p.expected_amounts([r], feeds, now)
+
+    def test_spotless_debt_refused(self):
+        r, feeds, now = self.cdp([(DERIVE_USDT, -10**12, 0)])
+        with self.assertRaisesRegex(p.FeedError, "USDT debt has no spot feed"):
+            p.spot_currencies([r])
+        with self.assertRaisesRegex(p.FeedError, "USDT debt has no spot feed"):
+            p.expected_amounts([r], feeds, now)
+
+    def test_collateral_at_a_non_zero_sub_id_is_unmapped(self):
+        held = {"id": 1, "options": [], "collateral": [(DERIVE_HYPE, 0, 5), (DERIVE_USDC, 10**12, 0)]}
+        self.assertEqual(p.expected_amounts([held]), {USDC_TOKEN: 10**6})  # zero at subId 5: skipped, not listed
+        held["collateral"][0] = (DERIVE_HYPE, 10**12, 5)
+        with self.assertRaisesRegex(p.FeedError, r"unmapped asset .*\(subId 5\)"):
+            p.expected_amounts([held])
+        self.assertFalse(p.is_option_candidate({"perps": 0, "options": [{"asset": HYPE, "amount": 1}],
+                                                "collateral": [(DERIVE_USDC, 10**12, 1)]}))
+
+    def test_settlement_window_refuses_a_live_option_valuation(self):
+        r = record_of(load("mark_119408.json"))
+        feeds = self.mf["subaccounts"]["119408"]
+        expiry = p.series(r["options"][0]["subId"])[0]
+        self.assertIsInstance(p.option_value12(r["options"][0], feeds, expiry - p.SETTLEMENT_WINDOW), int)
+        with self.assertRaisesRegex(p.FeedError, "settlement window"):
+            p.option_value12(r["options"][0], feeds, expiry - p.SETTLEMENT_WINDOW + 1)
+
+
+def encode_varint(v):
+    return bytes([v]) if v < 251 else b"\xfc" + v.to_bytes(4, "little")
+
+
+class ParseRecordTest(unittest.TestCase):
+    def test_collateral_sub_id_kept(self):
+        sid = 77
+        rec = (encode_varint(sid) + b"\x01" + encode_varint(sid) + b"\x00" + encode_varint(3) + b"\xaa" * 20
+               + b"\x00"  # no perps
+               + b"\x01" + bytes.fromhex(DERIVE_HYPE[2:]) + encode_varint(7) + encode_varint(10) + encode_varint(0)
+               + b"\x00" + b"\x00" * 4)
+        r = p.parse_record(rec, 0)
+        self.assertEqual(r["collateral"], [(DERIVE_HYPE, 5, 7)])
+        self.assertEqual(r["span"], [0, len(rec)])
+
+
+class StubTree:
+    def prove(self, i):
+        return i
+
+
+class ProofCapTest(unittest.TestCase):
+    """prove_record against DeriveRecordReader.readRecord's caps, on record spans alone."""
+
+    def prove(self, spans, k):
+        recs = [{"id": i + 1, "span": s} for i, s in enumerate(spans)]
+        return p.prove_record(StubTree(), recs, k)
+
+    def test_next_head_framing_takes_at_most_its_11_bytes(self):
+        # The next head's 11 bytes end on the last byte of share 31: 32 shares, at the cap.
+        b1 = p.FIRST_DATA + 31 * p.CONT_DATA - 11
+        self.assertEqual(self.prove([[0, b1], [b1, b1 + 40]], 0)["shares"], list(range(32)))
+        with self.assertRaisesRegex(p.ProofError, "subaccount 1: its proof needs 33 shares, .* at most 32"):
+            self.prove([[0, b1 + 1], [b1 + 1, b1 + 41]], 0)
+
+    def test_own_record_cap_when_framed_by_the_previous(self):
+        end = p.FIRST_DATA + 31 * p.CONT_DATA
+        self.assertEqual(len(self.prove([[0, 100], [100, end]], 1)["shares"]), 32)
+        with self.assertRaisesRegex(p.ProofError, "subaccount 2: its proof needs 33 shares, .* at most 32"):
+            self.prove([[0, 100], [100, end + 1]], 1)
+
+    def test_previous_record_cap(self):
+        for first in (0, 1):  # share 0 has the longer header
+            start = p.data_start(first)
+            ok = start + (p.FIRST_DATA if first == 0 else p.CONT_DATA) + 95 * p.CONT_DATA
+            with self.subTest(first=first):
+                proof = self.prove([[start, ok], [ok, ok + 30]], 1)
+                self.assertEqual(proof["shares"][0], first)
+                with self.assertRaisesRegex(p.ProofError, "subaccount 2: its previous record spans 97 shares"):
+                    self.prove([[start, ok + 1], [ok + 1, ok + 31]], 1)
+
+    def test_subaccount_ids(self):
+        p.check_subaccount_ids(list(range(p.MAX_SUBACCOUNTS)))
+        with self.assertRaisesRegex(p.ProofError, "9 subaccounts"):
+            p.check_subaccount_ids(list(range(p.MAX_SUBACCOUNTS + 1)))
+        with self.assertRaisesRegex(p.ProofError, r"\[5\] given more than once"):
+            p.check_subaccount_ids([4, 5, 5])
 
 
 class MathVectorTest(unittest.TestCase):
@@ -207,6 +311,46 @@ class BuildFeedsTest(unittest.TestCase):
         for name, (signed, opts, now) in cases.items():
             with self.subTest(name), self.assertRaises(p.FeedError):
                 p.build_feeds(signed, opts, now)
+
+    def at_expiry(self, expiry):
+        """The fixture with its LIVE items re-keyed to `expiry`."""
+        signed = copy.deepcopy(self.signed)
+        for kind in ("fwd_data", "rate_data", "vol_data"):
+            items = signed["HYPE"][kind]["HYPE"]
+            items[str(expiry)] = items[str(self.LIVE)]
+        return signed
+
+    def test_settlement_window(self):
+        edge = self.now + p.SETTLEMENT_WINDOW
+        f = p.build_feeds(self.at_expiry(edge), [self.opt(edge)], self.now)
+        self.assertEqual([e["forward"]["expiry"] for e in f["expiries"]], [edge])
+        with self.assertRaisesRegex(p.FeedError, "settlement window"):
+            p.build_feeds(self.at_expiry(edge - 1), [self.opt(edge - 1)], self.now)
+
+    def test_incoherent_response_fetched_again(self):
+        incoherent = copy.deepcopy(self.signed)
+        incoherent["HYPE"]["vol_data"]["HYPE"][str(self.LIVE)]["timestamp"] = (
+            incoherent["HYPE"]["spot_data"]["HYPE"]["timestamp"] - p.MAX_FEED_SPREAD - 1)
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
+        for responses, ok in (([incoherent, self.signed], True), ([incoherent] * p.FEED_ATTEMPTS, False)):
+            fetched, sleeps = [], []
+
+            def run(responses=responses, fetched=fetched, sleeps=sleeps):
+                def fetch(cur):
+                    fetched.append(cur)
+                    return responses[len(fetched) - 1]["HYPE"]
+                return p.value_fresh([rec], fetch, {}, clock=lambda: self.now, sleep=sleeps.append)
+            with self.subTest(ok=ok):
+                if ok:
+                    feeds, expected, now = run()
+                    self.assertEqual(now, self.now)
+                    self.assertEqual([e["forward"]["expiry"] for e in feeds["expiries"]], [self.LIVE])
+                    self.assertIn(USDC_TOKEN, expected)
+                else:
+                    with self.assertRaises(p.FeedSpreadError):
+                        run()
+                self.assertEqual(len(fetched), len(responses))
+                self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE] * (len(responses) - 1))
 
 
 SAFE = "0x8c79753aad88183f5747c91684d6c0cbfcb27476"
@@ -326,6 +470,19 @@ class PreflightTest(unittest.TestCase):
             self.assertEqual(spans[0][0], start)
             self.assertEqual(spans[-1][1], self.BLOCK)
             self.assertTrue(all(b[0] == a[1] + 1 for a, b in zip(spans, spans[1:])), spans)  # no gap, no overlap
+
+    def test_since_starts_the_scans_after_the_previous_settlement(self):
+        since = p.OUTBOX_FROM_BLOCK + 10
+        self.chain.action(CONSUMED, SAFE, 1, block=since)       # at the pin: consumed by the precondition
+        self.chain.action(CONSUMED + 1, SAFE, 1, block=since + 1)
+        self.chain.enqueued(2, SAFE, (ZERO, ZERO), 41, 1_000)    # block since - 1
+        self.chain.deferred(0, SAFE, unpaid=True)                # block since + 1
+        code, report = p.preflight_verdict(self.chain, SAFE, self.BLOCK, p.LOG_CHUNK, since_eth=since)
+        self.assertEqual(code, 1)
+        self.assertEqual(([a["actionId"] for a in report["pendingActions"]], report["queued"],
+                          [d["deferredId"] for d in report["deferred"]]), ([CONSUMED + 1], [], [0]))
+        self.assertEqual({lo for _, lo, _ in self.chain.ranges}, {since + 1})
+        self.assertEqual(p.preflight_verdict(self.chain, SAFE, self.BLOCK, since_eth=self.BLOCK + 1)[0], 2)
 
     def test_read_failure_is_exit_2(self):
         def failing(method, params):
@@ -514,8 +671,8 @@ class World:
         holdings plus the Derive leg the attested adapter reports from the newest batch at the Ethereum pin."""
         pe, ph = pin_eth or self.eth.head, pin_hyp or self.hyp.head
         code, report = p.preflight_verdict(self.eth, SAFE, pe, p.LOG_CHUNK, {
-            "rpc": self.hyp, "pin": ph, "since": self.since[p.HYPEREVM], "sinceEth": self.since[p.ETHEREUM],
-            "chunk": p.HYPEREVM_LOG_CHUNK})
+            "rpc": self.hyp, "pin": ph, "since": self.since[p.HYPEREVM], "chunk": p.HYPEREVM_LOG_CHUNK},
+            self.since[p.ETHEREUM])
         if code == 2:
             return code, report, None
         derive_leg = max((b, v) for b, v in self.derive if b <= pe)[1]
@@ -664,6 +821,22 @@ class BridgeEdgeTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.transfers(report), [("unknown destination", 1 * E18)])
 
+    def test_hyperevm_pin_read_before_the_ethereum_scans(self):
+        w = World()
+        w.eth.mine()  # a block after the previous settlement for the Ethereum scans to read
+        calls = []
+
+        def recording(name, rpc):
+            def call(method, params):
+                calls.append((name, method))
+                return rpc(method, params)
+            return call
+        code, report = p.preflight_verdict(recording("eth", w.eth), SAFE, None, p.LOG_CHUNK, {
+            "rpc": recording("hyp", w.hyp), "pin": None, "since": w.since[p.HYPEREVM], "chunk": 1_000},
+            w.since[p.ETHEREUM])
+        self.assertEqual(code, 0, report)
+        self.assertLess(calls.index(("hyp", "eth_blockNumber")), calls.index(("eth", "eth_getLogs")))
+
     def test_bad_bounds_and_broken_reads_are_exit_2(self):
         w = World()
         w.subscribe(5 * E18)
@@ -682,7 +855,7 @@ class BridgeEdgeTest(unittest.TestCase):
                     return None
                 return hyp(method, params)
             code, report = p.preflight_verdict(w2.eth, SAFE, w2.eth.head, p.LOG_CHUNK, {
-                "rpc": flaky, "pin": hyp.head, "since": hyp.head - 5, "sinceEth": w2.eth.head, "chunk": 1_000})
+                "rpc": flaky, "pin": hyp.head, "since": hyp.head - 5, "chunk": 1_000}, w2.eth.head)
             self.assertEqual(code, 2, (broken, report))
 
     def test_cli_maps_the_flags_and_refuses_partial_ones(self):
@@ -729,7 +902,7 @@ class LiveReplayTest(unittest.TestCase):
         hyp_url = f"https://hyperliquid-mainnet.g.alchemy.com/v2/{key}"
         return p.preflight_verdict(lambda m, a: p.eth(eth_url, m, a), SAFE, pin_eth, p.LOG_CHUNK, {
             "rpc": lambda m, a: p.eth(hyp_url, m, a), "pin": pin_hyp, "since": self.SINCE["hyp"],
-            "sinceEth": self.SINCE["eth"], "chunk": p.HYPEREVM_LOG_CHUNK})
+            "chunk": p.HYPEREVM_LOG_CHUNK}, self.SINCE["eth"])
 
     def transfer(self, report):
         return next(t for t in report["bridge"]["transfers"] if t["sentBlock"] == self.SEND_H)

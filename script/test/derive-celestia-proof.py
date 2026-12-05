@@ -13,6 +13,8 @@ Usage:
   derive-celestia-proof.py --pick-options                           pick one USDC + options record in the batch
   derive-celestia-proof.py --preflight SAFE                         settlement check: exit 0 only if nothing is in
                                                                     flight between SAFE and Derive (see "preflight")
+    [--since-eth N]                                                 ... scanning Ethereum after the previous
+                                                                    settlement's pin N (see "Scan start")
     [--hyperevm-rpc URL --since-eth N --since-hyperevm M]           ... and over LayerZero to/from HyperEVM, since the
                                                                     previous settlement's pins (see "Bridge legs")
   options: --out FILE (default stdout), --eth-rpc URL, --celestia-rpc URL, --derive-api URL,
@@ -29,12 +31,16 @@ When a record holds options or a negative balance, the adapter values it as equi
 `feeds`: the signed items that price it, from Derive's public/get_latest_signed_feeds, as 1e18 fixed-point decimal
 strings (the mark_feeds.json shape: `spots`, and per (currency, expiry) a `forward`, plus `rate` and `vol` for a live
 expiry). A spot is included for each currency with a live option and for each non-cash collateral asset of such a
-record (COLLATERAL_SPOTS). They are fetched at run time, not at --block, and `valuationTime` is the fetch time: the
-pricer takes live-option and spot items for 5 minutes, each option's four items within 60 s of each other, so
-fetch once and submit together. An expired expiry needs Derive's
-settlement item (forward timestamp == expiry). `expected` then mirrors the adapter's equity booking, with options at
-an independent float reference of the pricer's formulas, which the adapter matches to 1 micro-USDC
-(test/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.t.sol).
+record that the pricer prices (COLLATERAL_SPOTS). They are fetched at run time, not at --block, and `valuationTime`
+is the fetch time: the pricer takes live-option and spot items for 5 minutes, each option's four items within 60 s of
+each other, so fetch once and submit together; when one response's items are further apart, the feeds are fetched
+again (FEED_ATTEMPTS). A live option less than 30 minutes from expiry is refused, as the pricer refuses it. An
+expired expiry needs Derive's settlement item (forward timestamp == expiry). `expected` then mirrors the adapter's
+equity booking, with options at an independent float reference of the pricer's formulas, which the adapter matches to
+1 micro-USDC (test/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.t.sol).
+
+The proofs are checked against the on-chain caps (MAX_SUBACCOUNTS, MAX_SHARES_PER_SUBACCOUNT, MAX_PREVIOUS_SHARES)
+before any feed is fetched.
 
 Format and evidence: docs/decisions/0031-derive-celestia-attested-adapter.md.
 """
@@ -87,14 +93,24 @@ FEED_SIGNERS = ["0xe92024520e22adc1b93e2084e8846122ef1b4f18", "0xee688353d3faf5e
 DERIVE_API = "https://api.derive.xyz/v3"
 MAX_FEED_AGE = 300  # DeriveOptionPricer.MAX_FEED_AGE
 MAX_FEED_SPREAD = 60  # DeriveOptionPricer.MAX_FEED_SPREAD
+SETTLEMENT_WINDOW = 1800  # DeriveOptionPricer: a live option nearer its expiry is refused (InSettlementWindow)
 SETTLEMENT_SAMPLES = 1800
+# All expiries of a market share its one spot item, so one response can hold a live option's items more than
+# MAX_FEED_SPREAD apart; the feeds are then fetched again, up to FEED_ATTEMPTS fetches in all, FEED_RETRY_PAUSE s apart.
+FEED_ATTEMPTS = 5
+FEED_RETRY_PAUSE = 3
+MAX_SUBACCOUNTS = 8  # DeriveCelestiaAttestedBalanceAdapter.MAX_SUBACCOUNTS
+MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
+MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
 SECONDS_PER_YEAR = 365 * 86400
 
 
 # ------------------------------------------------------------------------------------------------ transport
 
 def _curl(args):
-    return subprocess.run(["curl", "-s", "-m", "120", *args], capture_output=True, check=True).stdout
+    # --retry: curl retries a timeout and HTTP 408/429/5xx; a failure that persists still surfaces.
+    return subprocess.run(["curl", "-s", "--retry", "3", "-m", "120", *args], capture_output=True,
+                          check=True).stdout
 
 
 def eth(url, method, params):
@@ -287,10 +303,10 @@ def parse_record(b, i):
     for _ in range(n):
         asset = "0x" + b[i:i + 20].hex()
         i += 20
-        _, i = varint(b, i)
+        sub_id, i = varint(b, i)
         bal, i = varint(b, i)
         _, i = varint(b, i)
-        coll.append((asset, zigzag(bal)))
+        coll.append((asset, zigzag(bal), sub_id))
     n_opts, i = varint(b, i)
     opts = []
     for _ in range(n_opts):
@@ -342,6 +358,35 @@ def share_of(p):
     return 0 if p < FIRST_DATA else 1 + (p - FIRST_DATA) // CONT_DATA
 
 
+class ProofError(ValueError):
+    """The records cannot be proven within the adapter's caps (it would revert)."""
+
+
+def check_subaccount_ids(ids):
+    """The adapter's per-submit limits on the ids themselves: at most MAX_SUBACCOUNTS, strictly ascending."""
+    if len(ids) > MAX_SUBACCOUNTS:
+        raise ProofError(f"{len(ids)} subaccounts: the adapter takes at most {MAX_SUBACCOUNTS} per submit")
+    dup = sorted({s for s in ids if ids.count(s) > 1})
+    if dup:
+        raise ProofError(f"subaccounts {dup} given more than once")
+
+
+def check_share_caps(sid, k, first_index, record_offset, use_prev):
+    """DeriveRecordReader.readRecord's share caps for a proof of `k` shares from blob index `first_index`."""
+    before = 0  # shares wholly before the one the record starts in
+    if use_prev:
+        head = FIRST_DATA if first_index == 0 else CONT_DATA
+        if record_offset >= head:
+            before = 1 + (record_offset - head) // CONT_DATA
+        last = 0 if record_offset <= head else 1 + (record_offset - 1 - head) // CONT_DATA
+        if last >= MAX_PREVIOUS_SHARES:
+            raise ProofError(f"subaccount {sid}: its previous record spans {last + 1} shares, the reader takes at "
+                             f"most {MAX_PREVIOUS_SHARES}")
+    if k > before + MAX_SHARES_PER_SUBACCOUNT:
+        raise ProofError(f"subaccount {sid}: its proof needs {k} shares, the reader takes at most "
+                         f"{before + MAX_SHARES_PER_SUBACCOUNT}")
+
+
 def prove_record(tree, recs, k):
     """SubaccountProof for record k, framed by the next head, or by the previous record if k is the last."""
     rec = recs[k]
@@ -349,14 +394,17 @@ def prove_record(tree, recs, k):
     use_prev = k == len(recs) - 1
     if use_prev:
         if k == 0:
-            sys.exit("record is alone in its section: no neighbour to frame it")
+            raise ProofError(f"subaccount {rec['id']}: alone in its section, no neighbour to frame it")
         p0, p_end = recs[k - 1]["span"]
         if p_end != b0:
-            sys.exit(f"previous record ends at {p_end}, not at {b0}")
+            raise ProofError(f"subaccount {rec['id']}: previous record ends at {p_end}, not at {b0}")
         s0, s1 = share_of(p0), share_of(b1 - 1)
     else:
-        s0, s1 = share_of(b0), share_of(b1 + 11)
-    return {"subaccountId": rec["id"], "recordOffset": b0 - data_start(s0),
+        # DeriveRecord.isHeadAfter reads the next record's head, at most 11 bytes: 0xfc+u32, 0x01, 0xfc+u32.
+        s0, s1 = share_of(b0), share_of(b1 + 10)
+    record_offset = b0 - data_start(s0)
+    check_share_caps(rec["id"], s1 - s0 + 1, s0, record_offset, use_prev)
+    return {"subaccountId": rec["id"], "recordOffset": record_offset,
             "usePrevious": use_prev, "prevOffset": (p0 - data_start(s0)) if use_prev else 0,
             "shares": [tree.prove(i) for i in range(s0, s1 + 1)]}
 
@@ -365,6 +413,16 @@ def prove_record(tree, recs, k):
 
 class FeedError(ValueError):
     """The records cannot be valued from the feeds at hand (DeriveOptionPricer or the adapter would revert)."""
+
+
+class FeedSpreadError(FeedError):
+    """A live option's items in one response are more than MAX_FEED_SPREAD apart: a later fetch can cure it."""
+
+
+def _check_window(cur, expiry, now):
+    if now < expiry < now + SETTLEMENT_WINDOW:
+        raise FeedError(f"{cur} {expiry}: expires in {expiry - now} s, inside the pricer's {SETTLEMENT_WINDOW} s "
+                        "settlement window: value it after expiry")
 
 
 def _wad(s):
@@ -419,6 +477,7 @@ def build_feeds(signed, opts, now, spot_currencies=()):
             feeds["spots"].append({"currency": cur, "price": _wad(s["price"]), "confidence": _wad(s["confidence"]),
                                    **_signed(s, now, True)})
         for e in sorted(expiries):
+            _check_window(cur, e, now)
             live, k = e > now, str(e)
             fw = f["fwd_data"][cur].get(k)
             if fw is None:
@@ -447,8 +506,8 @@ def build_feeds(signed, opts, now, spot_currencies=()):
             continue
         ts = [spot_ts[entry["currency"]]] + [entry[kind]["timestamp"] for kind in ("forward", "rate", "vol")]
         if max(ts) - min(ts) > MAX_FEED_SPREAD:
-            raise FeedError(f"{entry['currency']} {entry['forward']['expiry']}: items span {min(ts)}..{max(ts)}, "
-                            f"more than {MAX_FEED_SPREAD} s: fetch again")
+            raise FeedSpreadError(f"{entry['currency']} {entry['forward']['expiry']}: items span "
+                                  f"{min(ts)}..{max(ts)}, more than {MAX_FEED_SPREAD} s: fetch again")
     return feeds
 
 
@@ -500,6 +559,7 @@ def option_value12(o, feeds, now):
         strike18 = strike8 * 10**10
         p18 = max(settle - strike18, 0) if is_call else max(strike18 - settle, 0)
         return mag * p18 // 10**18 if o["amount"] > 0 else -((mag * p18 + 10**18 - 1) // 10**18)
+    _check_window(cur, expiry, now)
     spot = next(_f(s["price"]) for s in feeds["spots"] if s["currency"] == cur)
     fwd = spot + _f(entry["forward"]["fwdDiff"])
     strike = strike8 / 1e8
@@ -511,21 +571,31 @@ def option_value12(o, feeds, now):
 
 def needs_equity(r):
     """The adapter values a record as equity when it holds options or any negative balance (_bookPriced)."""
-    return bool(r["options"]) or any(bal < 0 for _, bal in r["collateral"])
+    return bool(r["options"]) or any(bal < 0 for _, bal, _ in r["collateral"])
+
+
+def mapped(asset, sub_id):
+    """The adapter maps a collateral entry only for a known asset at subId 0; it refuses any other non-zero one."""
+    return asset in ASSETS and sub_id == 0
 
 
 def spot_currencies(recs):
-    """Feed currencies whose spot prices the non-cash collateral of the records valued as equity."""
+    """Feed currencies whose spot prices the non-cash collateral of the records valued as equity.
+
+    A positive balance of an asset the pricer has no spot for (not in COLLATERAL_SPOTS) needs none: the adapter books
+    it in full without pricing it. A debt in such an asset cannot be valued, so it is refused.
+    """
     out = set()
     for r in recs:
         if not needs_equity(r):
             continue
-        for asset, bal in r["collateral"]:
-            if bal == 0 or asset not in ASSETS or asset == CASH_ASSET:
+        for asset, bal, sid in r["collateral"]:
+            if bal == 0 or not mapped(asset, sid) or asset == CASH_ASSET:
                 continue
-            if asset not in COLLATERAL_SPOTS:
-                raise FeedError(f"subaccount {r['id']}: {ASSETS[asset][0]} collateral has no spot feed")
-            out.add(COLLATERAL_SPOTS[asset])
+            if asset in COLLATERAL_SPOTS:
+                out.add(COLLATERAL_SPOTS[asset])
+            elif bal < 0:
+                raise FeedError(f"subaccount {r['id']}: {ASSETS[asset][0]} debt has no spot feed")
     return out
 
 
@@ -547,9 +617,10 @@ def expected_amounts(recs, feeds=None, now=None):
     Raw 12-decimal balances are summed per token before converting once, as the adapter does: rounding each entry
     first can come out lower across several subaccounts. A record with options or debt is equity in USD: cash at 1,
     non-cash collateral at its signed spot (debt rounded up), options at the reference. Non-cash legs keep their
-    units; cash, options and debt net into USDC; a negative net is taken from the same record's non-cash legs at spot,
-    rounded up, and one larger than they are worth is refused (NegativeEquity). Every mapped token a record covers is
-    listed, zero included, as the adapter writes it.
+    units; cash, options and debt net into USDC; a negative net is taken from the same record's priced non-cash legs
+    at spot, rounded up, and one larger than they are worth is refused (NegativeEquity). A positive non-cash balance
+    without a spot (not in COLLATERAL_SPOTS) is booked in full, never shrunk, and covers no shortfall. Every mapped
+    token a record covers is listed, zero included, as the adapter writes it.
     """
     raw = {}
 
@@ -558,21 +629,25 @@ def expected_amounts(recs, feeds=None, now=None):
         raw[(token, dec)] = raw.get((token, dec), 0) + amount
 
     for r in recs:
-        for asset, bal in r["collateral"]:
-            if bal != 0 and asset not in ASSETS:
-                raise FeedError(f"subaccount {r['id']}: unmapped asset {asset}")
+        for asset, bal, sid in r["collateral"]:
+            if bal != 0 and not mapped(asset, sid):
+                raise FeedError(f"subaccount {r['id']}: unmapped asset {asset} (subId {sid})")
         if not needs_equity(r):
-            for asset, bal in r["collateral"]:
-                if asset in ASSETS:
+            for asset, bal, sid in r["collateral"]:
+                if mapped(asset, sid):
                     add(asset, bal)
             continue
         net = sum(option_value12(o, feeds, now) for o in r["options"] if o["amount"] != 0)
         non_cash, legs = 0, []
-        for asset, bal in r["collateral"]:
-            if asset not in ASSETS:
+        for asset, bal, sid in r["collateral"]:
+            if not mapped(asset, sid):
                 continue
             if asset == CASH_ASSET:
                 net += bal
+            elif asset not in COLLATERAL_SPOTS:
+                if bal < 0:
+                    raise FeedError(f"subaccount {r['id']}: {ASSETS[asset][0]} debt has no spot feed")
+                legs.append((asset, bal, None))
             elif bal > 0:
                 spot = _spot18(feeds, asset)
                 non_cash += bal * spot // 10**18
@@ -583,10 +658,10 @@ def expected_amounts(recs, feeds=None, now=None):
                 legs.append((asset, 0, None))
         shortfall = max(-net, 0)
         if shortfall > non_cash:
-            raise FeedError(f"subaccount {r['id']}: equity below 0 (options and debt exceed its collateral)")
+            raise FeedError(f"subaccount {r['id']}: equity below 0 (options and debt exceed its priced collateral)")
         add(CASH_ASSET, max(net, 0))
         for asset, units, spot in legs:
-            if shortfall and units:
+            if shortfall and spot:
                 take = min(shortfall, units * spot // 10**18)
                 units -= _ceil_div(take * 10**18, spot)
                 shortfall -= take
@@ -601,12 +676,38 @@ def value_with_feeds(recs, signed, now):
     return feeds, expected_amounts(recs, feeds, now)
 
 
+def feed_currencies(recs):
+    """Currencies whose signed feeds value `recs`: each live option's market and each needed collateral spot."""
+    return {OPTION_MARKETS[o["asset"]] for r in recs for o in r["options"]
+            if o["amount"] != 0 and o["asset"] in OPTION_MARKETS} | spot_currencies(recs)
+
+
+def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
+    """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
+
+    On FeedSpreadError every needed currency is fetched again, up to FEED_ATTEMPTS fetches in all. `now` is read
+    after each fetch, so the items are judged at the time they are valued.
+    """
+    curs = sorted(feed_currencies(recs))
+    for attempt in range(FEED_ATTEMPTS):
+        for cur in curs:
+            if attempt or cur not in signed:
+                signed[cur] = fetch(cur)
+        now = int(clock())
+        try:
+            return (*value_with_feeds(recs, signed, now), now)
+        except FeedSpreadError:
+            if attempt == FEED_ATTEMPTS - 1:
+                raise
+            sleep(FEED_RETRY_PAUSE)
+
+
 def is_option_candidate(r, max_options=12):
     """No perps, USDC as the only non-zero collateral, 1..max_options options, all in configured markets."""
     live = [o for o in r["options"] if o["amount"] != 0]
     return (r["perps"] == 0 and 0 < len(live) <= max_options
             and all(o["asset"] in OPTION_MARKETS for o in live)
-            and all(bal == 0 or (asset == CASH_ASSET and bal > 0) for asset, bal in r["collateral"]))
+            and all(bal == 0 or (asset == CASH_ASSET and sid == 0 and bal > 0) for asset, bal, sid in r["collateral"]))
 
 
 # ------------------------------------------------------------------------------------------------ preflight
@@ -626,6 +727,10 @@ def is_option_candidate(r, max_options=12):
 # is replay protection and true for every deferred one).
 # A deposit's `fallbackRecipient` receives the funds if Derive cannot apply it; the check clears once the action is
 # consumed, so a fund must name its own wallet as fallback.
+# Scan start: from deployment, or from `since` + 1 when `since` is the Ethereum pin of the previous settlement, whose
+# preflight exited 0. Then every Safe action queued at or before `since` was already consumed (the consumed index only
+# grows), every queue entry enqueued at or before it was already paid, and every deferral at or before it was
+# cleared; a later enqueue or deferral emits a new event after `since`.
 
 ACTION_MANAGER = "0xE366CcA474968e33b777E13905829A3b800CFAD3"
 OUTBOX = "0x7c743D79C9C595cE332314503d84cBBb4E85FA63"
@@ -644,9 +749,9 @@ SEL_CONSUMED_PUBLIC = "0xf0d739e2"
 SEL_ACTION_TYPES = ("0x14ba698f", "0xa4a61859", "0x4b3ccf18")
 SEL_DEFERRED = "0xdfca460a"
 SEL_QUEUE_ENTRY = "0xc3ed098a"
-# The scans start at deployment, so they need an archive RPC (publicnode refuses: "Archive requests require a
-# personal token"). Alchemy answers each whole scan in one call (the three take about 2 s, 2026-11-27); 10,000-block
-# chunks took 90-107 s. A provider with a smaller range cap fails with exit 2 and needs a smaller --log-chunk.
+# A scan from deployment needs an archive RPC (publicnode refuses: "Archive requests require a personal token").
+# Alchemy answers each whole scan in one call (the three take about 2 s, 2026-11-27); 10,000-block chunks took
+# 90-107 s. A provider with a smaller range cap fails with exit 2 and needs a smaller --log-chunk.
 LOG_CHUNK = 500_000
 
 
@@ -676,20 +781,27 @@ def chunked_logs(rpc, address, topics, start, end, chunk):
         lo = hi + 1
 
 
-def preflight(rpc, safe, block, chunk=LOG_CHUNK):
-    """In-flight value of `safe` at `block`; `ok` only if there is none. `rpc(method, params)` is the transport."""
+def preflight(rpc, safe, block, chunk=LOG_CHUNK, since=None):
+    """In-flight value of `safe` at `block`; `ok` only if there is none. `rpc(method, params)` is the transport.
+
+    `since`: the previous settlement's Ethereum pin, whose preflight exited 0; the scans start after it (see "Scan
+    start" above). None scans from deployment.
+    """
     safe = safe.lower()
+    if since is not None and since > block:
+        raise ValueError(f"since {since} is after the pinned block {block}")
+    am_from = ACTION_MANAGER_FROM_BLOCK if since is None else max(since + 1, ACTION_MANAGER_FROM_BLOCK)
+    outbox_from = OUTBOX_FROM_BLOCK if since is None else max(since + 1, OUTBOX_FROM_BLOCK)
     consumed = _call(rpc, VAPP, SEL_CONSUMED_PUBLIC, block)[0]
     types = {_call(rpc, ACTION_MANAGER, s, block)[0] for s in SEL_ACTION_TYPES}
     pending = []
-    for lg in chunked_logs(rpc, ACTION_MANAGER, [TOPIC_PUBLIC_ACTION, None, _topic(safe)],
-                           ACTION_MANAGER_FROM_BLOCK, block, chunk):
+    for lg in chunked_logs(rpc, ACTION_MANAGER, [TOPIC_PUBLIC_ACTION, None, _topic(safe)], am_from, block, chunk):
         action_id, action_type = int(lg["topics"][1], 16), int(lg["topics"][3], 16)
         if action_id >= consumed and action_type in types:
             pending.append({"actionId": action_id, "actionType": action_type, "tx": lg["transactionHash"]})
 
     queued = []
-    for lg in chunked_logs(rpc, OUTBOX, [TOPIC_ENQUEUED, None, None, _topic(safe)], OUTBOX_FROM_BLOCK, block, chunk):
+    for lg in chunked_logs(rpc, OUTBOX, [TOPIC_ENQUEUED, None, None, _topic(safe)], outbox_from, block, chunk):
         wid = lg["topics"][1]
         _, b_recipient, b_asset, index = _words(lg["data"])
         data = SEL_QUEUE_ENTRY + f"{b_recipient:064x}{b_asset:064x}{index:064x}"
@@ -699,7 +811,7 @@ def preflight(rpc, safe, block, chunk=LOG_CHUNK):
                            "bucket": [_addr(b_recipient), _addr(b_asset)], "queueIndex": index})
 
     deferred = []
-    for lg in chunked_logs(rpc, OUTBOX, [TOPIC_DEFERRED], OUTBOX_FROM_BLOCK, block, chunk):
+    for lg in chunked_logs(rpc, OUTBOX, [TOPIC_DEFERRED], outbox_from, block, chunk):
         _, recipient, amount = _words(lg["data"])
         did = int(lg["topics"][1], 16)
         if _addr(recipient) == safe and _call(rpc, OUTBOX, SEL_DEFERRED + f"{did:064x}", block)[0] != 0:
@@ -800,19 +912,23 @@ def bridge_check(chains, safe):
             "reasons": reasons}
 
 
-def preflight_verdict(rpc, safe, block=None, chunk=LOG_CHUNK, hyperevm=None):
+def preflight_verdict(rpc, safe, block=None, chunk=LOG_CHUNK, hyperevm=None, since_eth=None):
     """(exit code, report): 0 nothing in flight, 1 something is (skip the window), 2 a read failed (skip too).
 
-    `block` None reads at the current head. `hyperevm` = {"rpc", "pin" (None: head), "since", "chunk", "sinceEth"}
-    adds the bridge legs.
+    `block` None reads at the current head. `since_eth`: the previous settlement's Ethereum pin, whose preflight
+    exited 0; the Ethereum scans start after it (None: from deployment). `hyperevm` = {"rpc", "pin" (None: head),
+    "since", "chunk"} adds the bridge legs, and then needs `since_eth`.
     """
     try:
         block = block or int(rpc("eth_blockNumber", []), 16)
-        report = preflight(rpc, safe, block, chunk)
+        # Both pins before the slow Ethereum scans, so the two chains are read as close together as they can be.
+        pin_h = hyperevm and (hyperevm["pin"] or int(hyperevm["rpc"]("eth_blockNumber", []), 16))
+        report = preflight(rpc, safe, block, chunk, since_eth)
         if hyperevm:
-            pin_h = hyperevm["pin"] or int(hyperevm["rpc"]("eth_blockNumber", []), 16)
+            if since_eth is None:
+                raise ValueError("the bridge legs need since_eth")
             bridge = bridge_check({
-                ETHEREUM: {"rpc": rpc, "pin": block, "since": hyperevm["sinceEth"], "chunk": chunk},
+                ETHEREUM: {"rpc": rpc, "pin": block, "since": since_eth, "chunk": chunk},
                 HYPEREVM: {"rpc": hyperevm["rpc"], "pin": pin_h, "since": hyperevm["since"],
                            "chunk": hyperevm["chunk"]},
             }, safe)
@@ -836,7 +952,12 @@ def main():
     ap.add_argument("--hyperevm-rpc", help="with --preflight: also check the LayerZero legs to/from HyperEVM")
     ap.add_argument("--hyperevm-block", type=int, help="HyperEVM pin (default: head)")
     ap.add_argument("--hyperevm-log-chunk", type=int, default=HYPEREVM_LOG_CHUNK)
-    ap.add_argument("--since-eth", type=int, help="previous settlement's Ethereum pin (first: the Safe's deployment)")
+    ap.add_argument("--since-eth", type=int,
+                    help="the Ethereum pin of the previous settlement, whose --preflight exited 0 (first settlement: "
+                         "the Safe's deployment block); the Ethereum scans start after it. Safe only for such a pin: "
+                         "every action queued at or before it was then consumed, every queue entry paid and every "
+                         "deferral cleared, and a later enqueue or deferral emits a new event. Omitted: the Derive "
+                         "scans start at deployment")
     ap.add_argument("--since-hyperevm", type=int, help="previous settlement's HyperEVM pin")
     ap.add_argument("--out")
     ap.add_argument("--eth-rpc")
@@ -850,18 +971,22 @@ def main():
         else "https://ethereum-rpc.publicnode.com")
     if a.preflight:
         hyperevm = None
-        bridge_flags = (a.hyperevm_block, a.since_eth, a.since_hyperevm)
-        if not a.hyperevm_rpc and any(f is not None for f in bridge_flags):
-            ap.error("--hyperevm-block, --since-eth and --since-hyperevm need --hyperevm-rpc")
+        if not a.hyperevm_rpc and (a.hyperevm_block is not None or a.since_hyperevm is not None):
+            ap.error("--hyperevm-block and --since-hyperevm need --hyperevm-rpc")
         if a.hyperevm_rpc:
             if a.since_eth is None or a.since_hyperevm is None:
                 ap.error("--hyperevm-rpc needs --since-eth and --since-hyperevm (the previous settlement's pins)")
             hyperevm = {"rpc": lambda m, p: eth(a.hyperevm_rpc, m, p), "pin": a.hyperevm_block,
-                        "since": a.since_hyperevm, "sinceEth": a.since_eth, "chunk": a.hyperevm_log_chunk}
+                        "since": a.since_hyperevm, "chunk": a.hyperevm_log_chunk}
         code, report = preflight_verdict(lambda m, p: eth(eth_url, m, p), a.preflight, a.block, a.log_chunk,
-                                         hyperevm)
+                                         hyperevm, a.since_eth)
         print(json.dumps(report, indent=1))
         sys.exit(code)
+    if a.subaccount:
+        try:
+            check_subaccount_ids(a.subaccount)
+        except ProofError as e:
+            sys.exit(str(e))
     block = a.block or int(eth(eth_url, "eth_blockNumber", []), 16)
     anchor = eth(eth_url, "eth_call", [{"to": VAPP, "data": GET_ANCHOR}, hex(block)])[2:]
     height, commitment = int(anchor[0:64], 16), "0x" + anchor[128:192]
@@ -877,32 +1002,35 @@ def main():
 
     recs = subaccounts(data)
     by_id = {r["id"]: k for k, r in enumerate(recs)}
-    signed, now = {}, int(time.time())
+    signed = {}
 
     def feeds_for(rs):
-        curs = {OPTION_MARKETS[o["asset"]] for r in rs for o in r["options"]
-                if o["amount"] != 0 and o["asset"] in OPTION_MARKETS}
-        for cur in curs | spot_currencies(rs):
-            if cur not in signed:
-                signed[cur] = fetch_signed_feeds(a.derive_api, cur)
-        return value_with_feeds(rs, signed, now)
+        return value_fresh(rs, lambda cur: fetch_signed_feeds(a.derive_api, cur), signed)
 
-    feeds = None
+    def provable(k):
+        try:
+            return prove_record(tree, recs, k)
+        except ProofError as e:
+            print(f"skip {recs[k]['id']}: {e}", file=sys.stderr)
+            return None
+
+    feeds = now = None
     if a.pick_collateral_only:
         ok = [k for k, r in enumerate(recs)
               if r["perps"] == 0 and not r["options"] and r["collateral"]
-              and all(bal >= 0 and asset in ASSETS for asset, bal in r["collateral"])
-              and any(bal > 0 for _, bal in r["collateral"])]
-        if not ok:
-            sys.exit("no subaccount holding only mapped collateral in the newest batch; try after the next batch")
-        ks = [ok[0]]
+              and all(bal >= 0 and mapped(asset, sid) for asset, bal, sid in r["collateral"])
+              and any(bal > 0 for _, bal, _ in r["collateral"])]
+        ks = next(([k] for k in ok if provable(k)), None)
+        if ks is None:
+            sys.exit("no provable subaccount holding only mapped collateral in the newest batch; try after the next "
+                     "batch")
     elif a.pick_options:
         ks = None
         for k, r in enumerate(recs):
-            if not is_option_candidate(r):
+            if not is_option_candidate(r) or not provable(k):
                 continue
             try:
-                feeds, expected = feeds_for([r])
+                feeds, expected, now = feeds_for([r])
             except FeedError as e:
                 print(f"skip {r['id']}: {e}", file=sys.stderr)
                 continue
@@ -918,19 +1046,22 @@ def main():
     owners = {recs[k]["owner"] for k in ks}
     if len(owners) != 1:
         sys.exit(f"subaccounts belong to different owners: {owners}")
+    try:
+        proofs = [prove_record(tree, recs, k) for k in ks]  # before any feed is fetched
+    except ProofError as e:
+        sys.exit(str(e))
 
     chosen = [recs[k] for k in ks]
-    if feeds is None and any(needs_equity(r) for r in chosen):
-        try:
-            feeds, expected = feeds_for(chosen)
-        except FeedError as e:
-            sys.exit(str(e))
-    elif feeds is None:
-        expected = expected_amounts(chosen)
+    try:
+        if feeds is None and any(needs_equity(r) for r in chosen):
+            feeds, expected, now = feeds_for(chosen)
+        elif feeds is None:
+            expected = expected_amounts(chosen)
+    except FeedError as e:
+        sys.exit(str(e))
 
     out = {"forkBlock": block, "celestiaHeight": height, "commitment": commitment, "account": owners.pop(),
-           "firstShare": tree.prove(0),
-           "proofs": [prove_record(tree, recs, k) for k in ks],
+           "firstShare": tree.prove(0), "proofs": proofs,
            "expected": [{"token": t, "amount": v} for t, v in expected.items()]}
     if feeds is not None:
         out.update({"valuationTime": now, "signers": FEED_SIGNERS, "feedContracts": FEED_CONTRACTS,

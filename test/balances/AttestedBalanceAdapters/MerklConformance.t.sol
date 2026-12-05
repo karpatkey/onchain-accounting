@@ -29,7 +29,7 @@ contract ConformanceDistributor is IMerklDistributor {
 /// @notice Runs the attested family's conformance kit against the FIRST member.
 /// @dev The kit is only worth what its fixtures are worth, so these are deliberately honest:
 ///      - `_validPayload` builds a real single-leaf Merkl tree and sets the Distributor root to it, so the
-///        member's real `_verifyMerklProof` must accept it.
+///        member's real `MerklProof.verify` must accept it.
 ///      - `_tamperedPayload` keeps a VALID root and corrupts only the amount, so the payload fails for the right
 ///        reason — the leaf no longer hashes to the root — rather than being malformed in some unrelated way.
 ///        This is the fixture a reviewer should read first.
@@ -50,7 +50,7 @@ contract MerklConformanceTest is AttestedAdapterConformance {
         return new MerklRewardsAttestedBalanceAdapter(address(distributor), address(balances), admin_);
     }
 
-    /// @dev Merkl's sorted-pair, `abi.encode` hashing — must match `_verifyMerklProof` exactly.
+    /// @dev Merkl's sorted-pair, `abi.encode` hashing — must match `MerklProof.verify` exactly.
     function _tree2(bytes32 a, bytes32 b, uint256 idx) internal pure returns (bytes32 root, bytes32[] memory proof) {
         root = a < b ? keccak256(abi.encode(a, b)) : keccak256(abi.encode(b, a));
         proof = new bytes32[](1);

@@ -105,6 +105,9 @@ contract SwapModule is IPositionModule {
     function receipts(bytes32) external pure returns (address[] memory) {
         return new address[](0);
     }
+    function leanKind() external pure returns (uint8) {
+        return 0;
+    }
 
     function _approve(address token) internal view returns (PermissionLeaf memory) {
         return PermissionLeaf({

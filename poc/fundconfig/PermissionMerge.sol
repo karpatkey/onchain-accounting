@@ -17,6 +17,11 @@ library Cond {
         return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO, abi.encode(a));
     }
 
+    /// @notice Static argument must equal the given integer.
+    function equalTo(uint256 v) internal pure returns (ConditionFlat memory) {
+        return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO, abi.encode(v));
+    }
+
     /// @notice Argument must equal the fund Safe (the Roles avatar).
     function equalToAvatar() internal pure returns (ConditionFlat memory) {
         return ConditionFlat(0, ParameterType.Static, Op.EQUAL_TO_AVATAR, "");

@@ -5,6 +5,7 @@ import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
+import {MerklProof} from "src/balances/AttestedBalanceAdapters/MerklProof.sol";
 import {IPositionDescribable} from "src/balances/IPositionDescribable.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
@@ -475,8 +476,7 @@ contract MerklRewardsAttestedBalanceAdapter is AttestedValueCache {
         bytes32[] memory proof,
         CampaignShare[] memory campaigns
     ) private pure {
-        bytes32 leaf = keccak256(abi.encode(account, token, cumulativeAmount));
-        if (!_verifyMerklProof(leaf, proof, root)) revert InvalidProof();
+        if (!MerklProof.verify(MerklProof.leaf(account, token, cumulativeAmount), proof, root)) revert InvalidProof();
 
         uint256 nCampaigns = campaigns.length;
         if (nCampaigns > MAX_CAMPAIGNS_PER_TOKEN) revert TooManyCampaigns(token, nCampaigns);
@@ -489,26 +489,6 @@ contract MerklRewardsAttestedBalanceAdapter is AttestedValueCache {
             }
             if (sumShares != cumulativeAmount) revert CampaignSumMismatch(token, sumShares, cumulativeAmount);
         }
-    }
-
-    /// @dev Replicates Merkl's `_verifyProof` byte-for-byte: sorted-pair, `keccak256(abi.encode(a, b))`. The use of
-    ///      `abi.encode` (32-byte padded) rather than `abi.encodePacked` is the key deviation from OpenZeppelin's
-    ///      `MerkleProof.verify` and we MUST match it for proofs from the Merkl API to verify.
-    function _verifyMerklProof(bytes32 leaf, bytes32[] memory proof, bytes32 root) private pure returns (bool) {
-        bytes32 currentHash = leaf;
-        uint256 n = proof.length;
-        for (uint256 i; i < n;) {
-            bytes32 sibling = proof[i];
-            if (currentHash < sibling) {
-                currentHash = keccak256(abi.encode(currentHash, sibling));
-            } else {
-                currentHash = keccak256(abi.encode(sibling, currentHash));
-            }
-            unchecked {
-                ++i;
-            }
-        }
-        return currentHash == root;
     }
 }
 

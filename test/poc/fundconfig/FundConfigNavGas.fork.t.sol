@@ -161,21 +161,21 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
             IAavePoolAddressesProviderNavGas(IAaveDataProviderNavGas(AAVE_DATA_PROVIDER).ADDRESSES_PROVIDER()).getPool();
     }
 
-    /// @dev The first 12 `MorphoVaultsMeta` instances from script/config/nav-config/meta-balance-adapters/1.json.
+    /// @dev The first 12 `MorphoVaultsMeta` instances from script/config/nav-config/meta-balance-adapters/1.json, less
+    ///      0xa877…275f and 0xb5ce…B938: their underlying assets have no registered monitor feed at the fork block, so
+    ///      FundConfig refuses to declare them (`invalid monitors`, the strict feed validator).
     function _morphoVaults() internal pure returns (address[] memory v) {
-        v = new address[](12);
+        v = new address[](10);
         v[0] = 0xd564F765F9aD3E7d2d6cA782100795a885e8e7C8;
         v[1] = 0xBb50A5341368751024ddf33385BA8cf61fE65FF9;
         v[2] = 0xe108fbc04852B5df72f9E44d7C29F47e7A993aDd;
         v[3] = 0x4Ef53d2cAa51C447fdFEEedee8F07FD1962C9ee6;
-        v[4] = 0xa877D5bb0274dcCbA8556154A30E1Ca4021a275f;
-        v[5] = 0xD5cCe260E7a755DDf0Fb9cdF06443d593AaeaA13;
-        v[6] = 0x870F0BF29A25A40E7CC087cD5C53e70C11F2C8A8;
-        v[7] = 0x5dbf760b4fd0cDdDe0366b33aEb338b2A6d77725;
-        v[8] = 0x1a1985F50352b58090eb36425AfdFacbaC7806F4;
-        v[9] = 0x7a72bcD2c3F7F7e4D6679170a0625bAB15D7DDa1;
-        v[10] = 0xb5ce3CA2C774b72955C25875022FdD91f7a7B938;
-        v[11] = 0x355A1c6A3f1946d4DbD7cE932492925AB9F261a7;
+        v[4] = 0xD5cCe260E7a755DDf0Fb9cdF06443d593AaeaA13;
+        v[5] = 0x870F0BF29A25A40E7CC087cD5C53e70C11F2C8A8;
+        v[6] = 0x5dbf760b4fd0cDdDe0366b33aEb338b2A6d77725;
+        v[7] = 0x1a1985F50352b58090eb36425AfdFacbaC7806F4;
+        v[8] = 0x7a72bcD2c3F7F7e4D6679170a0625bAB15D7DDa1;
+        v[9] = 0x355A1c6A3f1946d4DbD7cE932492925AB9F261a7;
     }
 
     /// @dev Cools the named addresses, then reads `fundNav(USDC)` twice. Returns cold and warm gas plus the stale flag.
@@ -264,14 +264,14 @@ contract FundConfigNavGasForkTest is TestEnvConfigurator {
             }
             _measure(string.concat("scale.morpho.N", vm.toString(n)), fc, safe, extra);
         }
-        // N=12 (full MorphoVaultsMeta set) on one fund.
-        (address safe12, FundConfig fc12,) = _newFund(512);
-        address[] memory all = new address[](12);
-        for (uint256 i; i < 12; ++i) {
-            _addPosition(fc12, morpho, _addr(vaults[i]));
+        // N=10 (every declarable vault of the list) on one fund.
+        (address safe10, FundConfig fc10,) = _newFund(512);
+        address[] memory all = new address[](vaults.length);
+        for (uint256 i; i < vaults.length; ++i) {
+            _addPosition(fc10, morpho, _addr(vaults[i]));
             all[i] = vaults[i];
         }
-        _measure("scale.morpho.N12", fc12, safe12, all);
+        _measure("scale.morpho.N10", fc10, safe10, all);
     }
 
     /// @notice Per-type cost, funded: one Morpho vault position with a deposit, read with USDC as the quote.

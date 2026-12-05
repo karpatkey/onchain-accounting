@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {Vm} from "forge-std/Vm.sol";
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.sol";
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
 import {IAttestedBalanceAdapter} from "src/balances/IAttestedBalanceAdapter.sol";
@@ -436,6 +437,54 @@ contract AdapterSpoofingMember is ProbeMember {
     }
 }
 
+/// @notice A member that opts into {_dropsZeroValues}, fed by a test-set payload (a real member would verify a
+///         proof in `_verifyPayload`). Its `ctx` carries the value, stored as member state.
+contract DroppingMember is ProbeMember {
+    address[] internal _assets;
+    uint256[] internal _values;
+
+    constructor(address nav_, address admin_) ProbeMember(nav_, admin_) {}
+
+    function setPayload(address[] memory assets, uint256[] memory values) external {
+        _assets = assets;
+        _values = values;
+    }
+
+    function _verifyPayload(bytes32, address, bytes memory)
+        internal
+        view
+        virtual
+        override
+        returns (address[] memory assets, uint256[] memory values, bytes[] memory ctxs)
+    {
+        assets = _assets;
+        values = _values;
+        ctxs = new bytes[](values.length);
+        for (uint256 i; i < values.length; ++i) {
+            ctxs[i] = abi.encode(values[i]);
+        }
+    }
+
+    function _storeMemberState(address account, address asset, bytes memory ctx) internal override {
+        memberState[account][asset] = abi.decode(ctx, (uint256));
+    }
+
+    function _dropsZeroValues() internal pure override returns (bool) {
+        return true;
+    }
+}
+
+/// @notice A dropping member whose acceptance rule refuses a zero.
+contract ZeroRefusingDropper is DroppingMember {
+    error ZeroRefused(address asset);
+
+    constructor(address nav_, address admin_) DroppingMember(nav_, admin_) {}
+
+    function _beforeAdmit(address, address asset, uint256 value, bytes32) internal pure override {
+        if (value == 0) revert ZeroRefused(asset);
+    }
+}
+
 /// @notice Family-level tests for {AttestedValueCache}, exercised through a SECOND member rather than through
 ///         Merkl. The base exists to be inherited, so the properties that matter are the ones a future member
 ///         could break — and those are invisible in a suite that only ever instantiates the first member.
@@ -848,5 +897,111 @@ contract AttestedValueCacheTest is BalanceAdapterTestBase {
         // replaced because truncation discards legs WITHOUT inspecting them, and a discarded debt leg is an
         // over-report. Dropping the asset outright is the same direction the `catch` arm already takes.
         assertEq(positions.length, 0, "no panic, and no partial set either");
+    }
+
+    function _grantSubmitter(ProbeMember m) private {
+        bytes32 submitterRole = m.SUBMITTER_ROLE();
+        vm.prank(admin);
+        m.grantRole(submitterRole, address(this));
+    }
+
+    function _submitTo(DroppingMember m, address[] memory assets, uint256[] memory values) private {
+        m.setPayload(assets, values);
+        m.submit(alice, "");
+    }
+
+    function _one(address a) private pure returns (address[] memory out) {
+        out = new address[](1);
+        out[0] = a;
+    }
+
+    function _oneValue(uint256 v) private pure returns (uint256[] memory out) {
+        out = new uint256[](1);
+        out[0] = v;
+    }
+
+    /// @notice A dropped zero removes the entry in the clears' order: dropping a NON-last asset swaps the last one
+    ///         into its slot, and a later submit re-admits the dropped one exactly once, valued once.
+    /// @dev    THE DISCRIMINATING MUTATION: drop `_removeAsset` from the removal and this fails at "delisted": the
+    ///         asset stays listed with no record, which a re-admission would push a second time.
+    function test_dropZero_nonLastAsset_isReAdmittedOnceAndValuedOnce() public {
+        DroppingMember m = new DroppingMember(address(balances), admin);
+        _grantSubmitter(m);
+        Mock_ERC20 tok2 = new Mock_ERC20("TOK2", 18);
+        Mock_ERC20 tok3 = new Mock_ERC20("TOK3", 18);
+        balances.addSupportedAssetForTest(address(tok2));
+        balances.addSupportedAssetForTest(address(tok3));
+        address[] memory all = new address[](3);
+        (all[0], all[1], all[2]) = (address(tok), address(tok2), address(tok3));
+        uint256[] memory vals = new uint256[](3);
+        (vals[0], vals[1], vals[2]) = (10 ether, 20 ether, 30 ether);
+        _submitTo(m, all, vals);
+        assertEq(m.assetsOf(alice)[0], address(tok), "precondition: the dropped asset is not the last");
+
+        _submitTo(m, _one(address(tok)), _oneValue(0));
+        (, bytes32 epoch,) = m.attestations(alice, address(tok));
+        assertEq(epoch, bytes32(0), "record erased");
+        assertEq(m.memberState(alice, address(tok)), 0, "member state dropped");
+        address[] memory listed = m.assetsOf(alice);
+        assertEq(listed.length, 2, "delisted");
+        assertEq(listed[0], address(tok3), "the last asset swapped into the dropped slot");
+        assertEq(listed[1], address(tok2));
+
+        _submitTo(m, _one(address(tok)), _oneValue(15 ether));
+        listed = m.assetsOf(alice);
+        uint256 seen;
+        for (uint256 i; i < listed.length; ++i) {
+            if (listed[i] == address(tok)) ++seen;
+        }
+        assertEq(listed.length, 3, "re-admitted");
+        assertEq(seen, 1, "enumerated exactly once");
+        (, uint256[] memory amounts,) = m.getAdapterBalances(alice);
+        uint256 sum;
+        for (uint256 i; i < amounts.length; ++i) {
+            sum += amounts[i];
+        }
+        assertEq(sum, 65 ether, "valued once");
+        assertEq(m.getAdapterPositions(alice, address(tok)).length, 1, "one leg for the re-admitted asset");
+    }
+
+    /// @notice The drop emits {AttestationDropped} with the submitter, not the third-party {AttestationCleared}.
+    function test_dropZero_emitsAttestationDroppedWithTheSubmitter() public {
+        DroppingMember m = new DroppingMember(address(balances), admin);
+        _grantSubmitter(m);
+        _submitTo(m, _one(address(tok)), _oneValue(10 ether));
+
+        m.setPayload(_one(address(tok)), _oneValue(0));
+        vm.recordLogs();
+        vm.expectEmit(true, true, true, true, address(m));
+        emit IAttestedBalanceAdapter.AttestationDropped(alice, address(tok), address(this));
+        m.submit(alice, "");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(
+                logs[i].topics[0] != IAttestedBalanceAdapter.AttestationCleared.selector, "no third-party clear event"
+            );
+        }
+    }
+
+    /// @notice The member's acceptance rule applies to a zero it drops, not only to a value it caches.
+    function test_dropZero_refusedByTheMembersAcceptanceRule() public {
+        ZeroRefusingDropper m = new ZeroRefusingDropper(address(balances), admin);
+        _grantSubmitter(m);
+        _submitTo(m, _one(address(tok)), _oneValue(10 ether));
+
+        m.setPayload(_one(address(tok)), _oneValue(0));
+        vm.expectRevert(abi.encodeWithSelector(ZeroRefusingDropper.ZeroRefused.selector, address(tok)));
+        m.submit(alice, "");
+        (uint256 amount,) = m.getAdapterBalanceForAsset(alice, address(tok));
+        assertEq(amount, 10 ether, "the entry stands");
+    }
+
+    /// @notice A zero for the zero address is refused like an upsert of it, not skipped as "nothing cached".
+    function test_dropZero_zeroAssetIsInvalid() public {
+        DroppingMember m = new DroppingMember(address(balances), admin);
+        _grantSubmitter(m);
+        m.setPayload(_one(address(0)), _oneValue(0));
+        vm.expectRevert(InvalidArguments.selector);
+        m.submit(alice, "");
     }
 }

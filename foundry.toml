@@ -82,9 +82,13 @@ bytecode_hash = "none"
 #                      (NAV, positions, health, value) — see ADR 0010.
 #   - NAVRegistryLib : asset-registry + balance-oracle-registry storage mutations (extracted from NAVCalculator /
 #                      Balances) to keep NAVCalculator under EIP-170. See ADR 0010.
+#   - DeriveRecordReader : share proofs + record decoding for DeriveCelestiaAttestedBalanceAdapter, extracted to keep
+#                      that adapter under EIP-170 (ADR 0031). Not deployed by 01_2: it must be CREATE2-deployed at this
+#                      address (salt "DeriveRecordReader", 1) before the adapter.
 libraries = [
   "src/prices/PriceFeedLib.sol:PriceFeedLib:0xaBCC2526a6ebCFE637EB2B660410adff60eCFB73",
   "src/nav/NAVRegistryLib.sol:NAVRegistryLib:0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D",
+  "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol:DeriveRecordReader:0x72AFCeeab583b5F762Bf298a649f53f87E696aAA",
 ]
 
 # Treat compiler warnings as errors (fail build). Warnings from lib/ are ignored.

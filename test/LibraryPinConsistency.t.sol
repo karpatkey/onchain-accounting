@@ -7,6 +7,7 @@ import {NAVRegistryLib} from "src/nav/NAVRegistryLib.sol";
 import {NAVCalculator} from "src/nav/NAVCalculator.sol";
 import {LibraryPins} from "script/utils/LibraryPins.sol";
 import {ConfigReader} from "script/utils/ConfigReader.sol";
+import {DeriveRecordReader} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol";
 
 /// @title LibraryPinConsistencyTest
 /// @notice Guards the deterministic external-library addresses pinned in foundry.toml (`libraries`) and held in
@@ -49,6 +50,9 @@ contract LibraryPinConsistencyTest is Test {
     string internal constant PRICE_FEED_LIB_ARTIFACT = "out/PriceFeedLib.sol/PriceFeedLib.json";
     string internal constant NAV_REGISTRY_LIB_ARTIFACT = "out/NAVRegistryLib.sol/NAVRegistryLib.json";
     string internal constant NAV_CALCULATOR_ARTIFACT = "out/NAVCalculator.sol/NAVCalculator.json";
+    string internal constant DERIVE_RECORD_READER_ARTIFACT = "out/DeriveRecordReader.sol/DeriveRecordReader.json";
+    string internal constant DERIVE_ADAPTER_ARTIFACT =
+        "out/DeriveCelestiaAttestedBalanceAdapter.sol/DeriveCelestiaAttestedBalanceAdapter.json";
 
     /// @dev The pin-affecting build inputs, mirrored from `[profile.default]` in foundry.toml.
     ///      Asserted against what each artifact RECORDS, because identical sources under a
@@ -129,6 +133,8 @@ contract LibraryPinConsistencyTest is Test {
         _assertArtifactBuiltFromTree(PRICE_FEED_LIB_ARTIFACT, "PriceFeedLib");
         _assertArtifactBuiltFromTree(NAV_REGISTRY_LIB_ARTIFACT, "NAVRegistryLib");
         _assertArtifactBuiltFromTree(NAV_CALCULATOR_ARTIFACT, "NAVCalculator");
+        _assertArtifactBuiltFromTree(DERIVE_RECORD_READER_ARTIFACT, "DeriveRecordReader");
+        _assertArtifactBuiltFromTree(DERIVE_ADAPTER_ARTIFACT, "DeriveCelestiaAttestedBalanceAdapter");
     }
 
     /// @dev Re-hashes every source the artifact records, and requires at least one — an artifact with an empty or
@@ -266,6 +272,32 @@ contract LibraryPinConsistencyTest is Test {
         assertTrue(
             LibraryPins.contains(code, LibraryPins.NAV_REGISTRY_LIB),
             "NAVCalculator not linked against pinned NAVRegistryLib (foundry.toml `libraries` drift?)"
+        );
+    }
+
+    function test_deriveRecordReader_pinMatchesCurrentBytecode() public onlyPinnedProfile {
+        bytes32 salt = ConfigReader.computeSalt("DeriveRecordReader", 1);
+        address computed = vm.computeCreate2Address(
+            salt,
+            keccak256(_verifiedCode("DeriveRecordReader", DERIVE_RECORD_READER_ARTIFACT)),
+            CANONICAL_CREATE2_DEPLOYER
+        );
+        assertEq(
+            computed,
+            LibraryPins.DERIVE_RECORD_READER,
+            "DeriveRecordReader pin drift: regenerate LibraryPins + foundry.toml"
+        );
+    }
+
+    /// @notice The Derive adapter's linked creation bytecode must embed the pinned DeriveRecordReader address, so a
+    ///         foundry.toml pin that drifts from LibraryPins fails here rather than at the adapter's first submit.
+    function test_deriveAdapter_creationCodeLinkedAgainstPin() public onlyPinnedProfile {
+        assertTrue(
+            LibraryPins.contains(
+                _verifiedCode("DeriveCelestiaAttestedBalanceAdapter", DERIVE_ADAPTER_ARTIFACT),
+                LibraryPins.DERIVE_RECORD_READER
+            ),
+            "DeriveCelestiaAttestedBalanceAdapter not linked against pinned DeriveRecordReader"
         );
     }
 }

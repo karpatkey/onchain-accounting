@@ -2,9 +2,10 @@
 pragma solidity ^0.8;
 
 /// @title LibraryPins
-/// @notice Single Solidity source of truth for the deterministic CREATE2 addresses that NAVCalculator's two
-///         external libraries (PriceFeedLib, NAVRegistryLib) are pinned to in foundry.toml (`libraries`), plus
-///         the byte-scan helper used to assert NAVCalculator's creation bytecode is actually linked against them.
+/// @notice Single Solidity source of truth for the deterministic CREATE2 addresses that the repository's external
+///         libraries are pinned to in foundry.toml (`libraries`): NAVCalculator's two (PriceFeedLib, NAVRegistryLib)
+///         and DeriveCelestiaAttestedBalanceAdapter's one (DeriveRecordReader), plus the byte-scan helper used to
+///         assert a contract's creation bytecode is actually linked against them.
 /// @dev    foundry.toml's `libraries` array is the one copy of these addresses that cannot import a Solidity
 ///         constant (it's TOML), so it is cross-checked instead: LibraryPinConsistencyTest
 ///         .test_navCalculator_creationCodeLinkedAgainstPins() asserts the addresses forge links into
@@ -39,6 +40,8 @@ pragma solidity ^0.8;
 library LibraryPins {
     address internal constant PRICE_FEED_LIB = 0xaBCC2526a6ebCFE637EB2B660410adff60eCFB73;
     address internal constant NAV_REGISTRY_LIB = 0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D;
+    /// @dev Salt `("DeriveRecordReader", 1)`. Linked into DeriveCelestiaAttestedBalanceAdapter.
+    address internal constant DERIVE_RECORD_READER = 0x72AFCeeab583b5F762Bf298a649f53f87E696aAA;
 
     /// @dev True if the 20-byte `needle` address appears verbatim anywhere in `haystack` — the linker embeds a
     ///      pinned library's address directly in the linked creation bytecode.

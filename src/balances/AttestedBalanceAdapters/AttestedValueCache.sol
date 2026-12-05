@@ -25,9 +25,10 @@ import {SUBMITTER} from "src/constants.sol";
 /// @dev **The family invariant this base enforces, and the one it cannot.**
 ///      *Enforced here:* the cache holds one `(value, epoch)` attestation per `(account, asset)`; every read values
 ///      the attestation LIVE through {_liveValue}; a cached entry whose `epoch` no longer equals {_liveEpoch} reads
-///      **0** rather than being extrapolated; removal is **stale-gated** so no caller can suppress a live entry; and
-///      the per-account asset set is capped and duplicate-free, which is the only thing standing between the cache
-///      and a double-counted leg.
+///      **0** rather than being extrapolated; permissionless removal is **stale-gated** so no third party can
+///      suppress a live entry (a member that opts into {_dropsZeroValues} also removes an entry when its own
+///      role-gated submit verifies a 0); and the per-account asset set is capped and duplicate-free, which is the
+///      only thing standing between the cache and a double-counted leg.
 ///      *NOT enforced here — the member's job:* that `value` was ever attested at all. This base never inspects a
 ///      proof. A member MUST verify its protocol's attestation before calling {_upsertAttestation}, because that is
 ///      the single point where an unproven number could enter the cache. The base is written so there is exactly one
@@ -206,8 +207,13 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         if (values.length != assets.length || ctxs.length != assets.length) revert InvalidArguments();
 
         for (uint256 i; i < assets.length; ++i) {
-            // The member's own extra acceptance rule, applied BEFORE admission so a rejection leaves nothing behind.
+            // The member's own extra acceptance rule, applied BEFORE admission or a drop so a rejection leaves
+            // nothing behind, and a zero the member drops passes the same rule as one it would cache.
             _beforeAdmit(account, assets[i], values[i], epoch);
+            if (values[i] == 0 && _dropsZeroValues()) {
+                _dropAttestation(account, assets[i]);
+                continue;
+            }
             _upsertAttestation(account, assets[i], values[i], epoch);
             _storeMemberState(account, assets[i], ctxs[i]);
         }
@@ -234,9 +240,7 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         if (account == address(0) || asset == address(0)) revert InvalidArguments();
         if (_attestations[account][asset].epoch == bytes32(0)) revert NothingToClear();
         if (_valueOf(account, asset) != 0) revert AttestationStillLive(account, asset);
-        _deleteAttestation(account, asset);
-        _removeAsset(account, asset);
-        _deleteMemberState(account, asset); // last: the cache is fully settled before member code runs
+        _removeAttestation(account, asset);
         emit AttestationCleared(account, asset);
     }
 
@@ -392,7 +396,7 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     }
 
     //
-    // Reads — cache-free preview
+    // Reads — preview (writes no cache)
     //
 
     /// @inheritdoc IAttestedBalanceAdapter
@@ -443,7 +447,10 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     ///
     ///      **Upsert, never replace.** Only the named `(account, asset)` is touched; assets omitted by a feeder are
     ///      left alone, so a caller can add or refresh proven data but can NEVER suppress a live entry it omits.
-    ///      Removal is only via the stale-gated clears.
+    ///      Permissionless removal is only via the stale-gated clears. That holds for this function; a member's
+    ///      {_verifyPayload} may still return every asset the account has cached, a 0 for those its proof no longer
+    ///      backs, to replace the account's whole figure (Derive, ADR 0031), which can only lower it, and a member
+    ///      that opts into {_dropsZeroValues} has that role-gated submit remove those entries ({_dropAttestation}).
     ///
     ///      The new-asset branch keys on `epoch == 0`, NOT on `attestedAt`. That branch is the only thing standing
     ///      between the cache and a DUPLICATE entry in the enumeration list, which would value one asset twice — an
@@ -496,6 +503,24 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     ///      ordering is what closes it at the hook's.
     function _deleteAttestation(address account, address asset) private {
         delete _attestations[account][asset];
+    }
+
+    /// @dev A verified zero from a member that opts in ({_dropsZeroValues}): the entry is removed instead of cached.
+    ///      Nothing to do when nothing is cached. Emits {AttestationDropped}, not {AttestationCleared}, so a monitor
+    ///      can tell a submitter's removal from a third party's stale-gated clear.
+    function _dropAttestation(address account, address asset) private {
+        if (asset == address(0)) revert InvalidArguments();
+        if (_attestations[account][asset].epoch == bytes32(0)) return;
+        _removeAttestation(account, asset);
+        emit AttestationDropped(account, asset, msg.sender);
+    }
+
+    /// @dev The one removal of a single entry, shared by {clearAttestation} and {_dropAttestation} so the two cannot
+    ///      drift: record, enumeration, then the member hook LAST (the ordering reason is on {_deleteAttestation}).
+    function _removeAttestation(address account, address asset) private {
+        _deleteAttestation(account, asset);
+        _removeAsset(account, asset);
+        _deleteMemberState(account, asset);
     }
 
     /// @notice Drop any extra per-`(account, asset)` state the member keeps alongside the attestation (Merkl's
@@ -918,8 +943,9 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         virtual
         returns (address[] memory assets, uint256[] memory values, bytes[] memory ctxs);
 
-    /// @notice A member's EXTRA acceptance rule on the write path, applied per element before admission. Default:
-    ///         nothing. Merkl uses it for its cache-only monotonicity guard.
+    /// @notice A member's EXTRA acceptance rule on the write path, applied per element before admission, and before
+    ///         the drop of a zero ({_dropsZeroValues}). Default: nothing. Merkl uses it for its cache-only
+    ///         monotonicity guard.
     /// @dev Write-path only — the preview has no cached prior value to compare against, which is precisely the
     ///      asymmetry this hook exists to express. MUST revert to reject.
     function _beforeAdmit(address account, address asset, uint256 value, bytes32 epoch) internal view virtual {
@@ -935,6 +961,14 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         account;
         asset;
         ctx;
+    }
+
+    /// @notice Whether a verified zero removes the account's entry for that asset instead of caching a live 0.
+    ///         Default: false (a zero is cached like any value). A member that rewrites every cached asset on each
+    ///         submit (Derive) opts in, so it leaves no live zero entry that a third party could clear, while the
+    ///         read is the same 0. {_beforeAdmit} still runs on the zero first; the removal emits {AttestationDropped}.
+    function _dropsZeroValues() internal pure virtual returns (bool) {
+        return false;
     }
 
     /// @notice Gas withheld from the per-asset stipends, per leg, so the read can complete after the last asset

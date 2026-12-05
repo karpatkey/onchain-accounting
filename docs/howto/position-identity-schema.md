@@ -311,6 +311,41 @@ PositionBalance({
 > can supply duplicate or fabricated `campaignId`s: campaign attribution is display-grade, not audit-grade. The
 > per-token total — the sum of a token's legs — is the proof-backed figure.
 
+#### `DeriveCelestiaAttested` — Derive v3 subaccounts
+
+> Note: the Derive adapter is `DeriveCelestiaAttestedBalanceAdapter`, the `attested` family — [ADR 0031](../decisions/0031-derive-celestia-attested-adapter.md). Deployment is a separate follow-up; the schema below is what it emits.
+
+```solidity
+// One Collateral leg per token, summed over the proven subaccounts; the token rides in balanceAsset and every leg
+// shares the static positionId. Scenario: one subaccount holds 0.12 HYPE, 10 USDC and 10 long HYPE calls marked at
+// 0.2139 USD each. A non-cash leg is the token held (less any shortfall taken at Derive's spot); the cash leg is the
+// subaccount's cash, options and debt netted into USD (10 + 10 × 0.2139), NOT the USDC it holds.
+PositionBalance({
+    balanceAsset:  Asset({ asset: 0x0762…13e2, symbol: "HYPE", decimals: 18 }),
+    balanceAdapter: 0x<DeriveCelestiaAttestedAdapter>,
+    amount:        12e16,                  // 0.12 HYPE held on Derive
+    isDebt:        false,
+    protocolSubId: keccak256("derive-v3-subaccounts"),
+    positionId:    abi.encode(0xd330…58BB),  // Derive VerifiableApp on Ethereum (the trust anchor)
+    positionKind:  PositionKind.Collateral,
+    positionInstanceId: bytes32(0)
+})
+PositionBalance({
+    balanceAsset:  Asset({ asset: 0xA0b8…eB48, symbol: "USDC", decimals: 6 }),
+    balanceAdapter: 0x<DeriveCelestiaAttestedAdapter>,
+    amount:        12_139_000,             // 12.139: net equity in USD booked as USDC, not a token balance
+    isDebt:        false,
+    protocolSubId: keccak256("derive-v3-subaccounts"),
+    positionId:    abi.encode(0xd330…58BB),  // same static positionId
+    positionKind:  PositionKind.Collateral,
+    positionInstanceId: bytes32(0)
+})
+```
+
+> **The cash leg is computed.** A USDC borrow or a short option lowers it; if a subaccount's net is negative, it adds
+> nothing to the cash leg and the shortfall is taken from its own priceable non-cash legs at Derive's spot (ADR 0031,
+> decision 5). Entries are attested at settlement and read 0 after the next Derive batch.
+
 #### `StaderWithdrawalQueue` — ETHx → ETH queue
 
 ```solidity
@@ -784,6 +819,16 @@ Scenario: 250 CRV unclaimed in Merkl distributor. (Per-chain enablement and depl
 |-------|--------|-------------|--------------|--------------|---------------|
 | CRV   | 250    | +125        | `Rewards`    | `"Merkl"`    | `["Claimable Rewards"]` |
 
+#### `DeriveCelestiaAttested` — Derive v3 subaccounts
+
+Scenario: one subaccount holds 0.12 HYPE, 10 USDC and 10 long HYPE calls marked at 0.2139 USD each (HYPE at 62.37).
+The USDC leg is the subaccount's net equity in USD (10 + 2.139), not the USDC it holds.
+
+| asset | amount | value (USD) | positionKind | protocolName | labels |
+|-------|--------|-------------|--------------|--------------|---------------|
+| HYPE  | 0.12   | +7.48       | `Collateral` | `"Derive"`   | `["Collateral"]` |
+| USDC  | 12.139 | +12.14      | `Collateral` | `"Derive"`   | `["Collateral"]` |
+
 #### `StaderWithdrawalQueue` — pending unstake
 
 Scenario: 0.5 WETH pending (not finalized) from ETHx unstake ⇒ only the `isLocked=true` leg.
@@ -1061,6 +1106,7 @@ schemas are in the next section and in the per-adapter table above.)
 | `nexus-mutual-staking-pools` | `NEXUS_MUTUAL_STAKING_POOLS` | `NexusMutualStakingPoolsAssistedBalanceAdapter` — Nexus Mutual StakingNFT stake + rewards |
 | `cap` | `CAP` | `CapStablecoinBalanceAdapter` (held cUSD) + `CapSavingsBalanceAdapter` (staked stcUSD) — two adapters, one `protocolSubId`: both legs encode the same positionId shape |
 | `merkl` | `MERKL` | `MerklRewardsAttestedBalanceAdapter` (`attested` family, ADR 0022) — emits unclaimed (claimable) Merkl reward tokens, one leg per cached campaign share. Per-chain enablement/deploy is a separate follow-up |
+| `derive-v3-subaccounts` | `DERIVE_V3_SUBACCOUNTS` | `DeriveCelestiaAttestedBalanceAdapter` (`attested` family, ADR 0031) — collateral and options of a fund's Derive v3 subaccounts, proven from Derive's Celestia batch data; one leg per token, summed over the fund's subaccounts, each valued as equity (options at Derive's mark and collateral at Derive's spot, both from its signed feeds; a USDC borrow nets into the cash leg or the same subaccount's non-cash legs). Brand `derive`, protocolId `derive-v3` |
 | `lido-withdrawal` | `LIDO_WITHDRAWAL` | `LidoWithdrawalQueueBalanceAdapter` — ETH owed from the Lido stETH withdrawal queue |
 | `stader-withdrawal` | `STADER_WITHDRAWAL` | `StaderWithdrawalQueueBalanceAdapter` — ETH owed from the Stader ETHx withdrawal queue |
 | `kelp-withdrawal` | `KELP_WITHDRAWAL` | `KelpWithdrawalQueueBalanceAdapter` — assets owed from the Kelp rsETH exit queue |
@@ -1114,6 +1160,7 @@ rather than overloading an existing one.
 | `cap` | `(address token)` — cUSD or stcUSD |
 | `erc4626` | `(address vault)` |
 | `merkl` | `(address distributor)` — reward token in balanceAsset |
+| `derive-v3-subaccounts` | `(address verifiableApp)` — collateral token in balanceAsset |
 | `nexus-mutual-staking-pools` | `(address stakingPool)` — NFT id in `positionInstanceId` |
 | `stader-withdrawal` | `(address userWithdrawalManager)` — static; up to two legs (claimable + locked) sharing it, told apart by `isLocked` |
 | `kelp-withdrawal` | `(address withdrawalManager)` — static; up to two legs (claimable + locked) sharing it, told apart by `isLocked`; payout asset in `balanceAsset` |
@@ -1275,6 +1322,7 @@ decodes use `AbiCoder.defaultAbiCoder()` from ethers.js. Protocol ID constants c
 | `UniswapV2PoolsMeta` / `PancakeSwapV2PoolsMeta` | `uniswap-v2` / `pancakeswap-v2` | `Supplied` |
 | `Cap` | `cap` | `Supplied` (cUSD), `Staking` (stcUSD) |
 | `NexusMutualStakingPoolsAssistedBalanceAdapter` | `nexus-mutual-staking-pools` | `Staking`, `Rewards` |
+| `DeriveCelestiaAttestedBalanceAdapter` | `derive-v3-subaccounts` | `Collateral` (one leg per token; the cash leg is net equity, not a token balance) |
 | `LidoWithdrawalQueue` | `lido-withdrawal` | `Supplied` (one leg per request; `isLocked` = pending; request id in `positionInstanceId`) |
 | `StaderWithdrawalQueue` | `stader-withdrawal` | `Supplied` (one leg per request; `isLocked` = pending; request id in `positionInstanceId`) |
 | `KelpWithdrawalQueue` | `kelp-withdrawal` | `Supplied` (one leg per request per asset; `isLocked` = pending; `userNonce` in `positionInstanceId`) |
@@ -1543,6 +1591,16 @@ const [distributor] = abi.decode(["address"], pos.positionId);
 // Rewards → unclaimed allocation (proof-cached; may be stale between proof updates)
 ```
 
+#### Derive v3 subaccounts — `derive-v3-subaccounts`
+
+```typescript
+const [verifiableApp] = abi.decode(["address"], pos.positionId);
+// verifiableApp — Derive's VerifiableApp proxy on Ethereum, the trust anchor; the token is in balanceAsset.asset
+// Collateral → one leg per token, summed over the proven subaccounts. A non-cash leg is the token held, less any
+//   shortfall taken at Derive's spot; the cash (USDC) leg is net equity in USD (cash, options and debt netted),
+//   not the USDC balance. Attested at settlement; reads 0 after the next Derive batch.
+```
+
 #### Nexus Mutual staking pools — `nexus-mutual-staking-pools`
 
 ```typescript
@@ -1700,6 +1758,7 @@ the same on every chain. Default `positionId` = base `_instancePositionId` (inst
 | Adapter | `protocolSubId` | `protocolName()` | `positionLabels()` → (source) | `positionId` schema | `PositionKind` legs | Example breadcrumb |
 |---|---|---|---|---|---|---|
 | `MerklRewardsAttestedBalanceAdapter` | `merkl` | `"Merkl"` (const) | `["Claimable Rewards"]` (const) | `abi.encode(address distributor)` (static — the reward token rides in `balanceAsset`) | Rewards — one leg **per cached campaign share**, `keccak256(abi.encode(campaignId, subCampaignId))` in `positionInstanceId` (or `bytes32(0)` when submitted untagged), all sharing the one positionId | `["Merkl","Claimable Rewards"]` |
+| `DeriveCelestiaAttestedBalanceAdapter` | `derive-v3-subaccounts` | `"Derive"` (const) | `["Collateral"]` (const) | `abi.encode(address verifiableApp)` (static — Derive's VAPP, the trust anchor; the token rides in `balanceAsset`) | Collateral — one leg per token, summed over the proven subaccounts (net of options and debt); reads 0 after the next Derive batch | `["Derive","Collateral"]` |
 
 > **Campaign legs: SUM, do not dedupe** — and treat their attribution as display-grade. Every campaign leg of one
 > reward token shares an identical stable key (`positionInstanceId` is excluded from it), so a consumer that drops
@@ -1735,6 +1794,7 @@ what each argument refers to:
 | `address pool` (Uniswap V3 / PancakeSwap V3) | The Uniswap/PancakeSwap **V3 pool contract** (`factory.getPool(token0, token1, fee)`) — each fee tier is its own deployed pool, so the address identifies the token pair + fee tier. Keyed per pool; an account's NFTs in the same pool share it, and the four legs (token0/token1 × liquidity/fees) share it. The specific NFT id is **not** in positionId — it is the typed `positionInstanceId`. |
 | `address stakingPool` (Nexus) | The Nexus Mutual **staking-pool contract** (`StakingViewer.stakingPool(poolId)`, deterministic per poolId). Staking and reward legs (both NXM) share it. The `StakingNFT` id is the typed `positionInstanceId`, not in positionId. |
 | `address DISTRIBUTOR` (Merkl) | The Merkl `Distributor` (Angle Labs) — the claim target / trust anchor. All reward tokens claimed from it share this id and are told apart by `balanceAsset`. |
+| `address verifiableApp` (Derive) | Derive's `VerifiableApp` proxy on Ethereum (`0xd330…58BB`) — the trust anchor whose `celestiaLastCommitment()` every proof is checked against. All tokens share this id and are told apart by `balanceAsset`. |
 | `address withdrawalQueue` (Lido) | Lido's `WithdrawalQueueERC721` — the contract that escrows stETH withdrawal requests and pays out ETH on claim. Static; claimable + locked legs share it. |
 | `address userWithdrawalManager` (Stader) | Stader's `UserWithdrawalManager` — escrows ETHx unstake requests, pays ETH (valued to WETH) on claim. Static; claimable + locked legs share it. |
 | `address withdrawalManager` (Kelp) | Kelp DAO's `LRTWithdrawalManager` — escrows rsETH exit requests and pays out the requested asset on claim. Static; the payout asset (e.g. stETH) is in `balanceAsset`, not the positionId. Claimable + locked legs share it. |

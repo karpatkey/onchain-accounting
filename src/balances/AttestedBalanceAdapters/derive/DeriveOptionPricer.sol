@@ -45,7 +45,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
     ///         (the highest spot with the highest vol); with it each option is valued from one snapshot. Checked per
     ///         option, not per call, so markets are independent of each other. The expiries of one market share its
     ///         one spot item (a second item would be unused), so each expiry's items must lie within
-    ///         `MAX_FEED_SPREAD` of that item; the proof builder stops and asks for a new fetch when they don't.
+    ///         `MAX_FEED_SPREAD` of that item; the proof builder refetches the feeds when they don't.
     ///         Derive's four kinds sit within 22 s of each other for every option in the recorded fetches, hence 60 s.
     uint256 public constant MAX_FEED_SPREAD = 60 seconds;
 

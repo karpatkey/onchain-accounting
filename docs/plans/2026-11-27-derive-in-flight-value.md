@@ -101,6 +101,9 @@ Exit 0: nothing is in flight. Exit 1: something is; skip the window. Exit 2: a r
      current `bucketKey`, is what makes stranded entries visible.
   3. **Unpaid deferred withdrawals.** Scan `WithdrawalDeferred` from the outbox deployment block, decode `recipient`
      from data, and fail on any for `SAFE` with `deferredWithdrawals(deferredId) != 0`.
+- Scan start: the deployment block, or one block after `--since-eth` when given (added after review). That flag is
+  the previous settlement's Ethereum pin, whose preflight exited 0: every Safe action queued, queue entry enqueued
+  and deferral at or before it was already consumed, paid or cleared, and any later one emits an event after it.
 - Docstring also states the limits: the check runs before the settlement transaction, not inside it, so the guard
   must run it immediately before signing; and a deposit's `fallbackRecipient` receives the funds if Derive cannot
   apply it (the check clears once the action is consumed), so funds must use their own wallet as fallback.
@@ -155,13 +158,14 @@ HyperEVM sends at 51,693,622 and 52,030,071 and Ethereum receipts at 26,450,116 
 
 - `--preflight SAFE` gains `--hyperevm-rpc`, `--hyperevm-block` (pin, default head), `--since-eth`,
   `--since-hyperevm` and `--hyperevm-log-chunk` (default 1,000,000, Alchemy). Without `--hyperevm-rpc` it behaves as
-  today; with it, both `since` pins are required.
+  today (`--since-eth` alone is allowed and only moves the Ethereum scan start); with it, both `since` pins are
+  required.
 - Reads `OFTSent` from the Safe and `OFTReceived` to the Safe on both chains, from the `since` blocks to each chain's
   head (a transfer received after the pin still has to be classified), pairs them by guid, and classifies each by
   the rule above. A send from the Safe whose receipt went to another address is a payout, not fund value: counted at
   the source until sent. While unreceived its recipient is unknown, so it is classified like a transfer to the Safe
   (in flight if sent at or before the source pin). A send to a chain other than these two is refused once at or
-  before the pin, in every later run too. `--hyperevm-block` and the `since` flags without `--hyperevm-rpc` are an
+  before the pin, in every later run too. `--hyperevm-block` and `--since-hyperevm` without `--hyperevm-rpc` are an
   error.
 - Output adds `holdings` at the pins (HyperEVM native HYPE + WHYPE, Ethereum HYPE OFT, in wei) and `transfers[]`
   with `{guid, from, to, amount, sentBlock, receivedBlock, verdict}`; reasons for every `in flight` and `double count`.

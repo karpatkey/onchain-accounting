@@ -50,13 +50,7 @@ library DeriveRecord {
 
     /// @notice Decode the record starting at `d[i]`.
     function decode(bytes memory d, uint256 i) internal pure returns (Record memory r) {
-        uint256 id2;
-        uint256 flag;
-        (r.subaccountId, i) = varint(d, i);
-        if (_byte(d, i) != 1) revert NotARecord();
-        (id2, i) = varint(d, i + 1);
-        (flag, i) = varint(d, i);
-        if (id2 != r.subaccountId || flag != 0) revert NotARecord();
+        (r.subaccountId, i) = _head(d, i);
         (r.managerId, i) = varint(d, i);
         (r.owner, i) = _addr(d, i);
 
@@ -91,6 +85,33 @@ library DeriveRecord {
         r.end = _skipVarints(d, i, 4);
     }
 
+    /// @notice The id and end of the record starting at `d[i]`, for a caller that needs only its framing.
+    /// @dev Walks the fields {decode} walks, with the same checks and errors, but allocates nothing and skips each
+    ///      value by its tag width instead of reading it. A count too large to allocate makes {decode} fail on the
+    ///      allocation (panic or out of gas); here it runs out of bytes and is refused as `Truncated`.
+    function skip(bytes memory d, uint256 i) internal pure returns (uint256 subaccountId, uint256 end) {
+        (subaccountId, i) = _head(d, i);
+        i = _skipVarints(d, i, 1); // managerId
+        (, i) = _addr(d, i); // owner
+
+        uint256 n;
+        (n, i) = varint(d, i);
+        for (uint256 k; k < n; ++k) {
+            i = _skipVarints(d, i + 20, 4); // asset, then subId, amount, v2, v3
+        }
+        (n, i) = varint(d, i);
+        for (uint256 k; k < n; ++k) {
+            (, i) = _addr(d, i);
+            i = _skipVarints(d, i, 3); // subId, balance, interest index
+        }
+        (n, i) = varint(d, i);
+        for (uint256 k; k < n; ++k) {
+            (, i) = _addr(d, i);
+            i = _skipVarints(d, i, 2); // subId, amount
+        }
+        end = _skipVarints(d, i, 4);
+    }
+
     /// @notice True if `d[i:]` starts a record head `id, 1, id` with an id above `prevId`.
     /// @dev Records are sorted with no gaps, so this is the framing check right after a record.
     function isHeadAfter(bytes memory d, uint256 i, uint256 prevId) internal pure returns (bool) {
@@ -115,6 +136,17 @@ library DeriveRecord {
     function zigzag(uint256 v) internal pure returns (int256) {
         // forge-lint: disable-next-line(unsafe-typecast)
         return v & 1 == 0 ? int256(v >> 1) : -int256((v + 1) >> 1);
+    }
+
+    /// @dev `id, 1, id, 0`: the subaccount id, repeated after a `1` byte, then a zero flag.
+    function _head(bytes memory d, uint256 i) private pure returns (uint256 id, uint256 next) {
+        uint256 id2;
+        uint256 flag;
+        (id, i) = varint(d, i);
+        if (_byte(d, i) != 1) revert NotARecord();
+        (id2, i) = varint(d, i + 1);
+        (flag, next) = varint(d, i);
+        if (id2 != id || flag != 0) revert NotARecord();
     }
 
     /// @dev Advances past `count` varints from their tag bytes alone.

@@ -693,7 +693,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         // a subaccount proof with zero shares
         p = b.proof(0, 100, false);
         p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](0);
-        _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, "zero shares");
+        _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.NoShares.selector, "zero shares");
     }
 
     function test_forged_s2_limitsPlusOne() public {
@@ -718,6 +718,66 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
             p.shares[i].index = i;
         }
         _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, "33 shares");
+    }
+
+    /// @dev Blob of bob's one-row record 100, then alice's record 101 of `rows` collateral rows (one real, the rest
+    ///      zero-balance rows of unmapped assets), both starting in share 0. Sets the VAPP commitment to the blob's.
+    function _framedByPrevious(uint256 rows) internal returns (DeriveBlobBuilder.Blob memory b) {
+        DeriveBlobBuilder.Coll[] memory coll = new DeriveBlobBuilder.Coll[](rows);
+        coll[0] = DeriveBlobBuilder.Coll(DERIVE_A, 2e12);
+        for (uint256 i = 1; i < rows; ++i) {
+            coll[i] = DeriveBlobBuilder.Coll(address(uint160(0xE000 + i)), 0);
+        }
+        DeriveBlobBuilder.Rec[] memory recs = new DeriveBlobBuilder.Rec[](2);
+        recs[0] = _rec(100, bob, DERIVE_A, 1e12);
+        recs[1] = _recWith(101, alice, coll, _noOpts());
+        b = DeriveBlobBuilder.build(recs);
+        vapp.setCommitment(b.commitment);
+    }
+
+    /// @dev Smallest row count whose `usePrevious` proof of record 101 needs `want` shares. Rows are 31 bytes, so the
+    ///      record's end is linear in the row count (read from a 2-row blob).
+    function _rowsForFramedShares(uint256 want) internal returns (uint256 n) {
+        DeriveBlobBuilder.Blob memory two = _framedByPrevious(2);
+        uint256 end2 = two.ends[1];
+        for (n = 2;; ++n) {
+            uint256 last = end2 + 31 * (n - 2) - 1; // last byte the proof covers
+            uint256 lastShare = last < DeriveBlobBuilder.FIRST_DATA
+                ? 0
+                : 1 + (last - DeriveBlobBuilder.FIRST_DATA) / DeriveBlobBuilder.CONT_DATA;
+            if (lastShare + 1 >= want) break;
+        }
+    }
+
+    /// @dev The own-record cap on the `usePrevious` path. Record 101 starts in share 0, the share its framing previous
+    ///      record starts in, so no share precedes its own and it gets the same 32 as a record framed by the next
+    ///      head: 32 accepted, 33 refused. Counting the previous-record allowance (96) as shares before the record
+    ///      would let a 33-share record through.
+    function test_forged_s2_usePreviousOwnRecordCapIsThirtyTwo() public {
+        vm.pauseGasMetering();
+        uint256 n33 = _rowsForFramedShares(33);
+        DeriveBlobBuilder.Blob memory b = _framedByPrevious(n33);
+        DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(1, 101, true);
+        assertEq(p.shares.length, 33, "fixture: 33 shares");
+        assertLt(p.recordOffset, DeriveBlobBuilder.FIRST_DATA, "fixture: the record starts in the first share");
+        bytes memory refused = b.payload(p);
+
+        b = _framedByPrevious(_rowsForFramedShares(32));
+        p = b.proof(1, 101, true);
+        assertEq(p.shares.length, 32, "fixture: 32 shares");
+        assertLt(p.recordOffset, DeriveBlobBuilder.FIRST_DATA, "fixture: the record starts in the first share");
+        bytes memory accepted = b.payload(p);
+        vm.resumeGasMetering();
+
+        vm.prank(keeper);
+        adapter.submit(alice, accepted);
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 2 ether, "32 shares accepted");
+
+        _framedByPrevious(n33); // back to the 33-share blob's commitment
+        _expectSubmitRevert(
+            alice, refused, abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 101, 33)
+        );
     }
 
     function test_forged_s3_shareLengthNot512() public {

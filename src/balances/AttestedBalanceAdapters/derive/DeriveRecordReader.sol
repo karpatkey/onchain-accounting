@@ -28,10 +28,6 @@ library DeriveRecordReader {
     ///      included; the adapter exposes it as `MAX_PREVIOUS_SHARES`.
     uint256 internal constant MAX_PREVIOUS_SHARES = 96;
 
-    /// @dev Share header: namespace (29) + info byte (1), plus the sequence length (4) on a blob's first share.
-    uint256 private constant _FIRST_HEADER = 34;
-    uint256 private constant _CONT_HEADER = 30;
-
     /// @notice Verifies the blob's first share at index 0 and returns the share count it records.
     function provenShareCount(bytes32 epoch, Adapter.ShareProof memory first)
         external
@@ -53,25 +49,26 @@ library DeriveRecordReader {
         returns (DeriveRecord.Record memory rec)
     {
         uint256 k = p.shares.length;
-        if (k == 0) revert Adapter.TooManyShares(p.subaccountId, 0);
+        if (k == 0) revert Adapter.NoShares(p.subaccountId);
         // Shares before the one the record starts in hold only the previous record, when that record starts in the
         // proof's first share; they count against MAX_PREVIOUS_SHARES, the rest against MAX_SHARES_PER_SUBACCOUNT.
         // Payload sizes follow from the indices (only blob share 0 has the longer header), so this runs before any
         // share is verified.
         uint256 before; // shares wholly before the one the record starts in
         if (p.usePrevious) {
-            uint256 head = CelestiaShareProof.SHARE_SIZE - (p.shares[0].index == 0 ? _FIRST_HEADER : _CONT_HEADER);
-            uint256 cont = CelestiaShareProof.SHARE_SIZE - _CONT_HEADER;
-            if (p.prevOffset >= head) revert Adapter.BadBoundary(p.subaccountId);
-            if (p.recordOffset >= head) before = 1 + (p.recordOffset - head) / cont;
+            // payload bytes in the proof's first share, and in every share after it
+            uint256 first = p.shares[0].index == 0 ? CelestiaShareProof.FIRST_DATA : CelestiaShareProof.CONT_DATA;
+            uint256 cont = CelestiaShareProof.CONT_DATA;
+            if (p.prevOffset >= first) revert Adapter.BadBoundary(p.subaccountId);
+            if (p.recordOffset >= first) before = 1 + (p.recordOffset - first) / cont;
             // The previous record's last byte is at `recordOffset - 1`; it spans the shares up to that byte's.
-            uint256 last = p.recordOffset <= head ? 0 : 1 + (p.recordOffset - 1 - head) / cont;
-            if (last >= MAX_PREVIOUS_SHARES) revert Adapter.TooManyShares(p.subaccountId, k);
+            uint256 last = p.recordOffset <= first ? 0 : 1 + (p.recordOffset - 1 - first) / cont;
+            if (last >= MAX_PREVIOUS_SHARES) revert Adapter.PreviousRecordTooLarge(p.subaccountId, last + 1);
         }
         // A record starting past the given shares (before >= k) is refused by the decode (Truncated).
         if (k > before + MAX_SHARES_PER_SUBACCOUNT) revert Adapter.TooManyShares(p.subaccountId, k);
 
-        bytes memory data = new bytes(k * (CelestiaShareProof.SHARE_SIZE - _CONT_HEADER));
+        bytes memory data = new bytes(k * CelestiaShareProof.CONT_DATA);
         uint256 len;
         for (uint256 j; j < k; ++j) {
             Adapter.ShareProof memory s = p.shares[j];
@@ -82,8 +79,8 @@ library DeriveRecordReader {
                 CelestiaShareProof.commitmentOf(s.share, NAMESPACE, s.index, numShares, s.nmtSiblings, s.rfcSiblings);
             if (root != epoch) revert Adapter.InvalidShareProof();
             // Share 0 carries the blob's length after the info byte; the others only the info byte.
-            uint256 header = s.index == 0 ? _FIRST_HEADER : _CONT_HEADER;
-            uint256 size = CelestiaShareProof.SHARE_SIZE - header; // share length checked = 512 by commitmentOf
+            uint256 size = s.index == 0 ? CelestiaShareProof.FIRST_DATA : CelestiaShareProof.CONT_DATA;
+            uint256 header = CelestiaShareProof.SHARE_SIZE - size; // share length checked = 512 by commitmentOf
             bytes memory share = s.share;
             assembly ("memory-safe") {
                 mcopy(add(add(data, 32), len), add(add(share, 32), header), size)
@@ -97,10 +94,10 @@ library DeriveRecordReader {
         rec = DeriveRecord.decode(data, p.recordOffset);
         if (rec.subaccountId != p.subaccountId) revert Adapter.WrongSubaccount(p.subaccountId, rec.subaccountId);
         if (p.usePrevious) {
-            DeriveRecord.Record memory prev = DeriveRecord.decode(data, p.prevOffset);
-            if (prev.end != p.recordOffset || prev.subaccountId >= p.subaccountId) {
-                revert Adapter.BadBoundary(p.subaccountId);
-            }
+            // Only the previous record's id and end are needed, so it is walked, not decoded: it may be anyone's and
+            // span up to MAX_PREVIOUS_SHARES shares.
+            (uint256 prevId, uint256 prevEnd) = DeriveRecord.skip(data, p.prevOffset);
+            if (prevEnd != p.recordOffset || prevId >= p.subaccountId) revert Adapter.BadBoundary(p.subaccountId);
         } else if (!DeriveRecord.isHeadAfter(data, rec.end, p.subaccountId)) {
             revert Adapter.BadBoundary(p.subaccountId);
         }

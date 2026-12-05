@@ -354,7 +354,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         _expectSubmitRevert(
             alice,
             b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, cap + 1)
+            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.PreviousRecordTooLarge.selector, 100, cap + 1)
         );
 
         // exactly `cap` shares: the record starts at share `cap`'s first byte, or on the last byte of share cap - 1

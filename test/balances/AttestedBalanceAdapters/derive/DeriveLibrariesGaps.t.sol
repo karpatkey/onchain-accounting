@@ -33,6 +33,10 @@ contract DeriveLibrariesGapsHarness {
         return DeriveRecord.decode(d, i);
     }
 
+    function skip(bytes memory d, uint256 i) external pure returns (uint256, uint256) {
+        return DeriveRecord.skip(d, i);
+    }
+
     function varint(bytes memory d, uint256 i) external pure returns (uint256, uint256) {
         return DeriveRecord.varint(d, i);
     }
@@ -256,6 +260,176 @@ contract DeriveLibrariesGapsTest is Test {
             bytes memory d = abi.encodePacked(DeriveBlobBuilder.varint(DeriveBlobBuilder.zigzag(vs[i])));
             (uint256 raw,) = h.varint(d, 0);
             assertEq(DeriveRecord.zigzag(raw), vs[i]);
+        }
+    }
+
+    // ───────────────────────────────────────────────────────────── skip against decode
+
+    /// @dev Gas per decode/skip call: a real record of a few hundred rows decodes in well under this, and a garbage
+    ///      count that makes `decode` allocate without bound runs out here instead of in the test frame.
+    uint256 internal constant _CALL_GAS = 10_000_000;
+
+    /// @dev Compares `skip` with `decode` at offset `i`, using the calls' encoded arguments `cd`/`cs` with their offset
+    ///      word patched in place (so a long `d` is not re-encoded per offset): the same id and end where decode
+    ///      succeeds; a revert where it reverts, with the same error when decode's own checks refuse (decode can also
+    ///      fail allocating a huge count, by panic or out of gas, where skip runs out of bytes).
+    function _skipMatchesDecodeAt(bytes memory cd, bytes memory cs, uint256 i) internal returns (bool ok) {
+        assembly ("memory-safe") {
+            mstore(add(cd, 68), i) // after the length word, the selector (4) and the offset of `d` (32)
+            mstore(add(cs, 68), i)
+        }
+        bytes memory rd;
+        (ok, rd) = address(h).call{gas: _CALL_GAS}(cd);
+        (bool okS, bytes memory rs) = address(h).call{gas: _CALL_GAS}(cs);
+        if (okS != ok) assertEq(okS, ok, string.concat("skip and decode disagree at offset ", vm.toString(i)));
+        if (ok) {
+            DeriveRecord.Record memory r = abi.decode(rd, (DeriveRecord.Record));
+            (uint256 id, uint256 end) = abi.decode(rs, (uint256, uint256));
+            assertEq(id, r.subaccountId, "id");
+            assertEq(end, r.end, "end");
+        } else if (rd.length == 4 && keccak256(rs) != keccak256(rd)) {
+            assertEq(rs, rd, string.concat("different error at offset ", vm.toString(i)));
+        }
+    }
+
+    function _skipMatchesDecode(bytes memory d, uint256 i) internal returns (bool) {
+        return _skipMatchesDecodeAt(abi.encodeCall(h.decode, (d, i)), abi.encodeCall(h.skip, (d, i)), i);
+    }
+
+    /// @dev `skip` and `decode` agree at every offset of `d` and one past its end; returns how many offsets decode.
+    function _skipMatchesDecodeEverywhere(bytes memory d) internal returns (uint256 decoded) {
+        bytes memory cd = abi.encodeCall(h.decode, (d, 0));
+        bytes memory cs = abi.encodeCall(h.skip, (d, 0));
+        for (uint256 i; i <= d.length; ++i) {
+            if (_skipMatchesDecodeAt(cd, cs, i)) ++decoded;
+        }
+    }
+
+    /// @dev The shares' payloads joined as `DeriveRecordReader.readRecord` joins them.
+    function _joined(string memory json, string memory key) internal view returns (bytes memory d) {
+        for (uint256 j; vm.keyExistsJson(json, string.concat(key, "[", vm.toString(j), "]")); ++j) {
+            d = bytes.concat(d, _payloadOf(json, string.concat(key, "[", vm.toString(j), "]")));
+        }
+    }
+
+    /// @dev A share's data: blob share 0 loses 34 header bytes, every other share 30.
+    function _payloadOf(string memory json, string memory k) internal pure returns (bytes memory out) {
+        bytes memory share = vm.parseJsonBytes(json, string.concat(k, ".share"));
+        uint256 header = vm.parseJsonUint(json, string.concat(k, ".index")) == 0 ? 34 : 30;
+        out = new bytes(share.length - header);
+        for (uint256 i; i < out.length; ++i) {
+            out[i] = share[header + i];
+        }
+    }
+
+    function _checkProof(bytes memory d, uint256 recordOffset, bool usePrevious, uint256 prevOffset)
+        internal
+        returns (uint256 records)
+    {
+        assertGt(_skipMatchesDecodeEverywhere(d), 0);
+        assertTrue(_skipMatchesDecode(d, recordOffset), "the proven record decodes");
+        records = 1;
+        if (usePrevious) {
+            assertTrue(_skipMatchesDecode(d, prevOffset), "the framing record decodes");
+            ++records;
+        }
+    }
+
+    /// @dev Differential over every real batch fixture: the joined payload of each proof's shares, and each blob's
+    ///      share 0, read at every offset. That covers every real record those shares hold (the proven record and,
+    ///      when it is framed by it, its predecessor, which must decode) and every offset in between.
+    function test_missing_skipMatchesDecodeOnRealBatches() public {
+        string[8] memory files = [
+            "fork-collateral-only.json",
+            "fork-hype-split.json",
+            "hype_split_122119.json",
+            "hype_split_122119_cdp.json",
+            "mark_117522.json",
+            "mark_119408.json",
+            "script_options_67937.json",
+            "sub_108093.json"
+        ];
+        uint256 records;
+        for (uint256 f; f < files.length; ++f) {
+            string memory json =
+                vm.readFile(string.concat(vm.projectRoot(), "/test/integration/derive-celestia/", files[f]));
+            _skipMatchesDecodeEverywhere(_payloadOf(json, ".firstShare"));
+            if (vm.keyExistsJson(json, ".proofs")) {
+                for (uint256 p; vm.keyExistsJson(json, string.concat(".proofs[", vm.toString(p), "]")); ++p) {
+                    string memory k = string.concat(".proofs[", vm.toString(p), "]");
+                    records += _checkProof(
+                        _joined(json, string.concat(k, ".shares")),
+                        vm.parseJsonUint(json, string.concat(k, ".recordOffset")),
+                        vm.parseJsonBool(json, string.concat(k, ".usePrevious")),
+                        vm.parseJsonUint(json, string.concat(k, ".prevOffset"))
+                    );
+                }
+            } else {
+                records += _checkProof(
+                    _joined(json, ".shares"),
+                    vm.parseJsonUint(json, ".recordOffset"),
+                    vm.parseJsonBool(json, ".boundary.usePrevious"),
+                    vm.parseJsonUint(json, ".boundary.prevOffset")
+                );
+            }
+        }
+        assertEq(records, 12, "fixture: every proof's record and framing predecessor read");
+    }
+
+    /// @dev A record using every field and varint width: a 3-byte id, perps, collateral of 1- to 17-byte balances,
+    ///      options with 17-byte series ids.
+    function _richRecord() internal pure returns (bytes memory) {
+        DeriveBlobBuilder.Rec memory r;
+        r.id = 70_000;
+        r.owner = address(0xA11CE);
+        r.perps = 2;
+        r.coll = new DeriveBlobBuilder.Coll[](4);
+        r.coll[0] = DeriveBlobBuilder.Coll(address(0xD1), 0);
+        r.coll[1] = DeriveBlobBuilder.Coll(address(0xD2), 100);
+        r.coll[2] = DeriveBlobBuilder.Coll(address(0xD3), -5e12);
+        r.coll[3] = DeriveBlobBuilder.Coll(address(0xD4), int256(1) << 70);
+        r.opts = new DeriveBlobBuilder.Opt[](2);
+        r.opts[0] = DeriveBlobBuilder.Opt(address(0xE1), 3000e8, true, 1e12, 1_800_000_000);
+        r.opts[1] = DeriveBlobBuilder.Opt(address(0xE1), 2500e8, false, -2e12, 1_800_000_000);
+        return DeriveBlobBuilder.record(r);
+    }
+
+    /// @dev Every one-byte corruption of a rich record (each byte set to a small value, the separator, every width
+    ///      prefix and the invalid 0xff) and every truncation: skip agrees with decode on each.
+    function test_missing_skipMatchesDecodeOnCorruptedRecords() public {
+        bytes memory rec = _richRecord();
+        assertEq(h.decode(rec, 0).end, rec.length, "fixture: the record decodes whole");
+        uint8[9] memory vals = [uint8(0x00), 0x01, 0x02, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff];
+        for (uint256 pos; pos < rec.length; ++pos) {
+            for (uint256 v; v < vals.length; ++v) {
+                bytes memory d = bytes.concat(rec);
+                d[pos] = bytes1(vals[v]);
+                _skipMatchesDecode(d, 0);
+            }
+        }
+        for (uint256 len; len < rec.length; ++len) {
+            bytes memory d = new bytes(len);
+            for (uint256 k; k < len; ++k) {
+                d[k] = rec[k];
+            }
+            assertFalse(_skipMatchesDecode(d, 0), "a truncated record must not decode");
+        }
+    }
+
+    /// @dev Random corruption of a rich record between random bytes: one byte set to any value, the bytes cut at any
+    ///      length, read at every offset up to just past the record's start.
+    function testFuzz_skipMatchesDecode(bytes calldata pre, bytes calldata post, uint256 pos, uint8 val, uint256 cut)
+        public
+    {
+        bytes memory d = bytes.concat(pre, _richRecord(), post);
+        pos = bound(pos, 0, d.length - 1);
+        d[pos] = bytes1(val);
+        cut = bound(cut, 0, d.length);
+        assembly ("memory-safe") {
+            mstore(d, cut)
+        }
+        for (uint256 i; i <= d.length && i <= pre.length + 4; ++i) {
+            _skipMatchesDecode(d, i);
         }
     }
 

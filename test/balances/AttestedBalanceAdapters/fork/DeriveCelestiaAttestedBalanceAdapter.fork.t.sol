@@ -10,6 +10,7 @@ import {
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {DeriveBlobBuilder} from "test/balances/AttestedBalanceAdapters/derive/DeriveBlobBuilder.sol";
 import {DeriveForkFixture} from "test/balances/AttestedBalanceAdapters/derive/DeriveForkFixture.sol";
+import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
 
 /// @title DeriveCelestiaAttestedBalanceAdapterForkTest
 /// @notice End to end against the REAL Derive `VerifiableApp` on Ethereum mainnet: a real subaccount record, proven
@@ -68,6 +69,8 @@ contract DeriveCelestiaAttestedBalanceAdapterForkTest is BalanceAdapterTestBase 
 
     function test_realRecord_landsAndReadsBack() public {
         adapter.submit(account, DeriveForkFixture.payload(json));
+        (uint64 height, bytes32 headerHash, bytes32 commitment) = IDeriveVerifiableApp(VAPP).getCelestiaAnchor();
+        bytes32 anchorEpoch = keccak256(abi.encode(height, headerHash, commitment));
         uint256 n;
         while (vm.keyExistsJson(json, string.concat(".expected[", vm.toString(n), "]"))) {
             string memory k = string.concat(".expected[", vm.toString(n), "]");
@@ -76,6 +79,8 @@ contract DeriveCelestiaAttestedBalanceAdapterForkTest is BalanceAdapterTestBase 
             assertEq(amount, vm.parseJsonUint(json, string.concat(k, ".amount")), "attested amount");
             assertFalse(isDebt);
             assertTrue(adapter.isAttestationLive(account, token));
+            (, bytes32 epoch,) = adapter.attestations(account, token);
+            assertEq(epoch, anchorEpoch, "cached under the hash of VAPP's Celestia anchor");
             ++n;
         }
         assertGt(n, 0, "fixture has no expected balance");
@@ -109,7 +114,7 @@ contract DeriveCelestiaAttestedBalanceAdapterForkTest is BalanceAdapterTestBase 
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory ps = DeriveForkFixture.proofs(json);
         bytes memory s = ps[0].shares[0].share;
         s[200] = bytes1(uint8(s[200]) ^ 0x01);
-        vm.expectRevert(DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector);
+        vm.expectRevert(IDeriveRecordProofs.InvalidShareProof.selector);
         adapter.submit(
             account,
             abi.encode(DeriveForkFixture.share(json, ".firstShare"), ps, abi.encode(DeriveBlobBuilder.noFeeds()))

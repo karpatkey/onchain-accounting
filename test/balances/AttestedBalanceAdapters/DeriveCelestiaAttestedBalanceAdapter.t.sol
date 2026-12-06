@@ -20,6 +20,7 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/errors.sol";
 import {Mock_ERC20} from "test/mocks/tokens.sol";
+import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
 
 /// @notice Unit tests for `DeriveCelestiaAttestedBalanceAdapter`: every acceptance rule on synthetic blobs and
 ///         signed feeds, plus real Derive batches whose commitments were recorded on Ethereum.
@@ -488,7 +489,7 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         _expectSubmitRevert(
             alice,
             b.payload(b.proof(1, 101, false)),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.BadBoundary.selector, 101)
+            abi.encodeWithSelector(IDeriveRecordProofs.BadBoundary.selector, 101)
         );
 
         _submit(alice, b.payload(b.proof(1, 101, true)));
@@ -849,9 +850,7 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
         p.subaccountId = 99;
         _expectSubmitRevert(
-            alice,
-            b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.WrongSubaccount.selector, 99, 100)
+            alice, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.WrongSubaccount.selector, 99, 100)
         );
     }
 
@@ -1005,9 +1004,7 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
         bytes memory data = b.payload(b.proof(0, 100, false));
         vapp.setCommitment(keccak256("next batch"));
-        _expectSubmitRevert(
-            alice, data, abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector)
-        );
+        _expectSubmitRevert(alice, data, abi.encodeWithSelector(IDeriveRecordProofs.InvalidShareProof.selector));
     }
 
     // ─────────────────────────────────────────────────────────────── share positions
@@ -1020,8 +1017,8 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         }
         b = DeriveBlobBuilder.build(recs);
         assertGe(b.shares.length, 3, "fixture: at least three shares");
-        while (b.ends[k] <= DeriveBlobBuilder.FIRST_DATA) ++k;
-        assertLt(b.starts[k], DeriveBlobBuilder.FIRST_DATA, "fixture: record straddles shares 0 and 1");
+        while (b.ends[k] <= CelestiaShareProof.FIRST_DATA) ++k;
+        assertLt(b.starts[k], CelestiaShareProof.FIRST_DATA, "fixture: record straddles shares 0 and 1");
         vapp.setCommitment(b.commitment);
     }
 
@@ -1034,9 +1031,7 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         DeriveCelestiaAttestedBalanceAdapter.ShareProof memory other = b.shareProof(2);
         other.index = 1;
         p.shares[1] = other;
-        _expectSubmitRevert(
-            bob, b.payload(p), abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector)
-        );
+        _expectSubmitRevert(bob, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.InvalidShareProof.selector));
     }
 
     function test_revert_repeatedShare() public {
@@ -1045,9 +1040,7 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         DeriveCelestiaAttestedBalanceAdapter.ShareProof memory again = b.shareProof(0);
         again.index = 1;
         p.shares[1] = again;
-        _expectSubmitRevert(
-            bob, b.payload(p), abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector)
-        );
+        _expectSubmitRevert(bob, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.InvalidShareProof.selector));
     }
 
     /// @dev The share count, and so the tree shape every index is checked against, comes from share 0. A later
@@ -1740,7 +1733,7 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         _expectSubmitRevert(
             HYPE_SPLIT_SAFE,
             abi.encode(first, ps, abi.encode(DeriveBlobBuilder.noFeeds())),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector)
+            abi.encodeWithSelector(IDeriveRecordProofs.InvalidShareProof.selector)
         );
     }
 

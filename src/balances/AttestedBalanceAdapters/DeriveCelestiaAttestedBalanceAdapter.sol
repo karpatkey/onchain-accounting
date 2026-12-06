@@ -4,12 +4,13 @@ pragma solidity ^0.8;
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 
 import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
 import {AttestedValueCache} from "src/balances/AttestedBalanceAdapters/AttestedValueCache.sol";
-import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 import {DeriveRecordReader} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol";
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
+import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
 import {IPositionDescribable} from "src/balances/IPositionDescribable.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
@@ -22,6 +23,9 @@ import {ProtocolNames} from "src/utils/ProtocolNames.sol";
 /// @notice The parts of Derive v3's `VerifiableApp` (VAPP) this adapter reads.
 interface IDeriveVerifiableApp {
     function celestiaLastCommitment() external view returns (bytes32);
+    /// @notice The trusted Celestia head and the newest batch's blob commitment. Every batch raises `height`; the
+    ///         owner's `setCelestiaAnchor` writes all three.
+    function getCelestiaAnchor() external view returns (uint64 height, bytes32 headerHash, bytes32 lastCommitment);
     function programVKey() external view returns (bytes32);
     function verifier() external view returns (address);
     /// @notice The newest proven batch's `maxOpTimestamp` (an SP1 public input); 0 after an owner `setRoot`.
@@ -89,8 +93,10 @@ interface IDeriveVerifiableApp {
 ///      **Freshness.** Only the newest batch's commitment is on Ethereum, and a blob only carries subaccounts that
 ///      changed, so a submit needs the fund's records in the newest batch. The intended flow touches the account
 ///      first (a dust transfer between the fund's own subaccounts) and submits in the settlement transaction.
-///      Cached entries read 0 after the next batch (about 10 minutes), assuming every batch posts a new blob: VAPP
-///      does not require `celestiaLastCommitment` to change (ADR 0031, Before acceptance 3). They also read 0 once
+///      The epoch is the hash of VAPP's Celestia anchor (height, header hash, commitment), and every batch raises the
+///      height, so cached entries read 0 after the next batch (about 10 minutes), even one that posts no blob. VAPP
+///      does not require the commitment to change, so after a blob-less batch the old shares still prove and a
+///      submitter can replay them under the new epoch (ADR 0031, Before acceptance 3). Cached entries also read 0 once
 ///      the newest batch is older than {MAX_ATTESTATION_AGE} by VAPP's proven `lastOpTimestamp`: if Derive stops
 ///      posting batches while its sequencer keeps trading, neither a late first submit nor a replay can make the
 ///      stalled batch count again. A submit replaces the account's whole Derive figure: every token the account has
@@ -108,33 +114,7 @@ interface IDeriveVerifiableApp {
 ///      small record.
 ///
 ///      Trust model and alternatives: `docs/decisions/0031-derive-celestia-attested-adapter.md`. Family: ADR 0022.
-contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
-    //
-    // Type Definitions
-    //
-
-    /// @notice One 512-byte share and its path to the blob commitment. The share's place in the tree (subtree,
-    ///         position, depth) is derived from `index` and the proven share count, never supplied.
-    struct ShareProof {
-        uint256 index; // the share's index in the blob
-        bytes share;
-        bytes[] nmtSiblings;
-        bytes32[] rfcSiblings;
-    }
-
-    /// @notice The consecutive shares that hold one subaccount record, plus where the record starts in their payload.
-    /// @param recordOffset Offset of the record in the concatenated share payloads (share headers stripped).
-    /// @param usePrevious  Frame the record by the previous record ending at `recordOffset` (walked from `prevOffset`
-    ///                     for its id and end, not decoded) instead of by the next record's head. Needed when the
-    ///                     record is the last in its section.
-    struct SubaccountProof {
-        uint256 subaccountId;
-        uint256 recordOffset;
-        bool usePrevious;
-        uint256 prevOffset;
-        ShareProof[] shares;
-    }
-
+contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache, IDeriveRecordProofs {
     //
     // Constants & immutables
     //
@@ -163,7 +143,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     /// @notice How old the newest batch may be, by VAPP's proven `lastOpTimestamp`, for its records to be submitted
     ///         or read. Batches land about every 10 minutes and the intended flow submits and reads in one
     ///         transaction, so this only bites when Derive stops posting batches: its sequencer can keep settling
-    ///         trades that spend the collateral while the commitment, and so the epoch, stays put.
+    ///         trades that spend the collateral while the anchor, and so the epoch, stays put.
     uint256 public constant MAX_ATTESTATION_AGE = 30 minutes;
 
     /// @dev Derive amounts are 12-decimal fixed point.
@@ -204,21 +184,10 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     error ProgramChanged(bytes32 vkey, address verifier);
     error EmptyPayload();
     error TooManySubaccounts(uint256 count);
-    error TooManyShares(uint256 subaccountId, uint256 count);
-    /// @notice A subaccount proof carries no shares.
-    error NoShares(uint256 subaccountId);
-    /// @notice The framing previous record spans more than {MAX_PREVIOUS_SHARES} shares.
-    error PreviousRecordTooLarge(uint256 subaccountId, uint256 shares);
     error SubaccountsNotAscending(uint256 subaccountId);
     /// @notice The record starts before the previous proof's record ends: the same blob bytes read twice.
     error RecordsOverlap(uint256 subaccountId);
-    error SharesNotContiguous(uint256 subaccountId);
-    /// @notice A share does not hash to the live commitment: a forged or altered share, a wrong path, or a proof
-    ///         built against an older batch.
-    error InvalidShareProof();
-    error WrongSubaccount(uint256 expected, uint256 found);
     error WrongOwner(uint256 subaccountId, address found);
-    error BadBoundary(uint256 subaccountId);
     error PerpsNotAllowed(uint256 subaccountId, uint256 perps);
     /// @notice The record holds options and the adapter has no {PRICER}.
     error UnmappedOption(uint256 subaccountId, address optionAsset);
@@ -339,9 +308,9 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
 
     /// @inheritdoc AttestedValueCache
     /// @dev Decodes `abi.encode(ShareProof firstShare, SubaccountProof[], bytes feeds)`, verifies the first share and
-    ///      every subaccount record, has {PRICER} value their options and non-cash collateral from `feeds`, and
-    ///      returns one value per token. The returned `ctxs` are empty: this member keeps no state beside the attestation and
-    ///      {_assetLegs} ignores `ctx`.
+    ///      every subaccount record against the commitment of the anchor `epoch` hashes, has {PRICER} value their
+    ///      options and non-cash collateral from `feeds`, and returns one value per token. The returned `ctxs` are
+    ///      empty: this member keeps no state beside the attestation and {_assetLegs} ignores `ctx`.
     function _verifyPayload(bytes32 epoch, address account, bytes memory data)
         internal
         view
@@ -352,14 +321,19 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         if (!_batchFresh()) revert BatchTooOld(VAPP.lastOpTimestamp());
         (ShareProof memory first, SubaccountProof[] memory proofs, bytes memory feeds) =
             abi.decode(data, (ShareProof, SubaccountProof[], bytes));
-        (assets, values) = _settle(_collect(epoch, account, first, proofs, feeds));
+        // The base read `epoch` earlier in this call, so this is the same anchor: the shares are proven against the
+        // commitment the cached epoch hashes. Keep `epoch` used: without it via_ir emits about 4.4 kB more runtime
+        // code, past EIP-170.
+        (bytes32 live, bytes32 commitment) = _anchor();
+        assert(live == epoch);
+        (assets, values) = _settle(_collect(commitment, account, first, proofs, feeds));
         ctxs = new bytes[](assets.length);
     }
 
     /// @dev Verifies the first share and every subaccount record, then books them: without a {PRICER}, collateral
     ///      only; with one, {_bookPriced}.
     function _collect(
-        bytes32 epoch,
+        bytes32 commitment,
         address account,
         ShareProof memory first,
         SubaccountProof[] memory proofs,
@@ -368,7 +342,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         uint256 n = proofs.length;
         if (n == 0) revert EmptyPayload();
         if (n > MAX_SUBACCOUNTS) revert TooManySubaccounts(n);
-        uint256 numShares = DeriveRecordReader.provenShareCount(epoch, first);
+        uint256 numShares = DeriveRecordReader.provenShareCount(commitment, first);
         book = _newBook(account);
 
         DeriveRecord.Record[] memory recs = new DeriveRecord.Record[](n);
@@ -378,11 +352,11 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
             SubaccountProof memory p = proofs[i];
             if (i != 0 && p.subaccountId <= proofs[i - 1].subaccountId) revert SubaccountsNotAscending(p.subaccountId);
 
-            DeriveRecord.Record memory rec = DeriveRecordReader.readRecord(epoch, numShares, p);
+            (DeriveRecord.Record memory rec, uint256 start, uint256 end) =
+                DeriveRecordReader.readRecord(commitment, numShares, p);
             // Ascending ids alone let one record be read twice, once through an alias head inside its own bytes.
-            uint256 base = CelestiaShareProof.dataOffsetOf(p.shares[0].index);
-            if (base + p.recordOffset < prevEnd) revert RecordsOverlap(p.subaccountId);
-            prevEnd = base + rec.end;
+            if (start < prevEnd) revert RecordsOverlap(p.subaccountId);
+            prevEnd = end;
             if (rec.owner != account) revert WrongOwner(p.subaccountId, rec.owner);
             if (rec.perpCount != 0) revert PerpsNotAllowed(p.subaccountId, rec.perpCount);
             if (rec.options.length != 0 && address(PRICER) == address(0)) {
@@ -451,8 +425,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         return false;
     }
 
-    /// @dev Appends to `assets` (length `ns`) each non-cash mapped asset `rec` holds a debt of, or a positive balance
-    ///      of with a spot at {PRICER}, once.
+    /// @dev Appends to `assets` (length `ns`) each asset of `rec` valued at spot ({_needsSpot}), once.
     function _addSpotAssets(DeriveRecord.Record memory rec, address[] memory assets, uint256 ns)
         private
         view
@@ -460,9 +433,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     {
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
-            address token = _tokenOf(col);
-            if (col.balance == 0 || token == address(0) || token == CASH_TOKEN) continue;
-            if (col.balance > 0 && !_hasSpot[col.asset]) continue;
+            if (!_needsSpot(col, _tokenOf(col))) continue;
             uint256 j;
             while (j < ns && assets[j] != col.asset) ++j;
             if (j == ns) assets[ns++] = col.asset;
@@ -486,7 +457,6 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         uint256[] memory spots,
         Book memory book
     ) private view {
-        uint256 cashSlot = _slot(book, CASH_TOKEN); // settled even at zero: the subaccount was priced
         int256 net; // cash, options and debts, USD
         uint256 nonCash; // positive non-cash collateral with a spot, USD rounded down
         for (uint256 j; j < rec.options.length; ++j) {
@@ -503,7 +473,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
                 net += col.balance;
                 continue;
             }
-            if (col.balance == 0 || (col.balance > 0 && !_hasSpot[col.asset])) continue;
+            if (!_needsSpot(col, token)) continue;
             uint256 spot = _spotOf(rec, col.asset, spotAssets, spots);
             if (col.balance > 0) nonCash += _usd(col.balance, spot, false);
             else net -= SafeCast.toInt256(_usd(col.balance, spot, true));
@@ -511,32 +481,38 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
 
         uint256 shortfall;
         if (net < 0) {
-            shortfall = _toUint(-net);
+            shortfall = SafeCast.toUint256(-net);
             if (shortfall > nonCash) revert NegativeEquity(rec.subaccountId);
-        } else {
-            book.credit[cashSlot] += _toUint(net);
+        } else if (net > 0) {
+            book.credit[_slot(book, CASH_TOKEN)] += SafeCast.toUint256(net);
         }
 
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
+            if (col.balance <= 0) continue;
             address token = _tokenOf(col);
             if (token == address(0) || token == CASH_TOKEN) continue;
-            uint256 slot = _slot(book, token); // settled even at zero
-            if (col.balance <= 0) continue;
-            uint256 units = _toUint(col.balance);
-            if (shortfall != 0 && _hasSpot[col.asset]) {
+            uint256 units = SafeCast.toUint256(col.balance);
+            if (shortfall != 0 && _needsSpot(col, token)) {
                 uint256 spot = _spotOf(rec, col.asset, spotAssets, spots);
                 uint256 take = Math.min(shortfall, _usd(col.balance, spot, false));
                 units -= Math.mulDiv(take, 1e18, spot, Math.Rounding.Ceil);
                 shortfall -= take;
             }
-            book.credit[slot] += units;
+            if (units != 0) book.credit[_slot(book, token)] += units;
         }
+    }
+
+    /// @dev Whether `col` is valued at {PRICER}'s spot: a mapped non-cash asset held as a debt, or held positive with
+    ///      a spot. `token` is `_tokenOf(col)`.
+    function _needsSpot(DeriveRecord.Collateral memory col, address token) private view returns (bool) {
+        if (token == address(0) || token == CASH_TOKEN) return false;
+        return col.balance < 0 || (col.balance > 0 && _hasSpot[col.asset]);
     }
 
     /// @dev `balance`'s USD value at `spot` (1e18), 12 decimals: `|balance| × spot / 1e18`, rounded up or down.
     function _usd(int256 balance, uint256 spot, bool up) private pure returns (uint256) {
-        return Math.mulDiv(_abs(balance), spot, 1e18, up ? Math.Rounding.Ceil : Math.Rounding.Floor);
+        return Math.mulDiv(SignedMath.abs(balance), spot, 1e18, up ? Math.Rounding.Ceil : Math.Rounding.Floor);
     }
 
     /// @dev The verified spot the pricer returned for `asset`. Every balance this is called for was requested, so a
@@ -550,16 +526,6 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
             if (spotAssets[j] == asset) return spots[j];
         }
         revert UnmappedAsset(rec.subaccountId, asset);
-    }
-
-    function _abs(int256 x) private pure returns (uint256) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return x >= 0 ? uint256(x) : uint256(-x);
-    }
-
-    function _toUint(int256 x) private pure returns (uint256) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return uint256(x);
     }
 
     /// @dev The token `col` is booked as. The table keys on the asset alone, so a balance under a non-zero `subId`
@@ -580,15 +546,27 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     }
 
     /// @inheritdoc AttestedValueCache
-    function _liveEpoch() internal view override returns (bytes32) {
-        return VAPP.celestiaLastCommitment();
+    /// @dev The hash of VAPP's Celestia anchor `(height, headerHash, lastCommitment)` ({_anchor}). Every batch raises
+    ///      the height, so the epoch moves at every batch, one that posts no new blob included. Zero while VAPP holds
+    ///      no commitment: there is no blob to prove against, and the base refuses a zero epoch.
+    function _liveEpoch() internal view override returns (bytes32 epoch) {
+        (epoch,) = _anchor();
+    }
+
+    /// @dev VAPP's Celestia anchor, read in one call: its hash (zero while the commitment is zero) and the commitment.
+    function _anchor() private view returns (bytes32 epoch, bytes32 commitment) {
+        uint64 height;
+        bytes32 headerHash;
+        (height, headerHash, commitment) = VAPP.getCelestiaAnchor();
+        if (commitment != bytes32(0)) epoch = keccak256(abi.encode(height, headerHash, commitment));
     }
 
     /// @inheritdoc AttestedValueCache
-    /// @dev Live iff the epoch is current, the batch is at most {MAX_ATTESTATION_AGE} old by VAPP's proven
-    ///      `lastOpTimestamp` (not by when the entry was written, which a replay could refresh), and VAPP still runs
-    ///      the reviewed program and verifier. VAPP's owner can rotate either without a new batch; this turns that
-    ///      into a 0 read rather than a figure from a program nobody reviewed.
+    /// @dev Live iff the epoch is current (no batch and no `setCelestiaAnchor` since the submit), the batch is at most
+    ///      {MAX_ATTESTATION_AGE} old by VAPP's proven `lastOpTimestamp` (not by when the entry was written, which a
+    ///      replay could refresh), and VAPP still runs the reviewed program and verifier. VAPP's owner can rotate
+    ///      either without a new batch; this turns that into a 0 read rather than a figure from a program nobody
+    ///      reviewed.
     function _isLive(Attestation memory a, address) internal view override returns (bool) {
         return a.epoch == _liveEpoch() && _batchFresh() && _programPinned();
     }
@@ -656,19 +634,19 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     /// @dev Per-token credits of one submit, in Derive's 12 decimals (the cash token's are USD). Debts are netted per
     ///      subaccount before they reach the book, so there are no debits.
     struct Book {
-        address account;
         address[] tokens;
         uint256[] credit;
         uint256 count;
     }
 
     /// @dev The tokens the account has cached start in the book, so the submit settles each again (a zero removes
-    ///      it) and replaces the account's whole Derive figure.
+    ///      it) and replaces the account's whole Derive figure. Every token booked is mapped, so a book holds at most
+    ///      `_deriveAssets.length` distinct tokens, which the constructor caps at {MAX_TOKENS_PER_ACCOUNT}.
     function _newBook(address account) private view returns (Book memory b) {
-        b.account = account;
-        b.tokens = new address[](MAX_TOKENS_PER_ACCOUNT);
-        b.credit = new uint256[](MAX_TOKENS_PER_ACCOUNT);
-        for (uint256 i; i < _deriveAssets.length; ++i) {
+        uint256 n = _deriveAssets.length;
+        b.tokens = new address[](n);
+        b.credit = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
             address token = tokenOf[_deriveAssets[i]];
             if (_attestationOf(account, token).epoch != bytes32(0)) _slot(b, token);
         }
@@ -677,10 +655,7 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
     /// @dev Index of `token` in `b`, added if new.
     function _slot(Book memory b, address token) private pure returns (uint256 t) {
         while (t < b.count && b.tokens[t] != token) ++t;
-        if (t == b.count) {
-            if (t == MAX_TOKENS_PER_ACCOUNT) revert TooManyAttestations(b.account, t + 1);
-            b.tokens[b.count++] = token;
-        }
+        if (t == b.count) b.tokens[b.count++] = token;
     }
 
     /// @dev Credits `rec`'s collateral as is. A negative balance is refused: only {_addEquity} values debt.
@@ -688,11 +663,9 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache {
         for (uint256 c; c < rec.collateral.length; ++c) {
             DeriveRecord.Collateral memory col = rec.collateral[c];
             if (col.balance < 0) revert NegativeBalance(rec.subaccountId, col.asset);
+            if (col.balance == 0) continue;
             address token = _tokenOf(col);
-            if (token == address(0)) {
-                if (col.balance == 0) continue;
-                revert UnmappedAsset(rec.subaccountId, col.asset);
-            }
+            if (token == address(0)) revert UnmappedAsset(rec.subaccountId, col.asset);
             b.credit[_slot(b, token)] += uint256(col.balance);
         }
     }

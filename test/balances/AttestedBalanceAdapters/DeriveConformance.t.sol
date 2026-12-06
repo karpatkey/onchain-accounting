@@ -11,18 +11,36 @@ import {
 } from "src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol";
 import {IAttestedBalanceAdapter} from "src/balances/IAttestedBalanceAdapter.sol";
 import {Mock_ERC20} from "test/mocks/tokens.sol";
+import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
+import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 
-/// @notice Stand-in for Derive's `VerifiableApp`: a settable commitment, program pair and batch time.
+/// @notice Stand-in for Derive's `VerifiableApp`: a settable Celestia anchor, program pair and batch time.
 /// @dev `lastOpTimestamp` defaults to "the batch just landed" (the current block time) until a test pins it, so tests
 ///      that warp to a fixture's time do not need to re-stamp the batch; staleness tests set it explicitly.
+///      A new commitment is a new batch, so it raises the Celestia height as VAPP's `submitBatch` does; setting the
+///      live commitment again is the same batch and changes nothing. {advanceHeight} is a batch that posts no blob.
 contract MockDeriveVapp is IDeriveVerifiableApp {
     bytes32 public celestiaLastCommitment;
+    uint64 public celestiaTrustedHeight;
+    bytes32 public celestiaTrustedHeaderHash;
     bytes32 public programVKey = keccak256("derive-vkey");
     address public verifier = address(0xA11CE);
     uint64 internal _lastOp;
 
     function setCommitment(bytes32 c) external {
+        if (c == celestiaLastCommitment) return;
         celestiaLastCommitment = c;
+        advanceHeight();
+    }
+
+    /// @notice A batch that leaves the commitment as it is: the height and header hash move.
+    function advanceHeight() public {
+        ++celestiaTrustedHeight;
+        celestiaTrustedHeaderHash = keccak256(abi.encode("celestia-header", celestiaTrustedHeight));
+    }
+
+    function getCelestiaAnchor() external view returns (uint64, bytes32, bytes32) {
+        return (celestiaTrustedHeight, celestiaTrustedHeaderHash, celestiaLastCommitment);
     }
 
     function setProgram(bytes32 vkey, address verifier_) external {
@@ -135,13 +153,14 @@ contract DeriveConformanceTest is AttestedAdapterConformance {
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
         // Flip one byte inside the record's balance; the share no longer hashes to the live commitment.
         bytes memory s = p.shares[0].share;
-        uint256 at = 30 + p.recordOffset + 40; // header + record start + a byte inside the record body
+        // share 0's header + record start + a byte inside the record body
+        uint256 at = (CelestiaShareProof.SHARE_SIZE - CelestiaShareProof.FIRST_DATA) + p.recordOffset + 36;
         s[at] = bytes1(uint8(s[at]) ^ 0x01);
         data = b.payload(p);
     }
 
     function _tamperedRevertSelector() internal pure override returns (bytes4) {
-        return DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector;
+        return IDeriveRecordProofs.InvalidShareProof.selector;
     }
 
     function _rotateValidity() internal override {
@@ -176,14 +195,7 @@ contract DeriveConformanceTest is AttestedAdapterConformance {
             DeriveCelestiaAttestedBalanceAdapter.ShareProof memory first,
             DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory ps,
             bytes memory feeds
-        ) = abi.decode(
-            data,
-            (
-                DeriveCelestiaAttestedBalanceAdapter.ShareProof,
-                DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[],
-                bytes
-            )
-        );
+        ) = abi.decode(data, (IDeriveRecordProofs.ShareProof, IDeriveRecordProofs.SubaccountProof[], bytes));
         DeriveCelestiaAttestedBalanceAdapter(address(member)).submitSubaccounts(account, first, ps, feeds);
     }
 }

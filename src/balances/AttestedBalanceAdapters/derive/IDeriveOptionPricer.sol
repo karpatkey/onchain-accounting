@@ -134,9 +134,6 @@ interface IDeriveOptionPricer {
         view
         returns (int256[] memory optionValues, uint256[] memory spots);
 
-    /// @notice True if `optionAsset` has a configured market.
-    function isMarket(address optionAsset) external view returns (bool);
-
     /// @notice True if `collateralAsset` can be priced at a spot feed.
     function isSpotAsset(address collateralAsset) external view returns (bool);
 }

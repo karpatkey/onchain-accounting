@@ -2,6 +2,7 @@
 pragma solidity ^0.8;
 
 import {Test} from "forge-std/Test.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {DeriveBlobBuilder} from "test/balances/AttestedBalanceAdapters/derive/DeriveBlobBuilder.sol";
 import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
@@ -312,10 +313,13 @@ contract DeriveLibrariesGapsTest is Test {
         }
     }
 
-    /// @dev A share's data: blob share 0 loses 34 header bytes, every other share 30.
+    /// @dev A share's data: the share less its header, which is longer on blob share 0.
     function _payloadOf(string memory json, string memory k) internal pure returns (bytes memory out) {
         bytes memory share = vm.parseJsonBytes(json, string.concat(k, ".share"));
-        uint256 header = vm.parseJsonUint(json, string.concat(k, ".index")) == 0 ? 34 : 30;
+        uint256 header = CelestiaShareProof.SHARE_SIZE
+            - (vm.parseJsonUint(json, string.concat(k, ".index")) == 0
+                    ? CelestiaShareProof.FIRST_DATA
+                    : CelestiaShareProof.CONT_DATA);
         out = new bytes(share.length - header);
         for (uint256 i; i < out.length; ++i) {
             out[i] = share[header + i];
@@ -436,12 +440,14 @@ contract DeriveLibrariesGapsTest is Test {
     // ───────────────────────────────────────────────────────────── first share
 
     function test_missing_numSharesOfBoundaries() public view {
-        // sequence length L: 1 share up to 478 bytes, then one more per 482
-        uint32[6] memory lens = [uint32(1), 478, 479, 478 + 482, 478 + 483, 478 + 482 * 30 + 1];
+        // sequence length L: 1 share up to FIRST_DATA bytes, then one more per CONT_DATA
+        uint256 f = CelestiaShareProof.FIRST_DATA;
+        uint256 c = CelestiaShareProof.CONT_DATA;
+        uint256[6] memory lens = [uint256(1), f, f + 1, f + c, f + c + 1, f + c * 30 + 1];
         uint256[6] memory want = [uint256(1), 1, 2, 2, 3, 32];
         for (uint256 i; i < lens.length; ++i) {
-            bytes memory share = new bytes(512);
-            bytes memory head = abi.encodePacked(NS, uint8(1), lens[i]);
+            bytes memory share = new bytes(CelestiaShareProof.SHARE_SIZE);
+            bytes memory head = abi.encodePacked(NS, uint8(1), SafeCast.toUint32(lens[i]));
             for (uint256 k; k < head.length; ++k) {
                 share[k] = head[k];
             }
@@ -450,7 +456,7 @@ contract DeriveLibrariesGapsTest is Test {
     }
 
     function test_missing_numSharesOfRefusesContinuationShare() public {
-        bytes memory share = new bytes(512);
+        bytes memory share = new bytes(CelestiaShareProof.SHARE_SIZE);
         bytes memory head = abi.encodePacked(NS, uint8(0), uint32(100));
         for (uint256 k; k < head.length; ++k) {
             share[k] = head[k];

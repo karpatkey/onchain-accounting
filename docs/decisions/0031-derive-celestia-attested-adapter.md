@@ -8,8 +8,9 @@ the Merkl member ([0007](0007-merkl-trust-minimized-cache.md)).
 
 A fund Safe that trades on Derive v3 keeps its collateral and positions on Derive's sequencer. Ethereum holds the
 `VerifiableApp` (VAPP, `0xd330…58BB`): the current state root, an SP1 proof per batch (about every 10 minutes,
-measured), and `celestiaLastCommitment()`, the Celestia share commitment of the newest batch's data blob. Derive
-publishes no state layout and no per-account proof, so the root cannot be used directly.
+measured), and `celestiaLastCommitment()`, the Celestia share commitment of the newest batch's data blob, which
+`getCelestiaAnchor()` returns with the trusted Celestia height and header hash. Derive publishes no state layout and
+no per-account proof, so the root cannot be used directly.
 
 Each batch's blob is public on Celestia. Its subaccount section was decoded (Rust bincode varints; evidence in
 `derive-spike/docs/research/derive-v3-l1-verification.md`, addenda of 2026-11-19 and 2026-11-20). Every record holds
@@ -23,9 +24,9 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
 
    | Hook | Implementation |
    |---|---|
-   | `_liveEpoch()` | `VAPP.celestiaLastCommitment()` |
-   | `_verifyPayload(epoch, account, data)` | Refuse if VAPP's newest batch is more than 30 minutes old. Verify the blob's share 0 at index 0 and read the share count from it. For each subaccount in `data`: verify its shares against `epoch` at their stated blob indices (the subtree layout comes from the share count, never from the submitter), require at least one share (`NoShares`) and consecutive indices, decode the record; require `owner == account`, zero perps; require the records of one submit to occupy ascending, non-overlapping byte ranges of the blob (`RecordsOverlap`); require `programVKey()` and `verifier()` equal the immutable values passed to the constructor (the reviewed pair at deployment). In the subaccounts that hold options or debt, have the pricer value every option and price at its signed spot every non-cash collateral balance except a positive one of an asset it has no spot for (booked whole, outside the equity), from the signed feeds in `data` (decision 5); require each such subaccount's own equity to be at least 0, and book its credit-only legs; sum per token, map each Derive asset id (collateral `subId` 0 only) to its Ethereum token through an immutable table, scale 12 decimals to the token's, and return every token the records cover or the account has cached, zero included (the base removes a cached token that comes to 0). |
-   | `_isLive` | Live iff the stored epoch equals the live commitment, the batch is at most 30 minutes old by VAPP's proven `lastOpTimestamp` (the batch's `maxOpTimestamp`, an SP1 public input; the same bound refuses submits), and the program pins still hold. Measuring from the batch, not from the write, means a late first submit or a replay cannot make a stalled batch count again. |
+   | `_liveEpoch()` | `keccak256(abi.encode(height, headerHash, lastCommitment))` from one `VAPP.getCelestiaAnchor()` call; 0 while `lastCommitment` is 0 (nothing to prove against). Every `submitBatch` raises `height` (`_checkCelestiaHeads` requires `newHeight > prevHeight`), so the epoch moves at every batch, one that posts no new blob included. |
+   | `_verifyPayload(epoch, account, data)` | Refuse if VAPP's newest batch is more than 30 minutes old. Verify the blob's share 0 at index 0 and read the share count from it. For each subaccount in `data`: verify its shares against the commitment of the anchor the epoch hashes (read again with `getCelestiaAnchor()` in the same call), at their stated blob indices (the subtree layout comes from the share count, never from the submitter), require at least one share (`NoShares`) and consecutive indices, decode the record; require `owner == account`, zero perps; require the records of one submit to occupy ascending, non-overlapping byte ranges of the blob (`RecordsOverlap`); require `programVKey()` and `verifier()` equal the immutable values passed to the constructor (the reviewed pair at deployment). In the subaccounts that hold options or debt, have the pricer value every option and price at its signed spot every non-cash collateral balance except a positive one of an asset it has no spot for (booked whole, outside the equity), from the signed feeds in `data` (decision 5); require each such subaccount's own equity to be at least 0, and book its credit-only legs; sum per token, map each Derive asset id (collateral `subId` 0 only) to its Ethereum token through an immutable table, scale 12 decimals to the token's, and return every token the records cover or the account has cached, zero included (the base removes a cached token that comes to 0). |
+   | `_isLive` | Live iff the stored epoch equals the live anchor hash (no batch and no `setCelestiaAnchor` since the submit), the batch is at most 30 minutes old by VAPP's proven `lastOpTimestamp` (the batch's `maxOpTimestamp`, an SP1 public input; the same bound refuses submits), and the program pins still hold. Measuring from the batch, not from the write, means a late first submit or a replay cannot make a stalled batch count again. |
    | `_liveValue`, `_assetLegs` | The attested amount; one `Collateral` credit leg per asset, net of options and debt. |
 
 2. **What the proof binds, stated as 0022 requires.** The proof binds the decoded amounts to a blob whose share
@@ -44,10 +45,11 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
    proven value, epoch and time for dashboards. A token that came to 0 has no entry: the submit removed it
    (decision 5).
 
-4. **Freshness by touching the account.** A record is readable only while it is in the newest batch (provided every
-   batch posts a new blob; Before acceptance 3). Before settling, a keeper moves a dust amount between two
-   subaccounts the fund owns (`private/transfer_spot`, session key with scope 12 only, which Derive limits to
-   same-owner subaccounts). No Ethereum transaction is needed.
+4. **Freshness by touching the account.** A submit needs the record in the blob VAPP commits to, and a cached record
+   reads 0 at the next batch, whether or not it posts a blob. A batch without a blob leaves the commitment as it
+   was, so the old record can be submitted again (Before acceptance 3). Before settling, a keeper moves a dust amount
+   between two subaccounts the fund owns (`private/transfer_spot`, session key with scope 12 only, which Derive
+   limits to same-owner subaccounts). No Ethereum transaction is needed.
 
 5. **Options and USDC debt at Derive's mark and spot, from Derive's signed feeds; perps refused.** The record lists
    each option as (option asset, series, amount); the series packs expiry, strike (8-decimal USD) and a call flag.
@@ -223,10 +225,11 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
   - call `setRoot`, `setVKey`, `setVerifier`. The vkey has rotated three times (blocks 26,101,785 and 26,110,967
     directly, 26,364,645 through the timelock, installing `0x00bc954f…`). The pins turn such a rotation into a
     refusal to read, not a wrong read.
-  - call `setCelestiaAnchor(height, headerHash, lastCommitment)`, which writes `celestiaLastCommitment` and leaves
-    `lastOpTimestamp`, `programVKey` and `verifier` as they are. Every check the member makes still passes, so the
-    records of any blob the owner commits to are accepted until the last real batch is 30 minutes old (the audit
-    reproduced it with a self-built record against a mock VAPP). The pins do not catch this; only monitoring does.
+  - call `setCelestiaAnchor(height, headerHash, lastCommitment)`, which writes the whole anchor (so cached entries
+    read 0) and leaves `lastOpTimestamp`, `programVKey` and `verifier` as they are. Every check the member makes
+    still passes, so the records of any blob the owner commits to are accepted until the last real batch is 30
+    minutes old (the audit reproduced it with a self-built record against a mock VAPP). The pins do not catch this;
+    only monitoring does.
   - upgrade VAPP: it is an EIP-1967 transparent proxy whose admin (`0x2c53…3781`) the same owner holds, and the
     pins read two getters of whatever implementation runs.
 
@@ -326,13 +329,14 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
 1. One real `transfer_spot` confirms that it re-emits both records; record Derive's fee and minimum.
 2. Roles change to let the fund Safe register a scope-12 session key (refused today, checked by simulation).
 3. **Blocks acceptance.** Ask Derive whether a batch can advance `maxOpTimestamp` without posting a new blob. VAPP's
-   `_consumeCelestia` does not require `newLastCommitment != prevLastCommitment`. If the guest allows such a batch,
-   each one moves `lastOpTimestamp` forward under the same commitment, so a cached record stays live with no time
-   limit while the account may have traded, and a replay of the same proof re-validates it. No onchain check
-   closes this. Also ask whether the SP1 program binds the blob to the state transition, and to route owner
-   functions through the timelock. Ask when `setCelestiaAnchor` is used in production. Also ask for a share-proof
-   endpoint for the newest batch: it adds no trust (the adapter checks every proof against Ethereum) and removes the
-   dependency on public Celestia nodes.
+   `_consumeCelestia` raises the Celestia height at every batch but does not require
+   `newLastCommitment != prevLastCommitment`. The epoch hashes the height, so a cached record reads 0 at such a batch.
+   Its proof still verifies against the unchanged commitment, though: if the guest allows such a batch, a
+   `SUBMITTER_ROLE` replay of the same proof is accepted under the new epoch, with `lastOpTimestamp` moved forward,
+   while the account may have traded. No onchain check closes that replay. Also ask whether the SP1 program binds
+   the blob to the state transition, and to route owner functions through the timelock. Ask when
+   `setCelestiaAnchor` is used in production. Also ask for a share-proof endpoint for the newest batch: it adds no
+   trust (the adapter checks every proof against Ethereum) and removes the dependency on public Celestia nodes.
 4. Ask Derive to confirm in writing that a subaccount's losses never reach another subaccount of the same owner
    (the per-subaccount equity rule rests on it), and that `margin_watch` `subaccount_value` (cash at 1, collateral at
    the spot index, options at the mark) is the account's equity, with borrow interest accruing outside the record.

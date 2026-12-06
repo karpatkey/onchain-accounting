@@ -15,12 +15,14 @@ import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRe
 import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 import {IAttestedBalanceAdapter} from "src/balances/IAttestedBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
 
 /// @notice Forged and malformed proofs the adapter must refuse: shares spliced from two blobs or two batches, a blob
 ///         under another namespace, a proof against the previous commitment, an owner one bit off, a record cut at
 ///         every byte, repeated or descending ids, a replay after the next batch, feed items stale, late, one-signer,
 ///         unknown-signer or malleated, every limit plus one, and tree paths with a node added or dropped. Each test
-///         asserts the refusal and its exact error, so a refusal for another reason does not pass. Refusal lines of
+///         asserts the refusal and its exact error, so a refusal for another reason does not pass. A batch that posts
+///         no blob stales a cached entry, and a replay after it is accepted (ADR 0031's residual). Refusal lines of
 ///         CelestiaShareProof (WrongNamespace, IndexOutOfRange, BadShareSize, BadNmtDepth, BadNodeSize, BadRfcPath),
 ///         DeriveRecord.Truncated and the share/subaccount limits had no test before.
 /// @dev Inherits the adapter's test contract for its fixtures, so its tests run again here.
@@ -74,8 +76,8 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
             recs[i] = _rec(100 + i, bob, DERIVE_A, bal);
         }
         b = DeriveBlobBuilder.build(recs);
-        while (b.ends[k] <= DeriveBlobBuilder.FIRST_DATA) ++k;
-        require(b.starts[k] < DeriveBlobBuilder.FIRST_DATA, "fixture: record straddles shares 0 and 1");
+        while (b.ends[k] <= CelestiaShareProof.FIRST_DATA) ++k;
+        require(b.starts[k] < CelestiaShareProof.FIRST_DATA, "fixture: record straddles shares 0 and 1");
         recs[k].owner = alice;
         b = DeriveBlobBuilder.build(recs);
         vapp.setCommitment(b.commitment);
@@ -108,7 +110,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
 
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = live.proof(k, 100 + k, false);
         assertEq(p.shares.length, 2);
-        bytes4 ip = DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector;
+        bytes4 ip = IDeriveRecordProofs.InvalidShareProof.selector;
 
         // [live 0, other 1]
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p1 = live.proof(k, 100 + k, false);
@@ -140,7 +142,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
     ///      [0,2], [1,0], [0,0], [0,1,1]. Refused by the contiguity rule.
     function test_forged_a2_sharesNotConsecutive() public {
         (DeriveBlobBuilder.Blob memory b, uint256 k) = _straddle(7e12);
-        bytes4 nc = DeriveCelestiaAttestedBalanceAdapter.SharesNotContiguous.selector;
+        bytes4 nc = IDeriveRecordProofs.SharesNotContiguous.selector;
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(k, 100 + k, false);
 
         p.shares[1] = b.shareProof(2);
@@ -224,7 +226,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         _refused(
             alice,
             forged.payload(forged.proofAt(100, honest.starts[0], honest.ends[0] + 12, honest.starts[0], false, 0)),
-            DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector,
+            IDeriveRecordProofs.InvalidShareProof.selector,
             "tree hashed under another namespace"
         );
     }
@@ -237,7 +239,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         DeriveBlobBuilder.Blob memory n = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
         DeriveBlobBuilder.Blob memory n1 = _blob(_rec(100, alice, DERIVE_A, 1e12), _rec(101, bob, DERIVE_A, 1e12));
         vapp.setCommitment(n1.commitment);
-        bytes4 ip = DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector;
+        bytes4 ip = IDeriveRecordProofs.InvalidShareProof.selector;
 
         _refused(alice, n.payload(n.proof(0, 100, false)), ip, "all from the previous batch");
         _refused(alice, _enc(n1.shareProof(0), _ps(n.proof(0, 100, false))), ip, "first from newest, record from old");
@@ -275,10 +277,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         // honest framing of record 0 is by record 1's head; pointing the offset at record 1 decodes bob's record
         p.recordOffset = b.starts[1] - 0; // the same share 0 payload offset (share 0 holds both)
         _refused(
-            alice,
-            b.payload(p),
-            DeriveCelestiaAttestedBalanceAdapter.WrongSubaccount.selector,
-            "offset at record 101 while claiming 100"
+            alice, b.payload(p), IDeriveRecordProofs.WrongSubaccount.selector, "offset at record 101 while claiming 100"
         );
         // claim 101 for alice (bob's record at that offset): ids match, owner does not
         p.subaccountId = 101;
@@ -292,9 +291,10 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
 
     // ──────────────────────────────────────────────────────────────── (e) truncation
 
-    /// @dev A record laid out so the share boundary (position 478 of the blob data) falls `j` bytes into it, the
-    ///      shares after the first withheld: every cut inside the record is refused; so is a cut exactly at its end
-    ///      when it must be framed by a following head. Sweeps every `j` through collateral, options and tail.
+    /// @dev A record laid out so the share boundary (blob data offset `CelestiaShareProof.FIRST_DATA`) falls `j` bytes
+    ///      into it, the shares after the first withheld: every cut inside the record is refused; so is a cut exactly
+    ///      at its end when it must be framed by a following head. Sweeps every `j` through collateral, options and
+    ///      tail.
     function _cutBlob(uint256 j, address owner)
         internal
         returns (ForgedBlob.Blob memory b, uint256 start, uint256 end)
@@ -312,7 +312,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         bytes memory rec = ForgedBlob.record(r);
         end = rec.length;
         require(j <= rec.length, "j");
-        uint256 pad = ForgedBlob.FIRST_DATA - j;
+        uint256 pad = CelestiaShareProof.FIRST_DATA - j;
         // [zero padding][record][next record head 301][next section]
         bytes memory next = ForgedBlob.record(_next(301));
         b = ForgedBlob.fromData(
@@ -352,7 +352,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         r.owner = alice;
         bytes memory pr = ForgedBlob.record(prev);
         bytes memory rr = ForgedBlob.record(r);
-        uint256 pad = ForgedBlob.FIRST_DATA - pr.length - rr.length;
+        uint256 pad = CelestiaShareProof.FIRST_DATA - pr.length - rr.length;
         bytes memory data = abi.encodePacked(
             new bytes(pad), pr, rr, ForgedBlob.record(_next(301)), uint8(0x35), uint8(2), address(0x1234)
         );
@@ -378,7 +378,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
     function test_forged_e3_offsetPastData() public {
         DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(0, 100, false);
-        p.recordOffset = 482; // one share of payload (478 in share 0 + 4 beyond)
+        p.recordOffset = CelestiaShareProof.FIRST_DATA + 4; // 4 bytes past the payload of the proof's only share
         _refused(alice, b.payload(p), DeriveRecord.Truncated.selector, "offset at/after the end of the data");
         p.recordOffset = type(uint256).max / 2;
         _refused(alice, b.payload(p), DeriveRecord.Truncated.selector, "offset far past the data");
@@ -436,9 +436,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         assertEq(a.length, 0);
         assertEq(amts.length, 0);
 
-        _refused(
-            alice, old, DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector, "replay of the old payload"
-        );
+        _refused(alice, old, IDeriveRecordProofs.InvalidShareProof.selector, "replay of the old payload");
 
         // permissionless clear of the stale entry works, and the entry list empties
         vm.prank(address(0xBAD));
@@ -448,6 +446,39 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         _submit(alice, n1.payload(n1.proof(0, 100, false)));
         (amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
         assertEq(amount, 1 ether);
+    }
+
+    /// @dev A batch that posts no blob leaves VAPP's commitment as it was but raises its Celestia height, which the
+    ///      epoch hashes, so the cached entry reads 0.
+    function test_forged_g2_blobLessBatchStalesEntry() public {
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
+        _submit(alice, b.payload(b.proof(0, 100, false)));
+        assertTrue(adapter.isAttestationLive(alice, address(tokenA)));
+
+        vapp.advanceHeight();
+        assertEq(vapp.celestiaLastCommitment(), b.commitment, "fixture: the commitment is unchanged");
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 0, "read 0 after a blob-less batch");
+        assertEq(adapter.getAdapterPositions(alice, address(0)).length, 0, "no legs after a blob-less batch");
+        assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
+    }
+
+    /// @dev The residual of ADR 0031, Before acceptance 3: after a blob-less batch the old shares still prove
+    ///      against the unchanged commitment, so a submitter's replay of the same payload is accepted under the new
+    ///      epoch.
+    function test_forged_g3_replayAfterBlobLessBatchAccepted() public {
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
+        bytes memory old = b.payload(b.proof(0, 100, false));
+        _submit(alice, old);
+        vapp.advanceHeight();
+
+        _submit(alice, old);
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 7 ether, "the replay is accepted");
+        assertTrue(adapter.isAttestationLive(alice, address(tokenA)));
+        (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
+        (, bytes32 epoch,) = adapter.attestations(alice, address(tokenA));
+        assertEq(epoch, keccak256(abi.encode(height, headerHash, commitment)), "cached under the new anchor");
     }
 
     // ──────────────────────────────────────────────────────────────── (h) feeds beyond the PR's tests
@@ -693,7 +724,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         // a subaccount proof with zero shares
         p = b.proof(0, 100, false);
         p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](0);
-        _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.NoShares.selector, "zero shares");
+        _refused(alice, b.payload(p), IDeriveRecordProofs.NoShares.selector, "zero shares");
     }
 
     function test_forged_s2_limitsPlusOne() public {
@@ -720,7 +751,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
                 p.shares[i].index = i;
             }
             if (n == maxShares + 2) {
-                _refused(alice, b.payload(p), DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, "34 shares");
+                _refused(alice, b.payload(p), IDeriveRecordProofs.TooManyShares.selector, "34 shares");
             } else {
                 _refused(alice, b.payload(p), CelestiaShareProof.IndexOutOfRange.selector, "33 forged shares");
             }
@@ -749,9 +780,9 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         uint256 end2 = two.ends[1];
         for (n = 2;; ++n) {
             uint256 last = end2 + 31 * (n - 2) - 1; // last byte the proof covers
-            uint256 lastShare = last < DeriveBlobBuilder.FIRST_DATA
+            uint256 lastShare = last < CelestiaShareProof.FIRST_DATA
                 ? 0
-                : 1 + (last - DeriveBlobBuilder.FIRST_DATA) / DeriveBlobBuilder.CONT_DATA;
+                : 1 + (last - CelestiaShareProof.FIRST_DATA) / CelestiaShareProof.CONT_DATA;
             if (lastShare + 1 >= want) break;
         }
     }
@@ -766,13 +797,13 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         DeriveBlobBuilder.Blob memory b = _framedByPrevious(n33);
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(1, 101, true);
         assertEq(p.shares.length, 33, "fixture: 33 shares");
-        assertLt(p.recordOffset, DeriveBlobBuilder.FIRST_DATA, "fixture: the record starts in the first share");
+        assertLt(p.recordOffset, CelestiaShareProof.FIRST_DATA, "fixture: the record starts in the first share");
         bytes memory refused = b.payload(p);
 
         b = _framedByPrevious(_rowsForFramedShares(32));
         p = b.proof(1, 101, true);
         assertEq(p.shares.length, 32, "fixture: 32 shares");
-        assertLt(p.recordOffset, DeriveBlobBuilder.FIRST_DATA, "fixture: the record starts in the first share");
+        assertLt(p.recordOffset, CelestiaShareProof.FIRST_DATA, "fixture: the record starts in the first share");
         bytes memory accepted = b.payload(p);
         vm.resumeGasMetering();
 
@@ -782,9 +813,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         assertEq(amount, 2 ether, "32 shares accepted");
 
         _framedByPrevious(n33); // back to the 33-share blob's commitment
-        _expectSubmitRevert(
-            alice, refused, abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 101, 33)
-        );
+        _expectSubmitRevert(alice, refused, abi.encodeWithSelector(IDeriveRecordProofs.TooManyShares.selector, 101, 33));
     }
 
     function test_forged_s3_shareLengthNot512() public {

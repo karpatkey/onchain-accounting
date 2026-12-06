@@ -5,6 +5,7 @@ import {
     DeriveCelestiaAttestedBalanceAdapter
 } from "src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol";
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
+import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 
 /// @notice (variant of DeriveBlobBuilder for forged inputs: namespace is a parameter, raw data blobs and free-form proofs)
 ///         Builds small synthetic Derive blobs and their Celestia share proofs, so unit tests can exercise every
@@ -16,8 +17,6 @@ import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/I
 ///      the hashing.
 library ForgedBlob {
     bytes29 internal constant NS = bytes29(hex"0000000000000000000000000000000000000046023b2bfb8ba6dc6fdc");
-    uint256 internal constant FIRST_DATA = 512 - 34;
-    uint256 internal constant CONT_DATA = 512 - 30;
 
     struct Coll {
         address asset;
@@ -139,9 +138,9 @@ library ForgedBlob {
         uint256 s0 = _shareOf(from);
         uint256 s1 = _shareOf(to - 1);
         p.subaccountId = id;
-        p.recordOffset = recStart - _dataStart(s0);
+        p.recordOffset = recStart - CelestiaShareProof.dataOffsetOf(s0);
         p.usePrevious = usePrevious;
-        p.prevOffset = usePrevious ? prevStart - _dataStart(s0) : 0;
+        p.prevOffset = usePrevious ? prevStart - CelestiaShareProof.dataOffsetOf(s0) : 0;
         p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](s1 - s0 + 1);
         for (uint256 i = s0; i <= s1; ++i) {
             p.shares[i - s0] = shareProof(b, i);
@@ -149,7 +148,7 @@ library ForgedBlob {
     }
 
     function dataStart(uint256 shareIdx) internal pure returns (uint256) {
-        return _dataStart(shareIdx);
+        return CelestiaShareProof.dataOffsetOf(shareIdx);
     }
 
     function shareOf(uint256 pos) internal pure returns (uint256) {
@@ -171,9 +170,9 @@ library ForgedBlob {
         uint256 s1 = _shareOf(to - 1);
 
         p.subaccountId = id;
-        p.recordOffset = b.starts[k] - _dataStart(s0);
+        p.recordOffset = b.starts[k] - CelestiaShareProof.dataOffsetOf(s0);
         p.usePrevious = usePrevious;
-        p.prevOffset = usePrevious ? b.starts[k - 1] - _dataStart(s0) : 0;
+        p.prevOffset = usePrevious ? b.starts[k - 1] - CelestiaShareProof.dataOffsetOf(s0) : 0;
         p.shares = new DeriveCelestiaAttestedBalanceAdapter.ShareProof[](s1 - s0 + 1);
         for (uint256 i = s0; i <= s1; ++i) {
             p.shares[i - s0] = shareProof(b, i);
@@ -232,13 +231,16 @@ library ForgedBlob {
     // ─────────────────────────────────────────────────────────────── internals
 
     function _shares(bytes memory data, bytes29 ns) private pure returns (bytes[] memory out) {
-        uint256 n = data.length <= FIRST_DATA ? 1 : 1 + (data.length - FIRST_DATA + CONT_DATA - 1) / CONT_DATA;
+        uint256 n = data.length <= CelestiaShareProof.FIRST_DATA
+            ? 1
+            : 1 + (data.length - CelestiaShareProof.FIRST_DATA + CelestiaShareProof.CONT_DATA - 1)
+                / CelestiaShareProof.CONT_DATA;
         out = new bytes[](n);
         uint256 off;
         for (uint256 i; i < n; ++i) {
             bytes memory head =
                 i == 0 ? abi.encodePacked(ns, uint8(1), uint32(data.length)) : abi.encodePacked(ns, uint8(0));
-            uint256 room = 512 - head.length;
+            uint256 room = CelestiaShareProof.SHARE_SIZE - head.length;
             bytes memory chunk = new bytes(room);
             for (uint256 j; j < room && off < data.length; ++j) {
                 chunk[j] = data[off++];
@@ -298,12 +300,11 @@ library ForgedBlob {
         return at + 1;
     }
 
-    function _dataStart(uint256 i) private pure returns (uint256) {
-        return i == 0 ? 0 : FIRST_DATA + (i - 1) * CONT_DATA;
-    }
-
     function _shareOf(uint256 p) private pure returns (uint256) {
-        return p < FIRST_DATA ? 0 : 1 + (p - FIRST_DATA) / CONT_DATA;
+        return
+            p < CelestiaShareProof.FIRST_DATA
+                ? 0
+                : 1 + (p - CelestiaShareProof.FIRST_DATA) / CelestiaShareProof.CONT_DATA;
     }
 
     function _le(uint256 v, uint256 n) private pure returns (bytes memory out) {

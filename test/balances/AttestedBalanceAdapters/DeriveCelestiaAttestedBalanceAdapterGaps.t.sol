@@ -11,6 +11,7 @@ import {
 import {IDeriveOptionPricer} from "src/balances/AttestedBalanceAdapters/derive/IDeriveOptionPricer.sol";
 import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/CelestiaShareProof.sol";
 import {Mock_ERC20} from "test/mocks/tokens.sol";
+import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
 
 /// @notice Guards for lines of the Derive contracts that none of the adapter's own tests pins. Each test below
 ///         passes on the code as it is and fails when one named line is changed by one character or condition (a
@@ -35,7 +36,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         first.share[500] = bytes1(uint8(first.share[500]) ^ 0x01); // padding area after the data
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory ps = _ps1(b.proof(0, 100, false));
         bytes memory feeds = abi.encode(DeriveBlobBuilder.noFeeds());
-        vm.expectRevert(DeriveCelestiaAttestedBalanceAdapter.InvalidShareProof.selector);
+        vm.expectRevert(IDeriveRecordProofs.InvalidShareProof.selector);
         vm.prank(keeper);
         adapter.submitSubaccounts(alice, first, ps, feeds);
     }
@@ -52,9 +53,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         two[1] = b.shareProof(0);
         p.shares = two;
         _expectSubmitRevert(
-            alice,
-            b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.SharesNotContiguous.selector, 100)
+            alice, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.SharesNotContiguous.selector, 100)
         );
     }
 
@@ -70,9 +69,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         two[1] = b.shareProof(2);
         p.shares = two;
         _expectSubmitRevert(
-            bob,
-            b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.SharesNotContiguous.selector, 100)
+            bob, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.SharesNotContiguous.selector, 100)
         );
     }
 
@@ -90,9 +87,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         vapp.setCommitment(b.commitment);
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(2, 102, true);
         p.prevOffset = b.starts[0]; // record 100: id below 102, but it ends where 101 starts, not where 102 starts
-        _expectSubmitRevert(
-            alice, b.payload(p), abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.BadBoundary.selector, 102)
-        );
+        _expectSubmitRevert(alice, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.BadBoundary.selector, 102));
     }
 
     /// @dev Kills M033 (previous-record framing: id order not compared). The previous record must have a lower id.
@@ -105,7 +100,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         _expectSubmitRevert(
             alice,
             b.payload(b.proof(1, 100, true)),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.BadBoundary.selector, 100)
+            abi.encodeWithSelector(IDeriveRecordProofs.BadBoundary.selector, 100)
         );
     }
 
@@ -119,7 +114,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         _expectSubmitRevert(
             alice,
             b.payload(b.proof(1, 100, true)),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.BadBoundary.selector, 100)
+            abi.encodeWithSelector(IDeriveRecordProofs.BadBoundary.selector, 100)
         );
     }
 
@@ -284,10 +279,9 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
 
     /// @dev The blob share holding data byte `pos`.
     function _shareAt(uint256 pos) internal pure returns (uint256) {
-        return
-            pos < DeriveBlobBuilder.FIRST_DATA
-                ? 0
-                : 1 + (pos - DeriveBlobBuilder.FIRST_DATA) / DeriveBlobBuilder.CONT_DATA;
+        return pos < CelestiaShareProof.FIRST_DATA
+            ? 0
+            : 1 + (pos - CelestiaShareProof.FIRST_DATA) / CelestiaShareProof.CONT_DATA;
     }
 
     /// @dev The first `n` of `shares`.
@@ -322,16 +316,14 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
 
         // own span of 33 shares: against the commitment of the 33-share blob
         _bigRecordBlob(n33);
-        _expectSubmitRevert(
-            alice, refused, abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, 33)
-        );
+        _expectSubmitRevert(alice, refused, abi.encodeWithSelector(IDeriveRecordProofs.TooManyShares.selector, 100, 33));
     }
 
     /// @dev A record first in its section has no previous record to frame by. When its own 32 shares end exactly on
     ///      a share boundary, the next record's head is in a 33rd share, and the proof carrying it is accepted.
     function test_ownThirtyTwoSharesEndingOnABoundaryFramedByTheNextHead() public {
         vm.pauseGasMetering();
-        uint256 boundary = DeriveBlobBuilder.FIRST_DATA + 31 * DeriveBlobBuilder.CONT_DATA; // share 31's payload end
+        uint256 boundary = CelestiaShareProof.FIRST_DATA + 31 * CelestiaShareProof.CONT_DATA; // share 31's payload end
         // Baseline at 251 rows: from there on the row count's varint is 3 bytes, so the end grows by 31 per row.
         uint256 end251 = _bigRecordBlob(251).ends[0];
         assertEq((boundary - end251) % 31, 0, "fixture: 31-byte rows reach the boundary");
@@ -368,9 +360,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
             p.shares[i] = b.shareProof(i);
         }
         _expectSubmitRevert(
-            alice,
-            b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.TooManyShares.selector, 100, 3)
+            alice, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.TooManyShares.selector, 100, 3)
         );
 
         p.shares = _firstShares(p.shares, 2); // one share past: accepted
@@ -418,15 +408,14 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
             p.shares[i] = b.shareProof(0);
             p.shares[i].index = i;
         }
-        // 478 payload bytes in blob share 0, 482 in each after it: share `cap` starts at 478 + 482 * (cap - 1)
-        uint256 shareCapStart = 478 + 482 * (cap - 1);
+        uint256 shareCapStart = CelestiaShareProof.dataOffsetOf(cap);
 
         // the record starts one byte into share `cap`: the previous record touches cap + 1 shares
         p.recordOffset = shareCapStart + 1;
         _expectSubmitRevert(
             alice,
             b.payload(p),
-            abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.PreviousRecordTooLarge.selector, 100, cap + 1)
+            abi.encodeWithSelector(IDeriveRecordProofs.PreviousRecordTooLarge.selector, 100, cap + 1)
         );
 
         // exactly `cap` shares: the record starts at share `cap`'s first byte, or on the last byte of share cap - 1
@@ -446,10 +435,8 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
     function test_previousRecordMustStartInFirstShare() public {
         DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 1e12), _rec(101, bob, DERIVE_A, 1e12));
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof memory p = b.proof(1, 101, true);
-        p.prevOffset += 478;
-        _expectSubmitRevert(
-            bob, b.payload(p), abi.encodeWithSelector(DeriveCelestiaAttestedBalanceAdapter.BadBoundary.selector, 101)
-        );
+        p.prevOffset += CelestiaShareProof.FIRST_DATA;
+        _expectSubmitRevert(bob, b.payload(p), abi.encodeWithSelector(IDeriveRecordProofs.BadBoundary.selector, 101));
     }
 
     // ───────────────────────────────────────────────────────────── equity rule

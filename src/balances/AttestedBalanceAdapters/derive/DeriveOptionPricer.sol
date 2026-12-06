@@ -2,7 +2,10 @@
 pragma solidity ^0.8;
 
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {SignedMath} from "@openzeppelin/contracts/utils/math/SignedMath.sol";
 
 import {DeriveOptionMath} from "src/balances/AttestedBalanceAdapters/derive/DeriveOptionMath.sol";
 import {DeriveRecord} from "src/balances/AttestedBalanceAdapters/derive/DeriveRecord.sol";
@@ -158,11 +161,6 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
     }
 
     /// @inheritdoc IDeriveOptionPricer
-    function isMarket(address optionAsset) external view returns (bool) {
-        return marketOf[optionAsset].optionAsset != address(0);
-    }
-
-    /// @inheritdoc IDeriveOptionPricer
     function isSpotAsset(address collateralAsset) external view returns (bool) {
         return spotMarketOf[collateralAsset] != address(0);
     }
@@ -179,11 +177,11 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
             DeriveRecord.Option calldata o = options[k];
             if (o.amount == 0) continue;
             if (marketOf[o.asset].optionAsset == address(0)) revert UnmappedOption(o.asset);
-            uint256 mag = o.amount > 0 ? uint256(o.amount) : uint256(-o.amount);
-            uint256 num = mag * _optionPrice18(o.asset, o.subId, o.amount < 0, fb);
-            // `num` fits in uint256 (checked multiply), so num / 1e18 + 1 < 2^255 and the casts cannot wrap.
-            // forge-lint: disable-next-line(unsafe-typecast)
-            out[k] = o.amount > 0 ? int256(num / 1e18) : -int256((num + 1e18 - 1) / 1e18);
+            uint256 price = _optionPrice18(o.asset, o.subId, o.amount < 0, fb);
+            uint256 value = Math.mulDiv(
+                SignedMath.abs(o.amount), price, 1e18, o.amount > 0 ? Math.Rounding.Floor : Math.Rounding.Ceil
+            );
+            out[k] = o.amount > 0 ? SafeCast.toInt256(value) : -SafeCast.toInt256(value);
         }
         spots = new uint256[](spotAssets.length);
         for (uint256 k; k < spotAssets.length; ++k) {
@@ -350,7 +348,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         if (timestamp > block.timestamp) revert FeedFromFuture(timestamp);
         bytes32 structHash = keccak256(abi.encode(_FEED_TYPEHASH, keccak256(data), deadline, timestamp));
         bytes32 domain = keccak256(abi.encode(_DOMAIN_TYPEHASH, nameHash, _VERSION_HASH, _DERIVE_CHAIN_ID, feed));
-        bytes32 digest = keccak256(abi.encodePacked(hex"1901", domain, structHash));
+        bytes32 digest = MessageHashUtils.toTypedDataHash(domain, structHash);
 
         uint256 want = _signers.length;
         if (sigs.length != want) revert FeedSignatureCount(sigs.length, want);

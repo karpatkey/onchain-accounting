@@ -158,11 +158,9 @@ library CelestiaShareProof {
             if (sn == 0) revert BadRfcPath();
             if (fn & 1 == 1 || fn == sn) {
                 r = sha256(abi.encodePacked(bytes1(0x01), path[i], r));
-                if (fn & 1 == 0) {
-                    while (fn & 1 == 0 && fn != 0) {
-                        fn >>= 1;
-                        sn >>= 1;
-                    }
+                while (fn & 1 == 0 && fn != 0) {
+                    fn >>= 1;
+                    sn >>= 1;
                 }
             } else {
                 r = sha256(abi.encodePacked(bytes1(0x01), r, path[i]));

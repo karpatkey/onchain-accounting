@@ -114,9 +114,10 @@ admin-injected amounts, no upgrade path.
   [ADR 0007](../../../docs/decisions/0007-merkl-trust-minimized-cache.md). Off-chain feeder: the kpk-agents
   `SubmitMerklProofs` automation. Implements the family's cache-free `previewPositions(account, bytes)` (decoding
   `bytes` to `Allocation[]`) — see below.
-- **`DeriveCelestiaAttestedBalanceAdapter`** — collateral and options of a fund's Derive v3 subaccounts. Epoch =
-  `VerifiableApp.celestiaLastCommitment()`, the Celestia share commitment of the newest Derive batch blob. A submit
-  (`submitSubaccounts(account, firstShare, SubaccountProof[], bytes feeds)` or
+- **`DeriveCelestiaAttestedBalanceAdapter`** — collateral and options of a fund's Derive v3 subaccounts. Epoch = the
+  hash of `VerifiableApp.getCelestiaAnchor()`: the Celestia height, which every batch raises, its header hash, and
+  `celestiaLastCommitment()`, the share commitment of the newest Derive batch blob, which every proof is checked
+  against. A submit (`submitSubaccounts(account, firstShare, SubaccountProof[], bytes feeds)` or
   `submit(account, abi.encode(firstShare, SubaccountProof[], feeds))`) proves the blob's share 0, which fixes the
   share count and so the tree shape, then the shares holding each subaccount record at their blob indices
   (`derive/CelestiaShareProof.sol`), decodes the record (`derive/DeriveRecord.sol`, reverse-engineered format) and
@@ -143,9 +144,10 @@ admin-injected amounts, no upgrade path.
   is removed (`AttestationDropped`), not cached as a live 0: a submit replaces the account's whole Derive figure, so
   every subaccount that holds value must be in the same submit (8 at most).
   One `Collateral` leg per token. The proof binds the bytes Derive posted to Celestia, not `stateRoot()`; option
-  values rest on Derive's feed signers. Entries read 0 after the next batch (about 10 minutes), once the batch is
-  older than 30 minutes by VAPP's proven `lastOpTimestamp` (the same bound refuses submits, so a replay cannot
-  revive a stalled batch), or after a program rotation. Constructors: adapter
+  values rest on Derive's feed signers. Entries read 0 after the next batch (about 10 minutes), blob or not, once the
+  batch is older than 30 minutes by VAPP's proven `lastOpTimestamp` (the same bound refuses submits, so a replay
+  cannot revive a stalled batch), or after a program rotation. A batch without a blob leaves the commitment as it
+  was, so the same proof can be submitted again (ADR 0031, Before acceptance 3). Constructors: adapter
   `(vapp, navCalculator, admin, pinnedVKey, pinnedVerifier, deriveAssets[], tokens[], cashAsset, pricer)` (pricer
   zero = records with options or debt refused); pricer
   `(OptionMarket[] markets, address[] signers, CollateralSpot[] collateralSpots)`. Proof builder:

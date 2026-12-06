@@ -356,8 +356,10 @@ def data_start(i):
     return 0 if i == 0 else FIRST_DATA + (i - 1) * CONT_DATA
 
 
-def share_of(p):
-    return 0 if p < FIRST_DATA else 1 + (p - FIRST_DATA) // CONT_DATA
+def share_of(p, head=FIRST_DATA):
+    """Index of the share holding payload byte `p`, counted from a first share holding `head` payload bytes
+    (FIRST_DATA for blob share 0; CONT_DATA when a proof starts at any other share)."""
+    return 0 if p < head else 1 + (p - head) // CONT_DATA
 
 
 class ProofError(ValueError):
@@ -379,9 +381,8 @@ def check_share_caps(sid, k, first_index, record_offset, record_end, use_prev):
     head = FIRST_DATA if first_index == 0 else CONT_DATA  # payload bytes in the proof's first share
     before = 0  # shares wholly before the one the record starts in
     if use_prev:
-        if record_offset >= head:
-            before = 1 + (record_offset - head) // CONT_DATA
-        last = 0 if record_offset <= head else 1 + (record_offset - 1 - head) // CONT_DATA
+        before = share_of(record_offset, head)
+        last = share_of(record_offset - 1, head)  # the previous record's last byte
         if last >= MAX_PREVIOUS_SHARES:
             raise ProofError(f"subaccount {sid}: its previous record spans {last + 1} shares, the reader takes at "
                              f"most {MAX_PREVIOUS_SHARES}")
@@ -389,7 +390,7 @@ def check_share_caps(sid, k, first_index, record_offset, record_end, use_prev):
     if k > before + MAX_SHARES_PER_SUBACCOUNT + 1:
         raise ProofError(f"subaccount {sid}: its proof has {k} shares, the reader takes at most "
                          f"{before + MAX_SHARES_PER_SUBACCOUNT + 1}")
-    own_last = 0 if record_end - 1 < head else 1 + (record_end - 1 - head) // CONT_DATA
+    own_last = share_of(record_end - 1, head)
     if own_last >= before + MAX_SHARES_PER_SUBACCOUNT:
         raise ProofError(f"subaccount {sid}: its record spans {own_last + 1 - before} shares, the reader takes at "
                          f"most {MAX_SHARES_PER_SUBACCOUNT}")
@@ -1052,12 +1053,16 @@ def main():
     def feeds_for(rs):
         return value_fresh(rs, lambda cur: fetch_signed_feeds(a.derive_api, cur), signed)
 
+    proven = {}  # k -> SubaccountProof, or None when it cannot be proven; each proof is built once
+
     def provable(k):
-        try:
-            return prove_record(tree, recs, k)
-        except ProofError as e:
-            print(f"skip {recs[k]['id']}: {e}", file=sys.stderr)
-            return None
+        if k not in proven:
+            try:
+                proven[k] = prove_record(tree, recs, k)
+            except ProofError as e:
+                print(f"skip {recs[k]['id']}: {e}", file=sys.stderr)
+                proven[k] = None
+        return proven[k]
 
     feeds = now = None
     if a.pick_collateral_only:
@@ -1084,7 +1089,7 @@ def main():
     if len(owners) != 1:
         sys.exit(f"subaccounts belong to different owners: {owners}")
     try:
-        proofs = [prove_record(tree, recs, k) for k in ks]  # before any feed is fetched
+        proofs = [proven.get(k) or prove_record(tree, recs, k) for k in ks]  # before any feed is fetched
     except ProofError as e:
         sys.exit(str(e))
 

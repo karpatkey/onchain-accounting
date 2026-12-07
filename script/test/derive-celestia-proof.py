@@ -105,11 +105,12 @@ MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
 MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
 SECONDS_PER_YEAR = 365 * 86400
 # HTTP: each attempt is its own curl process, CURL_TIMEOUT s at most; CURL_BACKOFF s before the second, doubled after,
-# unless a retried status names its Retry-After seconds: those, at most CURL_RETRY_AFTER_CAP s per pause.
+# unless a retried status names its Retry-After seconds: those, when at most CURL_RETRY_AFTER_CAP s; a longer one is
+# raised at once, as a retry sooner fails and the feeds and the pinned block age while it waits.
 CURL_ATTEMPTS = 4
 CURL_TIMEOUT = 120
 CURL_BACKOFF = 1
-CURL_RETRY_AFTER_CAP = 60
+CURL_RETRY_AFTER_CAP = 15
 
 
 # ------------------------------------------------------------------------------------------------ transport
@@ -131,8 +132,8 @@ def _json_error(body):
 def _curl(args):
     """The response body, after up to CURL_ATTEMPTS tries. One curl process per try, so a failed try's body never
     mixes into the next. A transport failure (curl exit: timeout, connect, DNS, truncated body) and HTTP 408, 429 or
-    5xx are retried, after the server's Retry-After when it gives seconds; another 4xx is not, and its JSON error body
-    is returned for the caller to report the provider's message."""
+    5xx are retried, after the server's Retry-After when it gives seconds (more than CURL_RETRY_AFTER_CAP is raised at
+    once); another 4xx is not, and its JSON error body is returned for the caller to report the provider's message."""
     for attempt in range(CURL_ATTEMPTS):
         if attempt:
             time.sleep(pause)
@@ -154,23 +155,38 @@ def _curl(args):
                 return body
             raise TransportError(failure)
         if retry_after.strip().isdigit():  # the HTTP-date form is left to the backoff
-            pause = min(int(retry_after), CURL_RETRY_AFTER_CAP)
+            pause = int(retry_after)
+            if pause > CURL_RETRY_AFTER_CAP:
+                raise TransportError(f"HTTP {status}: retry after {pause} s")
     raise TransportError(f"{failure} ({CURL_ATTEMPTS} attempts)")
 
 
-def eth(url, method, params):
-    out = json.loads(_curl(["-X", "POST", url, "-H", "content-type: application/json",
-                            "-d", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})]))
-    if "error" in out:
-        raise RuntimeError(f"{method}: {out['error']}")
+def _result(args, label):
+    """The `result` of a JSON-RPC answer; RuntimeError(label: the provider's error) when it has none."""
+    out = json.loads(_curl(args))
+    if "result" not in out:
+        raise RuntimeError(f"{label}: {out.get('error')}")
     return out["result"]
+
+
+def eth(url, method, params):
+    return _result(["-X", "POST", url, "-H", "content-type: application/json",
+                    "-d", json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})], method)
 
 
 def celestia_block(url, height):
-    out = json.loads(_curl([f"{url}/block?height={height}"]))
-    if "result" not in out:
-        raise RuntimeError(f"celestia block {height}: {out.get('error')}")
-    return out["result"]
+    """The block at `height`. An answer without a result (a node a block behind) is retried like a failed request:
+    up to CURL_ATTEMPTS tries with the same backoff, then the last error is raised."""
+    for attempt in range(CURL_ATTEMPTS):
+        if attempt:
+            time.sleep(CURL_BACKOFF << (attempt - 1))
+        try:
+            return _result([f"{url}/block?height={height}"], f"celestia block {height}")
+        except TransportError:
+            raise
+        except RuntimeError as e:
+            failure = e
+    raise failure
 
 
 # ------------------------------------------------------------------------------------------------ celestia
@@ -470,11 +486,12 @@ class FeedSpreadError(FeedError):
 
 
 class FeedStaleError(FeedError):
-    """A live item is older than MAX_FEED_AGE: a later fetch can cure it, unless it was stale on arrival."""
+    """Live items older than MAX_FEED_AGE: a later fetch can cure them, unless they were stale on arrival."""
 
-    def __init__(self, currency, timestamp, now):
-        super().__init__(f"{currency}: item from {timestamp} is stale at {now}")
-        self.currency, self.timestamp = currency, timestamp
+    def __init__(self, stale, now):
+        super().__init__(", ".join(f"{cur}: item from {ts}" for cur, ts in sorted(stale.items()))
+                         + f" stale at {now}")
+        self.stale = stale  # currency -> its oldest stale item's timestamp
 
 
 def _check_window(cur, expiry, now):
@@ -496,21 +513,20 @@ def series(sub_id):
 
 
 def fetch_signed_feeds(api, currency):
-    out = json.loads(_curl(["-X", "POST", f"{api}/public/get_latest_signed_feeds", "-H",
-                            "content-type: application/json", "-d", json.dumps({"currency": currency})]))
-    if "result" not in out:
-        raise RuntimeError(f"signed feeds for {currency}: {out.get('error')}")
-    return out["result"]
+    return _result(["-X", "POST", f"{api}/public/get_latest_signed_feeds", "-H", "content-type: application/json",
+                    "-d", json.dumps({"currency": currency})], f"signed feeds for {currency}")
 
 
-def _signed(item, now, live):
+def _signed(item, now, live, stale):
+    """The item as the pricer takes it; a live item older than MAX_FEED_AGE is kept, and recorded in `stale`."""
     signers = [s.lower() for s in item["signatures"]["signers"]]
     if sorted(signers) != sorted(FEED_SIGNERS):
         raise FeedError(f"{item['currency']}: signed by {signers}, the pricer takes {FEED_SIGNERS}")
     if item["deadline"] < now or item["timestamp"] > now:
         raise FeedError(f"{item['currency']}: item outside [timestamp, deadline] at {now}")
     if live and now - item["timestamp"] > MAX_FEED_AGE:
-        raise FeedStaleError(item["currency"], item["timestamp"], now)
+        cur, ts = item["currency"], item["timestamp"]
+        stale[cur] = min(ts, stale.get(cur, ts))
     return {"deadline": item["deadline"], "timestamp": item["timestamp"],
             "signatures": item["signatures"]["signatures"]}
 
@@ -530,13 +546,13 @@ def build_feeds(signed, opts, now, spot_currencies=()):
             raise FeedError(f"option asset {o['asset']} has no configured market")
         cur, expiry = OPTION_MARKETS[o["asset"]], series(o["subId"])[0]
         need.setdefault(cur, set()).add(expiry)
-    feeds = {"spots": [], "expiries": []}
+    feeds, stale = {"spots": [], "expiries": []}, {}
     for cur, expiries in sorted(need.items()):
         f = signed[cur]
         if cur in spot_currencies or any(e > now for e in expiries):
             s = f["spot_data"][cur]
             feeds["spots"].append({"currency": cur, "price": _wad(s["price"]), "confidence": _wad(s["confidence"]),
-                                   **_signed(s, now, True)})
+                                   **_signed(s, now, True, stale)})
         for e in sorted(expiries):
             _check_window(cur, e, now)
             live, k = e > now, str(e)
@@ -548,19 +564,21 @@ def build_feeds(signed, opts, now, spot_currencies=()):
             entry = {"currency": cur, "forward": {
                 "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
                 "latest": str(int(Decimal(fw["spot_aggregate_latest"]))), "fwdDiff": _wad(fw["fwd_diff"]),
-                "confidence": _wad(fw["confidence"]), **_signed(fw, now, live)}}
+                "confidence": _wad(fw["confidence"]), **_signed(fw, now, live, stale)}}
             if live:
                 rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
                 if rt is None or vo is None:
                     raise FeedError(f"{cur} {e}: no signed rate or vol item")
                 v = vo["vol_data"]
                 entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
-                                 **_signed(rt, now, True)}
+                                 **_signed(rt, now, True, stale)}
                 entry["vol"] = {"expiry": e, "a": _wad(v["SVI_a"]), "b": _wad(v["SVI_b"]), "rho": _wad(v["SVI_rho"]),
                                 "m": _wad(v["SVI_m"]), "sigma": _wad(v["SVI_sigma"]), "sviFwd": _wad(v["SVI_fwd"]),
                                 "refTau": _wad(v["SVI_refTau"]), "confidence": _wad(vo["confidence"]),
-                                **_signed(vo, now, True)}
+                                **_signed(vo, now, True, stale)}
             feeds["expiries"].append(entry)
+    if stale:
+        raise FeedStaleError(stale, now)
     spot_ts = {s["currency"]: s["timestamp"] for s in feeds["spots"]}
     for entry in feeds["expiries"]:
         if entry["forward"]["expiry"] <= now:
@@ -751,29 +769,31 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
     """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
 
     On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later, up to FEED_ATTEMPTS fetches
-    in all. On FeedStaleError they are fetched again once, at once: an item ages in the cache, and while the currencies
-    after it are fetched. An item already stale when its response arrived is raised, as Derive's feed is stuck. `now`
-    is read after each round, so the items are judged at the time they are valued.
+    in all. On FeedStaleError the currencies with a stale item are fetched again once, at once: an item ages in the
+    cache, and while the currencies after it are fetched. Only those, as fetching a slow one again would age the
+    others again. An item already stale when its response arrived is raised, as Derive's feed is stuck. `now` is read
+    after each round, so the items are judged at the time they are valued.
     """
     curs = sorted(feed_currencies(recs))
     arrived = {}  # currency -> when this call's latest response for it arrived; none for a cached one
     refetched = False
+    fetching = [cur for cur in curs if cur not in signed]
     for attempt in range(FEED_ATTEMPTS):
-        for cur in curs:
-            if attempt or cur not in signed:
-                signed[cur] = fetch(cur)
-                arrived[cur] = int(clock())
+        for cur in fetching:
+            signed[cur] = fetch(cur)
+            arrived[cur] = int(clock())
         now = int(clock())
         try:
             return (*value_with_feeds(recs, signed, now), now)
         except FeedStaleError as e:
             if (refetched or attempt == FEED_ATTEMPTS - 1
-                    or arrived.get(e.currency, e.timestamp) - e.timestamp > MAX_FEED_AGE):
+                    or any(arrived.get(cur, ts) - ts > MAX_FEED_AGE for cur, ts in e.stale.items())):
                 raise
-            refetched = True
+            refetched, fetching = True, sorted(e.stale)
         except FeedSpreadError:
             if attempt == FEED_ATTEMPTS - 1:
                 raise
+            fetching = curs
             sleep(FEED_RETRY_PAUSE)
 
 

@@ -31,6 +31,7 @@ p = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(p)
 
 ETH = "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4"
+BTC = "0xd0711b9ebe84b778483709cde62bacfdbae13623"
 HYPE = "0x7344bf2afff9afcd6d024865fc0ca53bf03464d9"
 USDC_TOKEN = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 HYPE_TOKEN = "0x0762365e088Fb8D285b295d782BB7b23690713e2"
@@ -369,11 +370,7 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(p.option_value12(long_, f, self.now), p.option_value12(long_, at_zero, self.now))
 
     def stale(self):
-        stale = copy.deepcopy(self.signed["HYPE"])
-        stale["spot_data"]["HYPE"]["timestamp"] -= p.MAX_FEED_AGE + 1
-        for kind in ("fwd_data", "rate_data", "vol_data"):
-            stale[kind]["HYPE"][str(self.LIVE)]["timestamp"] -= p.MAX_FEED_AGE + 1
-        return stale
+        return self.as_currency("HYPE", -(p.MAX_FEED_AGE + 1))
 
     def test_stale_cached_currency_fetched_again_once(self):
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
@@ -420,7 +417,8 @@ class BuildFeedsTest(unittest.TestCase):
         return out
 
     def test_item_aged_by_a_slow_fetch_fetched_again_once(self):
-        # ETH arrives fresh; HYPE's fetch then outlasts MAX_FEED_AGE, so ETH's items are stale once both are in.
+        # ETH arrives fresh; HYPE's every fetch then outlasts MAX_FEED_AGE, so ETH's items are stale once both are in:
+        # only ETH is fetched again, as fetching HYPE again would age it again.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
                "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
         slow = p.MAX_FEED_AGE + 1
@@ -428,14 +426,29 @@ class BuildFeedsTest(unittest.TestCase):
 
         def fetch(cur):
             fetched.append(cur)
-            if fetched == ["ETH", "HYPE"]:
+            if cur == "HYPE":
                 t[0] += slow
             return self.as_currency(cur, t[0] - self.now)
         feeds, _, now = p.value_fresh([rec], fetch, {}, clock=lambda: t[0], sleep=sleeps.append)
-        self.assertEqual(fetched, ["ETH", "HYPE", "ETH", "HYPE"])
+        self.assertEqual(fetched, ["ETH", "HYPE", "ETH"])
         self.assertEqual(now, self.now + slow)
         self.assertEqual([s["timestamp"] for s in feeds["spots"]],
                          [self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"] + slow] * 2)
+        self.assertEqual(sleeps, [])
+
+    def test_only_the_stale_currencies_fetched_again(self):
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
+               "options": [dict(self.opt(self.LIVE), asset=a) for a in (BTC, ETH, HYPE)]}
+        cached = {"BTC": self.as_currency("BTC", 0), "ETH": self.as_currency("ETH", -(p.MAX_FEED_AGE + 1)),
+                  "HYPE": self.stale()}
+        fetched, sleeps = [], []
+
+        def fetch(cur):
+            fetched.append(cur)
+            return self.as_currency(cur, 0)
+        feeds, _, _ = p.value_fresh([rec], fetch, cached, clock=lambda: self.now, sleep=sleeps.append)
+        self.assertEqual(fetched, ["ETH", "HYPE"])
+        self.assertEqual([s["currency"] for s in feeds["spots"]], ["BTC", "ETH", "HYPE"])
         self.assertEqual(sleeps, [])
 
     def test_incoherent_response_fetched_again(self):
@@ -544,24 +557,42 @@ class CurlTest(unittest.TestCase):
         self.assertEqual(answers, [])
 
     def test_retry_after_seconds_honoured_up_to_the_cap(self):
-        for retry_after, pause in (("10", 10), (str(p.CURL_RETRY_AFTER_CAP + 1), p.CURL_RETRY_AFTER_CAP)):
+        for retry_after in ("10", str(p.CURL_RETRY_AFTER_CAP)):
             with self.subTest(retry_after):
                 answers = [(429, {"error": "rate limited"}, {"Retry-After": retry_after}), self.OK]
                 p.time.sleep.reset_mock()
                 self.assertEqual(p.eth(self.serve(answers), "eth_blockNumber", []), "0x10")
-                p.time.sleep.assert_called_once_with(pause)
+                p.time.sleep.assert_called_once_with(int(retry_after))
+
+    def test_retry_after_above_the_cap_raised_at_once(self):
+        wait = p.CURL_RETRY_AFTER_CAP + 1
+        answers = [(429, {"error": "rate limited"}, {"Retry-After": str(wait)}), self.OK]
+        with self.assertRaisesRegex(p.TransportError, f"^HTTP 429: retry after {wait} s$"):
+            p.eth(self.serve(answers), "eth_blockNumber", [])
+        self.assertEqual(answers, [self.OK])
+        p.time.sleep.assert_not_called()
 
     def test_celestia_block_retried_with_backoff(self):
         answers = [self.BUSY, (200, {"jsonrpc": "2.0", "id": -1, "result": {"block": {"data": {}}}})]
         self.assertEqual(p.celestia_block(self.serve(answers, ""), 5), {"block": {"data": {}}})
         p.time.sleep.assert_called_once_with(p.CURL_BACKOFF)
 
-    def test_celestia_block_reports_the_provider_error(self):
+    def test_celestia_block_node_error_retried(self):
+        behind = {"code": -32603, "message": "height 5 must be less than or equal to the current blockchain height 4"}
+        answers = [(200, {"jsonrpc": "2.0", "id": -1, "error": behind}),
+                   (200, {"jsonrpc": "2.0", "id": -1, "result": {"block": {"data": {}}}})]
+        self.assertEqual(p.celestia_block(self.serve(answers, ""), 5), {"block": {"data": {}}})
+        p.time.sleep.assert_called_once_with(p.CURL_BACKOFF)
+
+    def test_celestia_block_reports_the_last_provider_error(self):
+        busy = (200, {"jsonrpc": "2.0", "id": -1, "error": {"code": -32000, "message": "busy"}})
         error = {"code": -32603, "message": "height 5 must be less than or equal to the current blockchain height 4"}
-        answers = [(200, {"jsonrpc": "2.0", "id": -1, "error": error}), self.OK]
+        answers = [busy] * (p.CURL_ATTEMPTS - 1) + [(200, {"jsonrpc": "2.0", "id": -1, "error": error}), self.OK]
         with self.assertRaisesRegex(RuntimeError, "^celestia block 5: .*current blockchain height 4"):
             p.celestia_block(self.serve(answers, ""), 5)
         self.assertEqual(answers, [self.OK])
+        self.assertEqual(p.time.sleep.call_args_list, [mock.call(p.CURL_BACKOFF << i)
+                                                       for i in range(p.CURL_ATTEMPTS - 1)])
 
     def test_client_error_not_retried_and_reports_provider_message(self):
         answers = [(400, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid block range"}}),

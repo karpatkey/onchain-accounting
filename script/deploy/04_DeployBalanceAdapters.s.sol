@@ -1213,7 +1213,7 @@ contract DeployBalanceAdapters is BaseDeployScript {
     /// @notice Deploys the vfat Sickle-held Uniswap V4 pools meta-adapter, and its {V4PositionIndex} first.
     /// @dev The index is a constructor argument, so unlike the ADR 0018 assistants (deployed AFTER their adapter)
     ///      it must exist before the adapter's init code is assembled. It is deployed here rather than in a
-    ///      separate step so that the pair can never be registered half-configured, and recorded under its own
+    ///      separate step so that one `04` run resolves the index and deploys the adapter, and recorded under its own
     ///      name so operator tooling and monitoring read the same address the adapter was pinned to. A configured
     ///      `positionIndex` wins, for a chain that already has one (chain 4663 does — see ADR 0027).
     function _deployUniswapV4SicklePoolsMeta(string memory adapterName, address navCalculator)
@@ -1254,7 +1254,7 @@ contract DeployBalanceAdapters is BaseDeployScript {
 
     /// @notice Deploys the vfat Sickle-held Fables ranges meta-adapter, and its {FablesRangeIndex} first.
     /// @dev Same index-before-adapter ordering as the V4 sibling, and for the same reason. A Fables range is an
-    ///      ERC-6909 balance with no on-chain count, so the index is the only discovery path there is (ADR 0027).
+    ///      ERC-6909 balance with no on-chain count, so the adapter discovers ranges only through the index (ADR 0027).
     function _deployFablesSickleRangesMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)

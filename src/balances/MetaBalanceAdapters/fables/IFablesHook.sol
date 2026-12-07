@@ -94,8 +94,8 @@ interface IFablesHook {
 
     /// @notice Whether the hook is paused.
     /// @dev Advisory for a valuer, deliberately NOT a haircut. `withdraw` and `unstake` carry no pause check,
-    ///      so principal is always exitable; `claimFees` and `transfer` do, so accrued fees are real but
-    ///      temporarily unrealisable while paused. MEASURED 24 Sep 2026 at block 71,453,253: all seven hooks
+    ///      so a pause does not block a principal exit; `claimFees` and `transfer` do, so accrued fees are real
+    ///      but temporarily unrealisable while paused. MEASURED 24 Sep 2026 at block 71,453,253: all seven hooks
     ///      read `paused == false`.
     function paused() external view returns (bool);
 }

@@ -21,8 +21,9 @@ import {IFablesHook} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.s
 ///      `hook.balanceOf(holder, rangeId)` and `hook.rangeKey(rangeId).set` and files the entry only if the
 ///      chain agrees. There is no argument that attributes a position to a holder who does not have the
 ///      balance, so there is nothing for an owner or an allowlist to protect — hence neither exists, and the
-///      operator never becomes a bottleneck. The most a griefer can do is file a holder's own genuine ranges
-///      (the desired outcome) or spend gas re-filing what is already there (a no-op).
+///      operator never becomes a bottleneck. Every entry a griefer files is a range the named hook confirmed
+///      the holder held shares in, and re-filing an existing entry is a no-op; what such entries can still
+///      cost is stated below.
 ///
 ///      Filing an entry that names a HOSTILE hook is possible and is deliberately not defended here: it
 ///      cannot inflate a NAV, because the adapter re-derives the pool id from the returned PoolKey and refuses
@@ -53,10 +54,10 @@ import {IFablesHook} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.s
 ///           them; those land in the governed hook's own bucket. This is the ERC-6909 analogue of NFT dust.
 ///        2. Unbounded writes (medium finding, 2 Oct 2026, open). {index} has no per-holder or per-bucket cap,
 ///           so a bucket grows with what is filed into it. SIMULATED on the Uniswap V4 sibling of this index:
-///           roughly 330k gas per junk entry against a 10.0M read, so about 100 junk entries push a vault's
-///           NAV read past the chain's per-transaction limit. That is a LOUD failure — the meta framework
-///           classifies it as {INAVCalculator.InstanceGasExhausted} and reverts rather than returning a short
-///           answer — not a wrong number, which is the direction this family chooses every time.
+///           roughly 330k gas per junk entry against a 10.0M read. The adapter therefore bounds its read: it
+///           walks only the first {FablesSickleRangesMetaBalanceAdapter.MAX_RANGES} entries of a bucket, so a
+///           flooded bucket reads SHORT rather than reverting, and the gap shows in
+///           {FablesSickleRangesMetaBalanceAdapter.coverage} as `live < filed`.
 contract FablesRangeIndex {
     /// @notice One filed position: which hook, which range on it.
     struct Entry {
@@ -123,9 +124,10 @@ contract FablesRangeIndex {
     }
 
     /// @notice Drop entries whose balance has gone to zero.
-    /// @dev Permissionless because it is not a privilege: the only entries it can remove are ones the chain
-    ///      itself says are empty. Reverts {EntryStillValid} on a non-zero balance rather than skipping, so an
-    ///      open pruning function can never be the way someone blinds the adapter.
+    /// @dev Permissionless because it is not a privilege: the only entries it can remove are ones whose
+    ///      `balanceOf` reads zero — empty, or on a hook that will not answer ({_balanceOf}), which the adapter's
+    ///      typed read could not value either. Reverts {EntryStillValid} on a non-zero balance rather than
+    ///      skipping, so an open pruning function can never be the way someone blinds the adapter.
     function prune(address holder, Entry[] calldata entries) external {
         Entry[] storage filed = _entries[holder];
         uint256 n = entries.length;

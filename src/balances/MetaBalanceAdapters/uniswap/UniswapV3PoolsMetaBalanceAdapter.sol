@@ -112,7 +112,7 @@ contract UniswapV3PoolsMetaBalanceAdapter is MetaBalanceAdapter {
     ///      zeros and honoring `assetFilter`. positionId = abi.encode(pool); the NFT id rides in positionInstanceId.
     /// @dev `virtual` for the same reason the identity hooks and `_slot0` are: a variant that keeps this valuation
     ///      verbatim but changes WHO is enumerated reuses it rather than copying it. The one in-tree case is
-    ///      `UniswapV3SicklePoolsMetaBalanceAdapter`, which calls this twice — once per holder.
+    ///      `UniswapV3SicklePoolsMetaBalanceAdapter`, which calls this once per holder.
     function _instancePositions(address account, bytes32 instance, address assetFilter)
         internal
         view

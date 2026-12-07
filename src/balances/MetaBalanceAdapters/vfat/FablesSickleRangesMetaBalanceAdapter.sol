@@ -85,10 +85,11 @@ import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRa
 ///      two adapters therefore look inconsistent and are not; this paragraph exists so nobody deletes the
 ///      subtraction here or adds one there.
 ///
-/// @dev **NEVER REVERTING.** `PriceFeedLib._getAdapterPositions` reads an adapter revert as "nothing to
-///      report", so a reverting adapter prices the whole account at ZERO. Every read here that could fail is
-///      either behind {MetaBalanceAdapter}'s per-instance isolation or absorbed locally, and every arithmetic
-///      guard resolves to "report less", never to a revert.
+/// @dev **NEVER REVERTING ON A BAD READ.** `PriceFeedLib._getAdapterPositions` reads an adapter revert as
+///      "nothing to report", so a reverting adapter prices every position it holds for the account at ZERO.
+///      Every read here that could fail is either behind {MetaBalanceAdapter}'s per-instance isolation or
+///      absorbed locally, and every arithmetic guard resolves to "report less", never to a revert. The one
+///      deliberate revert is the base's `INAVCalculator.InstanceGasExhausted`, for an instance out of gas.
 ///
 /// @dev **NATIVE ETHER.** A Fables pool can be a NATIVE ether pool: the hook's ETH ramp overrides the ledger's
 ///      native refusal and the recovered PoolKey then has `currency0 == address(0)`. The NAV cannot hold the
@@ -313,20 +314,20 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
 
     /// @inheritdoc SickleHeldPositions
     /// @dev `instance` is the Uniswap V4 pool id. Runs once for the account and once for its admitted Sickle,
-    ///      inside the base's per-instance isolation, so a single malformed hook cannot take the account's
-    ///      whole read down.
+    ///      inside the base's per-instance isolation, so a single malformed hook that reverts drops only this
+    ///      instance, not the account's whole read (one that exhausts the gas stipend still reverts it).
     ///
     ///      Reads ONLY the index bucket of the hook this instance's PoolKey names. Entries filed under any
     ///      other address are never loaded and never called, so a stranger's entry can neither revert this
     ///      read nor make it expensive. An instance with no registered key returns no rows at all.
     ///
-    ///      There is no cap on the bucket. The per-hook bucketing already narrows the attack surface to ranges
-    ///      the holder genuinely holds shares in on this one governed hook (the index refuses to file anything
-    ///      else), leaving the ERC-6909 dust residual — someone gifting dust shares in many real ranges. That
-    ///      is an OPEN medium finding (2 Oct 2026), and its failure mode is loud: the base classifies stipend
-    ///      exhaustion as `INAVCalculator.InstanceGasExhausted` and reverts rather than returning a short
-    ///      answer. SIMULATED on the Uniswap V4 sibling index: about 330k gas per junk entry against a 10.0M
-    ///      read, so roughly 100 entries reach the per-transaction ceiling.
+    ///      The walk is capped at the bucket's first {MAX_RANGES} entries. The per-hook bucketing already narrows
+    ///      what can fill that window to ranges the holder held shares in on this one governed hook when they
+    ///      were filed (the index refuses to file anything else), leaving the ERC-6909 dust residual — someone
+    ///      gifting dust shares in many real ranges. That is an OPEN medium finding (2 Oct 2026), and with the
+    ///      cap its failure mode is a SHORT answer, not a revert: entries past the window are not valued, and
+    ///      {coverage} shows the gap as `live < filed`. Stale entries can be pruned out of the window; live
+    ///      dust cannot.
     function _holderPositions(address holder, bytes32 instance, address assetFilter)
         internal
         view
@@ -470,7 +471,7 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ///           that hook's numbers are ever used. Without it, a forged hook returning a real key and an
     ///           enormous balance would inflate the NAV by an arbitrary amount.
     ///
-    ///      The currencies are NOT taken from `key` here, unlike the chain-4663 original: they are the
+    ///      The currencies are NOT taken from `key` here: they are the
     ///      registered pair, resolved once per instance by the caller so the registry gate runs once instead
     ///      of once per range. That is not a weakening. Check 2 proves `key` hashes to `instance`, and the
     ///      registered pair was derived from a preimage of the same `instance`, so by collision resistance the
@@ -629,10 +630,10 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     }
 
     /// @notice `mulDiv(shares, growthX128, Q128)`, declining rather than reverting on an unreal input.
-    /// @dev A fee leg must never revert this read: the NAV reads a revert as "no positions", which is a zero
-    ///      NAV for the whole account. A growth delta large enough to overflow the multiplication is not
-    ///      reachable from real pool state — it would mean fees on the order of 1e38 raw tokens — so declining
-    ///      to report such a leg costs nothing real and removes the revert.
+    /// @dev A fee leg must never revert this read: the base's per-instance isolation reads a revert as "no
+    ///      positions" and drops the whole instance, principal included. A growth delta large enough to
+    ///      overflow the multiplication is not reachable from real pool state — it would mean fees on the order
+    ///      of 1e38 raw tokens — so declining to report such a leg costs nothing real and removes the revert.
     function _perShare(uint256 shares, uint256 growthX128) private pure returns (uint256) {
         if (growthX128 == 0 || shares == 0) return 0;
         if (growthX128 > type(uint256).max / shares) return 0;

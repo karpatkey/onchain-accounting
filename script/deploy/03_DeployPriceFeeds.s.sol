@@ -907,8 +907,9 @@ contract DeployPriceFeeds is BaseDeployScript {
         console2.log("RobinhoodEquity_CustomPriceFeed deployed:", name, address(adapter));
     }
 
-    /// @dev `bytes`-level prefix test; Solidity has no `startsWith` and the only alternative here would be a
-    ///      hand-written call list, which is the thing {_deployRobinhoodEquityFeeds} exists to avoid.
+    /// @dev `bytes`-level prefix test (Solidity has no built-in `startsWith`), so the config key itself carries
+    ///      the dispatch instead of a hand-written call list, which is the thing {_deployRobinhoodEquityFeeds}
+    ///      exists to avoid.
     function _startsWithPrefix(string memory value, string memory prefix) internal pure returns (bool) {
         bytes memory v = bytes(value);
         bytes memory p = bytes(prefix);

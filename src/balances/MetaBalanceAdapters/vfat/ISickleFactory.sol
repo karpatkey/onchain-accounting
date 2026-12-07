@@ -9,7 +9,7 @@ pragma solidity ^0.8;
 ///      positions) and records it in a public mapping. Both directions are plain storage reads on immutable
 ///      contracts — see {SickleHeldPositions} for why the balance layer reads both rather than trusting either.
 interface ISickleFactory {
-    /// @notice The Sickle deployed for `owner`, or `address(0)` if that owner has never deployed one.
+    /// @notice The Sickle deployed for `owner`, or `address(0)` if none is recorded for that owner.
     function sickles(address owner) external view returns (address sickle);
 }
 

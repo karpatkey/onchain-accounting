@@ -33,21 +33,24 @@ import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedP
 /// @dev **INSTANCE COORDINATE.** The V3 sibling widens a pool ADDRESS into bytes32; V4 has no per-pool contract at
 ///      all (one PoolManager singleton holds every pool's state), so the instance IS the `bytes32` pool id, used raw.
 ///      Consequently `positionId = abi.encode(bytes32 poolId)` and {_instancePositionId} is overridden — the base's
-///      default `abi.encode(_toAddress(instance))` would reject every real coordinate here, since a pool id has dirty
-///      upper bits by construction. The position NFT id rides in the typed `positionInstanceId`, exactly as in V3.
+///      default `abi.encode(_toAddress(instance))` would reject every real coordinate here, since a keccak256 pool id
+///      has zero upper 96 bits only with probability 2^-96. The position NFT id rides in the typed
+///      `positionInstanceId`, exactly as in V3.
 ///
 /// @dev **DISCOVERY vs AUTHORITY.** V4's PositionManager is Solmate ERC721 with no enumeration extension, so there is
 ///      no `tokenOfOwnerByIndex` to walk (measured on 4663: it reverts). {V4PositionIndex} answers "which tokenIds
-///      might this holder have", which chain state cannot. It is a HINT and is treated as one: every id it returns is
-///      re-checked here against `POSITION_MANAGER.ownerOf(tokenId)` AND against the pool id re-derived from the
-///      position's own PoolKey, before a single wei is valued. A stale entry left by a rebalance and a deliberately
-///      poisoned one are the same thing to this adapter — skipped. The index can therefore never inflate the NAV,
-///      only fail to grow it, and that failure mode is observable through {coverage}.
+///      might this holder have", which no PositionManager getter answers. It is a HINT and is treated as one: every
+///      id it returns is re-checked here against `POSITION_MANAGER.ownerOf(tokenId)` AND against the pool id
+///      re-derived from the position's own PoolKey, before a single wei is valued. A stale entry left by a rebalance
+///      and a deliberately poisoned one are the same thing to this adapter — skipped. The index can therefore never
+///      inflate the NAV, only fail to grow it, and that failure mode is observable through {coverage}.
 ///
 /// @dev **NEVER REVERTING ON INCOMPLETENESS.** `PriceFeedLib._getAdapterPositions` reads an adapter revert as
-///      "nothing to report". An adapter that reverted to signal "my index is behind" would therefore price the whole
-///      portfolio at ZERO — strictly worse than under-reporting one pool. Incompleteness is consequently surfaced as
-///      data, via {coverage}, for the operator to assert on offchain.
+///      "nothing to report", and {MetaBalanceAdapter}'s per-instance `catch` does the same for one pool. An adapter
+///      that reverted to signal "my index is behind" would therefore zero the affected pools — the positions it
+///      COULD see included — while the NAV read still succeeds, which is strictly worse than under-reporting the
+///      missing position. Incompleteness is consequently surfaced as data, via {coverage}, for the operator to
+///      assert on offchain.
 ///
 /// @dev **Both pool currencies must be registered in NAVCalculator** or the position is dropped whole — NAV values an
 ///      LP from the sum of its two legs, so a half-priced LP would silently understate it. This is the same rule as
@@ -97,8 +100,8 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     ///      instance's pool and is valued, ~8.5k when it belongs to another pool, ~5.3k when it is stale. A dust
     ///      position is valued only by its own pool's instance, so the worst flood is a full window of live dust in
     ///      one governed pool: 64 ids cost ~10.6M, 96 cost ~17.8M, 128 cost ~26.2M (memory expansion makes it
-    ///      superlinear). A whole SPY fund NAV read already costs 24-30M on 4663 against RPC `eth_call` caps of
-    ///      ~50M, so 64 is the largest power of two that keeps a flooded read under that cap. It is 2.7x the
+    ///      superlinear). ADR 0027 records a whole SPY fund NAV read on 4663 at 24-30M gas against RPC `eth_call`
+    ///      caps of ~50M, so 64 is the largest power of two that keeps a flooded read under that cap. It is 2.7x the
     ///      largest live Sickle book on 4663 (24 positions, SPY fund, Dec 2026).
     ///
     ///      **Stale ids share the window.** Every vfat rebalance burns an id and mints one, so filed lists grow
@@ -106,7 +109,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     ///      so a crowded window shows as `indexedLive < heldTotal`, never as full coverage over an under-report.
     ///
     ///      **The window is applied here, not in the index.** Chain 4663 reuses the index already deployed there
-    ///      (ADR 0027), whose only enumeration read is the full `indexedTokenIds(holder)`, so the list itself is
+    ///      (ADR 0027), whose enumeration reads (`indexedTokenIds`, `liveCount`) take no window, so the list itself is
     ///      still loaded whole. Growing it costs the griefer a fresh storage slot (~22k gas) per id and the read one
     ///      storage load (~2.1k) per id, so the walk below, not the copy, is what the cap has to bound.
     uint256 public constant MAX_POSITIONS = 64;
@@ -419,10 +422,11 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         tickUpper = int24(uint24(info >> 32));
     }
 
-    /// @dev Fee legs must never be able to revert this read: a revert here is read by the NAV as "no positions",
-    ///      which is a zero NAV. A fee-growth delta large enough to overflow the multiplication is not reachable from
-    ///      real pool state (it would mean fees on the order of 1e38 raw tokens), so declining to report such a leg
-    ///      costs nothing real and removes the revert that `Math.mulDiv` would otherwise raise.
+    /// @dev Fee legs must never be able to revert this read: a revert here lands in {MetaBalanceAdapter}'s
+    ///      per-instance `catch` and drops the whole pool's legs, for both holders. `Math.mulDiv` itself cannot revert
+    ///      here (`liquidity` is below the 2^128 divisor, so the quotient always fits a word); the guard instead
+    ///      declines to report a delta whose product with `liquidity` exceeds a word, which real pool state does not
+    ///      reach (it would mean fees on the order of 1e38 raw tokens).
     function _feeAmount(uint256 growthDelta, uint128 liquidity) private pure returns (uint256) {
         if (growthDelta == 0 || liquidity == 0) return 0;
         if (growthDelta > type(uint256).max / liquidity) return 0;

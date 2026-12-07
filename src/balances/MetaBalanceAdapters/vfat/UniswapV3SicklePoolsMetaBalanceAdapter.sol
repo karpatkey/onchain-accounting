@@ -25,9 +25,9 @@ import {SickleHeldPositions} from "src/balances/MetaBalanceAdapters/vfat/SickleH
 /// @dev **INSTANCE COORDINATE, AND WHY THE TRIPLE IS THE FACTORY QUESTION.** One governed instance is one v3 pool,
 ///      carried as the pool address widened to `bytes32`. An NFT belongs to that instance iff its
 ///      `(token0, token1, fee)` triple equals the pool's. That triple is exactly the key the v3 factory maps to a
-///      pool address, so matching on it is the same statement as "the factory would return this pool" — reached
-///      without a factory hop, and without trusting any single registry to still be the deployer of the pool the
-///      NAV governs. Inherited verbatim from the base adapter.
+///      pool address, so for a factory-deployed pool, matching on it selects that pool's NFTs without a factory hop.
+///      Nothing here checks that the governed address IS the factory's pool for its triple; that rests on the
+///      MANAGER-gated instance set. Inherited verbatim from the base adapter.
 ///
 /// @dev **FOUR LEGS PER NFT, AT MOST.** Two `Supplied` legs (the principal, off the liquidity curve at the pool's
 ///      live `slot0`) and two `Fees` legs. Zero-amount legs are dropped, so an out-of-range never-poked position

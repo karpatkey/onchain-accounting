@@ -7,15 +7,17 @@ import {IV4PositionManager} from "src/balances/MetaBalanceAdapters/uniswap/v4/IU
 
 /// @title V4PositionIndex
 /// @author KPK
-/// @notice Holder -> tokenId discovery for Uniswap V4 positions, because chain state cannot answer it. Standalone and
-///         permissionless: not an adapter, not registered on NAVCalculator, holds no balances and values nothing.
+/// @notice Holder -> tokenId discovery for Uniswap V4 positions, because the PositionManager offers no per-holder
+///         enumeration. Standalone and permissionless: not an adapter, not registered on NAVCalculator, holds no
+///         balances and values nothing.
 ///
 /// @dev **THE PROBLEM.** V3's NonfungiblePositionManager is `ERC721Enumerable`, so
 ///      `UniswapV3PoolsMetaBalanceAdapter` walks `tokenOfOwnerByIndex(holder, i)` and is done. V4's PositionManager
 ///      is **Solmate ERC721 with no enumeration extension**: `balanceOf(holder)` works, `tokenOfOwnerByIndex`
-///      **reverts** — measured on 4663, the selector is absent from the deployed `0x58daec31…4fa7`. A holder's
-///      tokenIds exist only in `Transfer` logs, and a `view` on the NAV hot path cannot read logs, so the mapping has
-///      to be materialised into storage by someone.
+///      **reverts** — measured on 4663, the selector is absent from the deployed `0x58daec31…4fa7`. Recovering a
+///      holder's tokenIds means reading `Transfer` logs, which a `view` on the NAV hot path cannot do, or probing
+///      `ownerOf` for every id ever minted (over 3.2M on 4663: tokenId 3214040 is live), so the mapping has to be
+///      materialised into storage by someone.
 ///
 /// @dev **WHY THIS IS NOT AN `AssistedCoordCache` MEMBER OF THE ADR 0015/0018 FAMILY**, which is the first question
 ///      this contract should be asked, since ADR 0015's premise — an NFT manager that is not enumerable — is exactly
@@ -23,20 +25,19 @@ import {IV4PositionManager} from "src/balances/MetaBalanceAdapters/uniswap/v4/IU
 ///      Uniswap V3 and PancakeSwap V3 out of the assisted family. Four reasons, in order of weight:
 ///
 ///      1. **Ownership is verifiable on-chain, so entries are validated at write time instead of being keyed by
-///         `msg.sender`.** ADR 0018's `submit`/`remove` key a cache by its caller precisely because the protocol
-///         offers no way to check that a submitted coordinate belongs to the account — the caller's own namespace is
-///         the only safe place to put an unverifiable claim. V4 has `ownerOf(tokenId)`. {index} therefore does not
-///         take the caller's word for anything: it reads the owner and files the id under **whatever the
-///         PositionManager says**, so there is no argument any caller can pass that attributes a position to a
-///         holder who does not own it. A `msg.sender`-keyed cache would be strictly worse here — it would partition
-///         verified truth by who happened to pay the gas.
-///      2. **The holder is a Sickle, which cannot conveniently transact.** The assisted family's feeding model (ADR
+///         `msg.sender`.** ADR 0018's `submit`/`remove` key a cache by its caller, so a caller can only ever touch
+///         its own set. V4 has `ownerOf(tokenId)`. {index} therefore does not take the caller's word for anything:
+///         it reads the owner and files the id under **whatever the PositionManager says**, so there is no argument
+///         any caller can pass that attributes a position to a holder who does not own it. A `msg.sender`-keyed
+///         cache would be strictly worse here — it would partition verified truth by who happened to pay the gas.
+///      2. **The holder is a Sickle, not the Safe that runs the fund.** The assisted family's owner path (ADR
 ///         0018) is a delegatecall `BalanceAdapterAssistant` executed BY the account, so the account is the
-///         submitter. The account here is a vfat Sickle: a per-owner proxy whose calls must be routed through vfat's
-///         own strategy entrypoints. Requiring the position holder to be the submitter would put NAV completeness
-///         behind a vfat transaction, and the one thing the 4663 history proves is that anything standing between a
-///         rebalance and the index is where the gap opens (measured: 17 to 20 Sep 2026, one unindexed tokenId hid
-///         29.5% of the fund from its share price for three days).
+///         submitter; its keeper path (`submitFor`, ADR 0030) needs a `SUBMITTER_ROLE` grant. The account here is
+///         a vfat Sickle, a separate contract the Safe operates through vfat (ADR 0026). Requiring the position
+///         holder to be the submitter would put NAV completeness behind a vfat transaction, and the one thing the
+///         4663 history proves is that anything standing between a rebalance and the index is where the gap opens
+///         (measured: 17 to 20 Sep 2026, one unindexed tokenId hid 29.5% of the fund from its share price for three
+///         days).
 ///      3. **It is a hint, not an authority, and the consumer re-verifies.**
 ///         `UniswapV4SicklePoolsMetaBalanceAdapter` re-checks `ownerOf(tokenId) == holder` and re-derives the pool id
 ///         from the position's own PoolKey before a single wei is valued. A stale entry left by a rebalance and a
@@ -77,7 +78,8 @@ contract V4PositionIndex {
     event Indexed(address indexed holder, uint256 indexed tokenId);
     event Pruned(address indexed holder, uint256 indexed tokenId);
 
-    /// @notice `ownerOf` gave no answer: the tokenId was never minted, or has been burned.
+    /// @notice `ownerOf` gave no usable owner (a revert, or a malformed word): on the V4 PositionManager, the tokenId
+    ///         was never minted, or has been burned.
     error NonexistentPosition(uint256 tokenId);
     /// @notice Nothing filed for this (holder, tokenId) pair.
     error NotIndexed(address holder, uint256 tokenId);

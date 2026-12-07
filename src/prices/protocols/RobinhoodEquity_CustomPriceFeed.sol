@@ -22,7 +22,7 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///      tokenised equity, each pinned to its own aggregator and its own ERC20, and `underlyingAssetSupported()` binds
 ///      each instance to the single asset the NAV will register it for. What is shared is only the SOURCE. 26 live
 ///      wrappers exist on 4663 (MEASURED, `config/deployed-4663.json`, 24 further first-build wrappers recorded
-///      superseded and never registered) and the equity universe grows with every ticker Robinhood lists; 26
+///      superseded and never re-registered) and the equity universe grows with every ticker Robinhood lists; 26
 ///      byte-identical files differing only in two constructor constants would be 26 places for the holdover policy
 ///      and the pause rule to drift apart, and the whole value of this contract is that those two decisions live in
 ///      ONE reviewable place. Every asset-specific input is therefore a constructor immutable, and the asset name is
@@ -136,7 +136,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     bytes4 private constant NEW_UI_MULTIPLIER_SELECTOR = bytes4(keccak256("newUIMultiplier()"));
     bytes4 private constant EFFECTIVE_AT_SELECTOR = bytes4(keccak256("effectiveAt()"));
 
-    /// @notice The single Chainlink aggregator (PRIMARY proxy, never the SVR secondary) this feed wraps.
+    /// @notice The single Chainlink aggregator (the PRIMARY proxy, not the SVR secondary) this feed wraps.
     /// @dev Both proxies share one aggregator and give the same answer, but the secondary returns phase-2 round ids,
     ///      so they are not interchangeable for round bookkeeping. The primary's `accessController()` is
     ///      `address(0)`, i.e. reads are ungated (MEASURED on 4663, 2026-09-10).
@@ -156,7 +156,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
 
     /// @notice THE POLICY CONSTANT: the longest age, in seconds, at which the last print is still accepted as the
     ///         mark. An age at or past this is stale.
-    /// @dev Must be >= {HEARTBEAT}; equality means "no holdover at all", i.e. behave like a plain Chainlink feed.
+    /// @dev Must be >= {HEARTBEAT}; equality means "no holdover at all", i.e. the age gate is a plain heartbeat gate.
     ///      Named, immutable and measured-against per [ADR 0028](../../../docs/decisions/0028-session-gapped-feed-holdover.md);
     ///      432,000 s is the recommended value for `us_equities_24/5` (docstring 3).
     /// @dev **The comparison is `>=`, not `>`.** `PriceFeedLib._selectFeedCore` refuses a feed at
@@ -370,8 +370,8 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     ///      effectiveAt`), otherwise `uiMultiplier()`. A token exposing none of these (a plain ERC20 such as WETH)
     ///      yields {MULTIPLIER_SCALE}. Information only since 2026-09-25: no price is computed from it (docstring 1);
     ///      its one remaining load-bearing use is the zero-multiplier staleness gate (docstring 5).
-    /// @dev If the pending value is scheduled but unreadable, the CURRENT multiplier stands: the fallback is always
-    ///      the value already in force, never `1e18`, so a half-implemented token cannot silently erase a live
+    /// @dev If the pending value is scheduled but unreadable, the CURRENT multiplier stands: the fallback is
+    ///      `uiMultiplier()`, not `1e18`, so a missing or reverting `newUIMultiplier()` cannot silently erase a live
     ///      corporate-action adjustment.
     function effectiveMultiplier() public view returns (uint256) {
         (bool hasCurrent, uint256 current) = _readUint(UNDERLYING_ASSET, UI_MULTIPLIER_SELECTOR);

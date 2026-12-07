@@ -21,8 +21,9 @@ struct PoolKey {
 /// @dev **NOT enumerable.** `balanceOf` works; `tokenOfOwnerByIndex` REVERTS — V4's PositionManager inherits Solmate's
 ///      ERC721, which implements no enumeration extension (measured on 4663: the selector is simply absent from the
 ///      deployed `0x58daec31…4fa7`). That single fact is why {V4PositionIndex} exists: unlike V3's
-///      `ERC721Enumerable` NonfungiblePositionManager, a holder's V4 tokenIds are not derivable from chain state at
-///      all — they exist only in `Transfer` logs, which a `view` on the NAV hot path cannot read.
+///      `ERC721Enumerable` NonfungiblePositionManager, no getter lists a holder's V4 tokenIds — they can only be
+///      recovered from `Transfer` logs, which a `view` on the NAV hot path cannot read, or by probing `ownerOf`
+///      across every id ever minted (over 3.2M on 4663).
 interface IV4PositionManager {
     /// @dev Reverts for a nonexistent (never-minted or burned) tokenId.
     function ownerOf(uint256 tokenId) external view returns (address);

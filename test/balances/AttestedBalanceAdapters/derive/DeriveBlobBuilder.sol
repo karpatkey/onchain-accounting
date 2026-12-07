@@ -112,8 +112,8 @@ library DeriveBlobBuilder {
         uint256 from = usePrevious ? b.starts[k - 1] : b.starts[k];
         uint256 to = usePrevious ? b.ends[k] : b.ends[k] + 12;
         if (to > b.data.length) to = b.data.length;
-        uint256 s0 = _shareOf(from);
-        uint256 s1 = _shareOf(to - 1);
+        uint256 s0 = CelestiaShareProof.shareOf(from, CelestiaShareProof.FIRST_DATA);
+        uint256 s1 = CelestiaShareProof.shareOf(to - 1, CelestiaShareProof.FIRST_DATA);
 
         p.subaccountId = id;
         p.recordOffset = b.starts[k] - CelestiaShareProof.dataOffsetOf(s0);
@@ -244,10 +244,6 @@ library DeriveBlobBuilder {
             out[at] = _root(l, from, k);
         }
         return at + 1;
-    }
-
-    function _shareOf(uint256 p) private pure returns (uint256) {
-        return CelestiaShareProof.shareOf(p, CelestiaShareProof.FIRST_DATA);
     }
 
     function _le(uint256 v, uint256 n) private pure returns (bytes memory out) {

@@ -57,9 +57,8 @@ library DeriveRecordReader {
         // proof's first share; they count against MAX_PREVIOUS_SHARES, the record's own against
         // MAX_SHARES_PER_SUBACCOUNT, and one share past the record may carry the next record's head. Payload sizes
         // follow from the indices (only blob share 0 has the longer header), so this runs before any share is verified.
-        // Payload bytes in the proof's first share, and in every share after it:
+        // Payload bytes in the proof's first share:
         uint256 first = p.shares[0].index == 0 ? CelestiaShareProof.FIRST_DATA : CelestiaShareProof.CONT_DATA;
-        uint256 cont = CelestiaShareProof.CONT_DATA;
         uint256 before; // shares wholly before the one the record starts in
         if (p.usePrevious) {
             if (p.prevOffset >= first) revert IDeriveRecordProofs.BadBoundary(p.subaccountId);
@@ -85,7 +84,7 @@ library DeriveRecordReader {
                 CelestiaShareProof.commitmentOf(s.share, NAMESPACE, s.index, numShares, s.nmtSiblings, s.rfcSiblings);
             if (root != commitment) revert IDeriveRecordProofs.InvalidShareProof();
             // Share 0 carries the blob's length after the info byte; the others only the info byte.
-            uint256 size = j == 0 ? first : cont;
+            uint256 size = j == 0 ? first : CelestiaShareProof.CONT_DATA;
             uint256 header = CelestiaShareProof.SHARE_SIZE - size; // share length checked = 512 by commitmentOf
             bytes memory share = s.share;
             assembly ("memory-safe") {

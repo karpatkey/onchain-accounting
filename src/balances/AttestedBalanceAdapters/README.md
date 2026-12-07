@@ -115,11 +115,13 @@ admin-injected amounts, no upgrade path.
   `SubmitMerklProofs` automation. Implements the family's cache-free `previewPositions(account, bytes)` (decoding
   `bytes` to `Allocation[]`) — see below.
 - **`DeriveCelestiaAttestedBalanceAdapter`** — collateral and options of a fund's Derive v3 subaccounts. Epoch = the
-  hash of `VerifiableApp.getCelestiaAnchor()` and `lastOpTimestamp()`: the Celestia height, which every batch
-  raises, its header hash, `celestiaLastCommitment()`, the share commitment of the newest Derive batch blob, which
-  every proof is checked against, and the newest batch's time. VAPP's owner can write any anchor
-  (`setCelestiaAnchor`) and leaves the time as is, so an earlier anchor written back reads 0 unless
-  `lastOpTimestamp` is also unchanged since the submit. A submit
+  hash of `VerifiableApp.getCelestiaAnchor()`, `stateRoot()` and `lastOpTimestamp()`: the Celestia height, which every
+  batch raises, its header hash, `celestiaLastCommitment()`, the share commitment of the newest Derive batch blob,
+  which every proof is checked against, the state root and the newest batch's time. VAPP's owner can write any anchor
+  (`setCelestiaAnchor`) and leaves the root and the time as they are, so an earlier anchor written back revives an
+  entry only if both are unchanged since the submit: then the state is the one the entry was proven from, and the
+  entry is still inside its own batch's 30 minutes. The time alone would not do: a batch may keep it while changing
+  the state. A submit
   (`submitSubaccounts(account, firstShare, SubaccountProof[], bytes feeds)` or
   `submit(account, abi.encode(firstShare, SubaccountProof[], feeds))`) proves the blob's share 0, which fixes the
   share count and so the tree shape, then the shares holding each subaccount record at their blob indices

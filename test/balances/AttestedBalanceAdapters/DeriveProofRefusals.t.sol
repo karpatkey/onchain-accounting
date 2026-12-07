@@ -480,7 +480,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         (, bytes32 epoch,) = adapter.attestations(alice, address(tokenA));
         assertEq(
             epoch,
-            keccak256(abi.encode(height, headerHash, commitment, vapp.lastOpTimestamp())),
+            keccak256(abi.encode(height, headerHash, commitment, vapp.stateRoot(), vapp.lastOpTimestamp())),
             "cached under the new anchor"
         );
     }

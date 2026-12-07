@@ -799,6 +799,27 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
     }
 
+    /// @dev VAPP accepts a batch with `minOp == maxOp == lastOpTimestamp`: it changes the state but not the timestamp.
+    ///      The owner writing the submit's anchor back after one must still not revive the entry, since the state
+    ///      root it moved is in the epoch.
+    function test_anchorWrittenBackAfterSameTimestampBatch_readsZero() public {
+        vapp.setLastOpTimestamp(uint64(block.timestamp));
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
+        _submit(alice, b.payload(b.proof(0, 100, false)));
+        (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
+        bytes32 root = vapp.stateRoot();
+
+        skip(10 minutes);
+        vapp.setCommitment(keccak256("same-timestamp batch"));
+        assertNotEq(vapp.stateRoot(), root, "the batch moved the state root");
+        vapp.setCelestiaAnchor(height, headerHash, commitment);
+
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 0);
+        assertEq(adapter.getAdapterPositions(alice, address(0)).length, 0);
+        assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
+    }
+
     /// @dev Derive stops posting batches but its sequencer keeps trading: the commitment, and so the epoch, stays
     ///      put while the collateral may be spent. The entry must expire with the batch's proven time.
     function test_stalledBatches_readZeroAfterMaxAge() public {

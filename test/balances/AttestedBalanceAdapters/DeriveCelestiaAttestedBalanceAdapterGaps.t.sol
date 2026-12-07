@@ -270,16 +270,19 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
         DeriveBlobBuilder.Blob memory base = _bigRecordBlob(251);
         for (n = 251;; ++n) {
             uint256 last = base.ends[0] + 31 * (n - 251) - 1; // the record's last byte
-            if (_shareAt(last) + 1 >= want) break;
+            if (CelestiaShareProof.shareOf(last, CelestiaShareProof.FIRST_DATA) + 1 >= want) break;
         }
         DeriveBlobBuilder.Blob memory b = _bigRecordBlob(n);
-        assertEq(_shareAt(b.starts[0]), 0, "fixture: the record starts in share 0");
-        assertEq(_shareAt(b.ends[0] - 1) + 1, want, "fixture: exact own span");
-    }
-
-    /// @dev The blob share holding data byte `pos`.
-    function _shareAt(uint256 pos) internal pure returns (uint256) {
-        return CelestiaShareProof.shareOf(pos, CelestiaShareProof.FIRST_DATA);
+        assertEq(
+            CelestiaShareProof.shareOf(b.starts[0], CelestiaShareProof.FIRST_DATA),
+            0,
+            "fixture: the record starts in share 0"
+        );
+        assertEq(
+            CelestiaShareProof.shareOf(b.ends[0] - 1, CelestiaShareProof.FIRST_DATA) + 1,
+            want,
+            "fixture: exact own span"
+        );
     }
 
     /// @dev The first `n` of `shares`.

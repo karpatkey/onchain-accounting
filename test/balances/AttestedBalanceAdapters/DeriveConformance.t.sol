@@ -17,8 +17,9 @@ import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/Ce
 /// @notice Stand-in for Derive's `VerifiableApp`: a settable Celestia anchor, program pair and batch time.
 /// @dev `lastOpTimestamp` defaults to "the batch just landed" (the current block time) until a test pins it, so tests
 ///      that warp to a fixture's time do not need to re-stamp the batch; staleness tests set it explicitly.
-///      A new commitment is a new batch, so it raises the Celestia height as VAPP's `submitBatch` does; setting the
-///      live commitment again is the same batch and changes nothing. {advanceHeight} is a batch that posts no blob.
+///      A new commitment is a new batch, so it raises the Celestia height and moves the state root as VAPP's
+///      `submitBatch` does; setting the live commitment again is the same batch and changes nothing. {advanceHeight} is
+///      a batch that posts no blob.
 contract MockDeriveVapp is IDeriveVerifiableApp {
     bytes32 public celestiaLastCommitment;
     uint64 public celestiaTrustedHeight;
@@ -26,6 +27,7 @@ contract MockDeriveVapp is IDeriveVerifiableApp {
     bytes32 public programVKey = keccak256("derive-vkey");
     address public verifier = address(0xA11CE);
     uint64 internal _lastOp;
+    bytes32 public stateRoot;
 
     function setCommitment(bytes32 c) external {
         if (c == celestiaLastCommitment) return;
@@ -33,17 +35,18 @@ contract MockDeriveVapp is IDeriveVerifiableApp {
         advanceHeight();
     }
 
-    /// @notice A batch that leaves the commitment as it is: the height and header hash move.
+    /// @notice A batch that leaves the commitment as it is: the height, header hash and state root move.
     function advanceHeight() public {
         ++celestiaTrustedHeight;
         celestiaTrustedHeaderHash = keccak256(abi.encode("celestia-header", celestiaTrustedHeight));
+        stateRoot = keccak256(abi.encode("state-root", stateRoot));
     }
 
     function getCelestiaAnchor() external view returns (uint64, bytes32, bytes32) {
         return (celestiaTrustedHeight, celestiaTrustedHeaderHash, celestiaLastCommitment);
     }
 
-    /// @notice VAPP's owner `setCelestiaAnchor`: writes any anchor and leaves `lastOpTimestamp` as is.
+    /// @notice VAPP's owner `setCelestiaAnchor`: writes any anchor and leaves `stateRoot` and `lastOpTimestamp` as is.
     function setCelestiaAnchor(uint64 height, bytes32 headerHash, bytes32 commitment) external {
         (celestiaTrustedHeight, celestiaTrustedHeaderHash, celestiaLastCommitment) = (height, headerHash, commitment);
     }

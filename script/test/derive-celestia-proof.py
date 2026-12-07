@@ -104,10 +104,12 @@ MAX_SUBACCOUNTS = 8  # DeriveCelestiaAttestedBalanceAdapter.MAX_SUBACCOUNTS
 MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
 MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
 SECONDS_PER_YEAR = 365 * 86400
-# HTTP: each attempt is its own curl process, CURL_TIMEOUT s at most; CURL_BACKOFF s before the second, doubled after.
+# HTTP: each attempt is its own curl process, CURL_TIMEOUT s at most; CURL_BACKOFF s before the second, doubled after,
+# unless a retried status names its Retry-After seconds: those, at most CURL_RETRY_AFTER_CAP s per pause.
 CURL_ATTEMPTS = 4
 CURL_TIMEOUT = 120
 CURL_BACKOFF = 1
+CURL_RETRY_AFTER_CAP = 60
 
 
 # ------------------------------------------------------------------------------------------------ transport
@@ -126,28 +128,34 @@ def _json_error(body):
     return out.get("error") if isinstance(out, dict) else None
 
 
-def _curl(args, attempts=CURL_ATTEMPTS):
-    """The response body, after up to `attempts` tries. One curl process per try, so a failed try's body never mixes
-    into the next. A transport failure (curl exit: timeout, connect, DNS) and HTTP 429 or 5xx are retried; another 4xx
-    is not, and its JSON error body is returned for the caller to report the provider's message."""
-    for attempt in range(attempts):
+def _curl(args):
+    """The response body, after up to CURL_ATTEMPTS tries. One curl process per try, so a failed try's body never
+    mixes into the next. A transport failure (curl exit: timeout, connect, DNS, truncated body) and HTTP 408, 429 or
+    5xx are retried, after the server's Retry-After when it gives seconds; another 4xx is not, and its JSON error body
+    is returned for the caller to report the provider's message."""
+    for attempt in range(CURL_ATTEMPTS):
         if attempt:
-            time.sleep(CURL_BACKOFF << (attempt - 1))
-        r = subprocess.run(["curl", "-s", "-m", str(CURL_TIMEOUT), "-w", "\n%{http_code}", *args], capture_output=True)
+            time.sleep(pause)
+        pause = CURL_BACKOFF << attempt
+        r = subprocess.run(["curl", "-s", "-m", str(CURL_TIMEOUT), "-w", "\n%{http_code} %header{retry-after}", *args],
+                           capture_output=True)
         if r.returncode:
             failure = f"curl exit {r.returncode}"
             continue
-        body, _, status = r.stdout.rpartition(b"\n")
+        body, _, tail = r.stdout.rpartition(b"\n")
+        status, _, retry_after = tail.partition(b" ")
         status = int(status)
         if status < 400:
             return body
         error = _json_error(body)
         failure = f"HTTP {status}" + ("" if error is None else f": {error}")
-        if status != 429 and status < 500:
+        if status not in (408, 429) and status < 500:
             if error is not None:
                 return body
             raise TransportError(failure)
-    raise TransportError(f"{failure} ({attempts} attempts)")
+        if retry_after.strip().isdigit():  # the HTTP-date form is left to the backoff
+            pause = min(int(retry_after), CURL_RETRY_AFTER_CAP)
+    raise TransportError(f"{failure} ({CURL_ATTEMPTS} attempts)")
 
 
 def eth(url, method, params):
@@ -159,14 +167,10 @@ def eth(url, method, params):
 
 
 def celestia_block(url, height):
-    for _ in range(4):  # the public node times out on large blocks now and then
-        try:
-            out = json.loads(_curl([f"{url}/block?height={height}"], attempts=1))
-        except (ValueError, TransportError):  # bad JSON, a timeout or an HTTP error
-            continue
-        if "result" in out:
-            return out["result"]
-    raise RuntimeError(f"celestia block {height} unavailable")
+    out = json.loads(_curl([f"{url}/block?height={height}"]))
+    if "result" not in out:
+        raise RuntimeError(f"celestia block {height}: {out.get('error')}")
+    return out["result"]
 
 
 # ------------------------------------------------------------------------------------------------ celestia
@@ -466,7 +470,11 @@ class FeedSpreadError(FeedError):
 
 
 class FeedStaleError(FeedError):
-    """A live item is older than MAX_FEED_AGE: a later fetch can cure it."""
+    """A live item is older than MAX_FEED_AGE: a later fetch can cure it, unless it was stale on arrival."""
+
+    def __init__(self, currency, timestamp, now):
+        super().__init__(f"{currency}: item from {timestamp} is stale at {now}")
+        self.currency, self.timestamp = currency, timestamp
 
 
 def _check_window(cur, expiry, now):
@@ -502,7 +510,7 @@ def _signed(item, now, live):
     if item["deadline"] < now or item["timestamp"] > now:
         raise FeedError(f"{item['currency']}: item outside [timestamp, deadline] at {now}")
     if live and now - item["timestamp"] > MAX_FEED_AGE:
-        raise FeedStaleError(f"{item['currency']}: item from {item['timestamp']} is stale at {now}")
+        raise FeedStaleError(item["currency"], item["timestamp"], now)
     return {"deadline": item["deadline"], "timestamp": item["timestamp"],
             "signatures": item["signatures"]["signatures"]}
 
@@ -743,22 +751,26 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
     """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
 
     On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later, up to FEED_ATTEMPTS fetches
-    in all. On FeedStaleError they are fetched again once, at once, and only when the first round used a cached
-    currency, which can be stale by now; a stale item in a fresh fetch is raised, as Derive's feed is stuck. `now` is
-    read after each fetch, so the items are judged at the time they are valued.
+    in all. On FeedStaleError they are fetched again once, at once: an item ages in the cache, and while the currencies
+    after it are fetched. An item already stale when its response arrived is raised, as Derive's feed is stuck. `now`
+    is read after each round, so the items are judged at the time they are valued.
     """
     curs = sorted(feed_currencies(recs))
-    cached = any(cur in signed for cur in curs)
+    arrived = {}  # currency -> when this call's latest response for it arrived; none for a cached one
+    refetched = False
     for attempt in range(FEED_ATTEMPTS):
         for cur in curs:
             if attempt or cur not in signed:
                 signed[cur] = fetch(cur)
+                arrived[cur] = int(clock())
         now = int(clock())
         try:
             return (*value_with_feeds(recs, signed, now), now)
-        except FeedStaleError:
-            if attempt or not cached:
+        except FeedStaleError as e:
+            if (refetched or attempt == FEED_ATTEMPTS - 1
+                    or arrived.get(e.currency, e.timestamp) - e.timestamp > MAX_FEED_AGE):
                 raise
+            refetched = True
         except FeedSpreadError:
             if attempt == FEED_ATTEMPTS - 1:
                 raise

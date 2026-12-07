@@ -409,6 +409,35 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(fetched, ["HYPE"])
         self.assertEqual(sleeps, [])
 
+    def as_currency(self, cur, dt):
+        """The fixture's response relabelled as `cur`'s, every item `dt` s later."""
+        out = json.loads(json.dumps(self.signed["HYPE"]).replace('"HYPE"', f'"{cur}"'))
+        for kind in ("spot_data", "fwd_data", "rate_data", "vol_data"):
+            items = out[kind][cur]
+            for item in [items] if kind == "spot_data" else items.values():
+                item["timestamp"] += dt
+                item["deadline"] += dt
+        return out
+
+    def test_item_aged_by_a_slow_fetch_fetched_again_once(self):
+        # ETH arrives fresh; HYPE's fetch then outlasts MAX_FEED_AGE, so ETH's items are stale once both are in.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
+               "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
+        slow = p.MAX_FEED_AGE + 1
+        t, fetched, sleeps = [self.now], [], []
+
+        def fetch(cur):
+            fetched.append(cur)
+            if fetched == ["ETH", "HYPE"]:
+                t[0] += slow
+            return self.as_currency(cur, t[0] - self.now)
+        feeds, _, now = p.value_fresh([rec], fetch, {}, clock=lambda: t[0], sleep=sleeps.append)
+        self.assertEqual(fetched, ["ETH", "HYPE", "ETH", "HYPE"])
+        self.assertEqual(now, self.now + slow)
+        self.assertEqual([s["timestamp"] for s in feeds["spots"]],
+                         [self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"] + slow] * 2)
+        self.assertEqual(sleeps, [])
+
     def test_incoherent_response_fetched_again(self):
         incoherent = copy.deepcopy(self.signed)
         incoherent["HYPE"]["vol_data"]["HYPE"][str(self.LIVE)]["timestamp"] = (
@@ -460,22 +489,27 @@ class CurlTest(unittest.TestCase):
         self.enterContext(mock.patch.object(p.time, "sleep"))
 
     def serve(self, answers, path="/"):
-        """URL of a server answering each POST with the next of `answers`: (status, JSON or raw bytes body), or HANG
-        (no answer until the test ends, then the connection closes)."""
+        """URL of a server answering each request with the next of `answers`: (status, JSON or raw bytes body[,
+        headers]), or HANG (no answer until the test ends, then the connection closes)."""
         released = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["content-length"]))
+                self.do_GET()
+
+            def do_GET(self):
                 answer = answers.pop(0)
                 if answer is HANG:
                     released.wait(10)
                     return
-                code, body = answer
+                code, body, *headers = answer
                 data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(code)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(data)))
+                for name, value in (headers[0] if headers else {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -502,6 +536,32 @@ class CurlTest(unittest.TestCase):
         with mock.patch.object(p, "CURL_TIMEOUT", 1):
             self.assertEqual(p.eth(self.serve(answers), "eth_blockNumber", []), "0x10")
         self.assertEqual(answers, [])
+
+    def test_request_timeout_retried(self):
+        answers = [(408, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "request timeout"}}),
+                   self.OK]
+        self.assertEqual(p.eth(self.serve(answers), "eth_blockNumber", []), "0x10")
+        self.assertEqual(answers, [])
+
+    def test_retry_after_seconds_honoured_up_to_the_cap(self):
+        for retry_after, pause in (("10", 10), (str(p.CURL_RETRY_AFTER_CAP + 1), p.CURL_RETRY_AFTER_CAP)):
+            with self.subTest(retry_after):
+                answers = [(429, {"error": "rate limited"}, {"Retry-After": retry_after}), self.OK]
+                p.time.sleep.reset_mock()
+                self.assertEqual(p.eth(self.serve(answers), "eth_blockNumber", []), "0x10")
+                p.time.sleep.assert_called_once_with(pause)
+
+    def test_celestia_block_retried_with_backoff(self):
+        answers = [self.BUSY, (200, {"jsonrpc": "2.0", "id": -1, "result": {"block": {"data": {}}}})]
+        self.assertEqual(p.celestia_block(self.serve(answers, ""), 5), {"block": {"data": {}}})
+        p.time.sleep.assert_called_once_with(p.CURL_BACKOFF)
+
+    def test_celestia_block_reports_the_provider_error(self):
+        error = {"code": -32603, "message": "height 5 must be less than or equal to the current blockchain height 4"}
+        answers = [(200, {"jsonrpc": "2.0", "id": -1, "error": error}), self.OK]
+        with self.assertRaisesRegex(RuntimeError, "^celestia block 5: .*current blockchain height 4"):
+            p.celestia_block(self.serve(answers, ""), 5)
+        self.assertEqual(answers, [self.OK])
 
     def test_client_error_not_retried_and_reports_provider_message(self):
         answers = [(400, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid block range"}}),

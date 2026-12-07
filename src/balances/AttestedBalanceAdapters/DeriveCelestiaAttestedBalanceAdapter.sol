@@ -99,13 +99,13 @@ interface IDeriveVerifiableApp {
 ///      prove and a submitter can replay them under the new epoch (ADR 0031, Before acceptance 3). Cached entries also
 ///      read 0 once the newest batch is older than {MAX_ATTESTATION_AGE} by VAPP's proven `lastOpTimestamp`: if Derive
 ///      stops posting batches while its sequencer keeps trading, neither a late first submit nor a replay can make the
-///      stalled batch count again. The owner's `setCelestiaAnchor` writing back an earlier anchor cannot revive entries
-///      cached under it either: a batch since then moved `lastOpTimestamp`. A submit replaces the account's whole
-///      Derive figure: every token the account has cached is settled again with those its records cover, and a token
-///      that comes to 0 is removed from the cache ({_dropsZeroValues}) rather than kept as a live 0 a third party
-///      could clear. So legs of a subaccount left out of a later submit in the same batch read 0 instead of staying at
-///      an older valuation, and a value that fell to zero replaces the old one. Every subaccount holding value must
-///      therefore be in one submit, so {MAX_SUBACCOUNTS} bounds them per fund.
+///      stalled batch count again. The owner's `setCelestiaAnchor` writing back an earlier anchor revives no entry
+///      cached under it once a later batch has moved `lastOpTimestamp`, which a batch with a later op does. A submit
+///      replaces the account's whole Derive figure: every token the account has cached is settled again with those
+///      its records cover, and a token that comes to 0 is removed from the cache ({_dropsZeroValues}) rather than
+///      kept as a live 0 a third party could clear. So legs of a subaccount left out of a later submit in the same
+///      batch read 0 instead of staying at an older valuation, and a value that fell to zero replaces the old one.
+///      Every subaccount holding value must therefore be in one submit, so {MAX_SUBACCOUNTS} bounds them per fund.
 ///
 ///      **Framing is a consistency check, not a proof.** The record's offset is chosen by the submitter; the adapter
 ///      requires the next record's head right after it, or the previous record ending exactly where it starts.
@@ -573,9 +573,10 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache, IDeriveReco
     ///      `lastOpTimestamp` (not by when the entry was written, which a replay could refresh), and VAPP still runs
     ///      the reviewed program and verifier. A batch since the submit moves the epoch. So does the owner's
     ///      `setCelestiaAnchor` writing another anchor; one writing back the submit's anchor reads 0 unless
-    ///      `lastOpTimestamp` is also unchanged since the submit, i.e. no batch came between. VAPP's owner can rotate
-    ///      the program or verifier without a new batch; this turns that into a 0 read rather than a figure from a
-    ///      program nobody reviewed.
+    ///      `lastOpTimestamp` is also unchanged since the submit (no batch with a later op came between), and then the
+    ///      entry is still inside its own batch's {MAX_ATTESTATION_AGE}. VAPP's owner can rotate the program or
+    ///      verifier without a new batch; this turns that into a 0 read rather than a figure from a program nobody
+    ///      reviewed.
     function _isLive(Attestation memory a, address) internal view override returns (bool) {
         (bytes32 epoch,, uint256 lastOp) = _anchor();
         return a.epoch == epoch && _fresh(lastOp) && _programPinned();

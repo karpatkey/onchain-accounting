@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import sys
 import threading
 import unittest
@@ -351,9 +352,13 @@ class BuildFeedsTest(unittest.TestCase):
         negative["HYPE"]["rate_data"]["HYPE"][str(self.LIVE)]["rate"] = "-0.01"
         return negative
 
-    def test_negative_rate_refused_with_a_short(self):
-        with self.assertRaisesRegex(p.FeedError, "negative rate with a short option"):
-            p.build_feeds(self.negative_rate(), [self.opt(self.LIVE), self.opt(self.LIVE, -10**12)], self.now)
+    def test_negative_rate_raises_a_shorts_liability(self):
+        # A short takes the signed rate: the discount e^{|r|τ} > 1 raises its liability above the rate-0 one.
+        short = self.opt(self.LIVE, -10**12)
+        f = p.build_feeds(self.negative_rate(), [short], self.now)
+        at_zero = copy.deepcopy(f)
+        at_zero["expiries"][0]["rate"]["rate"] = "0"
+        self.assertLess(p.option_value12(short, f, self.now), p.option_value12(short, at_zero, self.now))
 
     def test_negative_rate_on_a_long_only_expiry_priced_at_0(self):
         long_ = self.opt(self.LIVE)
@@ -363,21 +368,46 @@ class BuildFeedsTest(unittest.TestCase):
         at_zero["expiries"][0]["rate"]["rate"] = "0"
         self.assertEqual(p.option_value12(long_, f, self.now), p.option_value12(long_, at_zero, self.now))
 
-    def test_stale_cached_currency_fetched_again(self):
+    def stale(self):
         stale = copy.deepcopy(self.signed["HYPE"])
         stale["spot_data"]["HYPE"]["timestamp"] -= p.MAX_FEED_AGE + 1
         for kind in ("fwd_data", "rate_data", "vol_data"):
             stale[kind]["HYPE"][str(self.LIVE)]["timestamp"] -= p.MAX_FEED_AGE + 1
+        return stale
+
+    def test_stale_cached_currency_fetched_again_once(self):
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
+        for refetched in (self.signed["HYPE"], self.stale()):
+            fetched, sleeps = [], []
+
+            def run(refetched=refetched, fetched=fetched, sleeps=sleeps):
+                def fetch(cur):
+                    fetched.append(cur)
+                    return refetched
+                return p.value_fresh([rec], fetch, {"HYPE": self.stale()}, clock=lambda: self.now,
+                                     sleep=sleeps.append)
+            with self.subTest(fresh=refetched is self.signed["HYPE"]):
+                if refetched is self.signed["HYPE"]:
+                    feeds, _, _ = run()
+                    self.assertEqual(feeds["spots"][0]["timestamp"], refetched["spot_data"]["HYPE"]["timestamp"])
+                else:
+                    with self.assertRaises(p.FeedStaleError):
+                        run()
+                self.assertEqual(fetched, ["HYPE"])
+                self.assertEqual(sleeps, [])
+
+    def test_stale_fresh_fetch_raised_at_once(self):
+        # Derive serving a stale item: fetching again returns it again.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
         fetched, sleeps = [], []
 
         def fetch(cur):
             fetched.append(cur)
-            return self.signed["HYPE"]
-        feeds, _, _ = p.value_fresh([rec], fetch, {"HYPE": stale}, clock=lambda: self.now, sleep=sleeps.append)
+            return self.stale()
+        with self.assertRaises(p.FeedStaleError):
+            p.value_fresh([rec], fetch, {}, clock=lambda: self.now, sleep=sleeps.append)
         self.assertEqual(fetched, ["HYPE"])
-        self.assertEqual(feeds["spots"][0]["timestamp"], self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"])
-        self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE])
+        self.assertEqual(sleeps, [])
 
     def test_incoherent_response_fetched_again(self):
         incoherent = copy.deepcopy(self.signed)
@@ -419,18 +449,30 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(tried, [1])
 
 
-class CurlTest(unittest.TestCase):
-    """_curl against a loopback server."""
+HANG = object()
 
-    def test_retried_failure_leaves_only_the_successful_body(self):
-        answers = [(503, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "busy"}}),
-                   (200, {"jsonrpc": "2.0", "id": 1, "result": "0x10"})]
+
+class CurlTest(unittest.TestCase):
+    """_curl against a loopback server, backoff pauses stubbed out."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}))
+        self.enterContext(mock.patch.object(p.time, "sleep"))
+
+    def serve(self, answers, path="/"):
+        """URL of a server answering each POST with the next of `answers`: (status, JSON or raw bytes body), or HANG
+        (no answer until the test ends, then the connection closes)."""
+        released = threading.Event()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["content-length"]))
-                code, body = answers.pop(0)
-                data = json.dumps(body).encode()
+                answer = answers.pop(0)
+                if answer is HANG:
+                    released.wait(10)
+                    return
+                code, body = answer
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(code)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(data)))
@@ -440,15 +482,50 @@ class CurlTest(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            with mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"}):
-                self.assertEqual(p.eth(f"http://127.0.0.1:{server.server_port}/", "eth_blockNumber", []), "0x10")
-        finally:
-            server.shutdown()
-            server.server_close()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(released.set)
+        return f"http://127.0.0.1:{server.server_port}{path}"
+
+    OK = (200, {"jsonrpc": "2.0", "id": 1, "result": "0x10"})
+    BUSY = (503, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "busy"}})
+
+    def test_retried_failure_leaves_only_the_successful_body(self):
+        answers = [self.BUSY, self.OK]
+        self.assertEqual(p.eth(self.serve(answers), "eth_blockNumber", []), "0x10")
         self.assertEqual(answers, [])
+
+    def test_timeout_retried(self):
+        answers = [HANG, self.OK]
+        with mock.patch.object(p, "CURL_TIMEOUT", 1):
+            self.assertEqual(p.eth(self.serve(answers), "eth_blockNumber", []), "0x10")
+        self.assertEqual(answers, [])
+
+    def test_client_error_not_retried_and_reports_provider_message(self):
+        answers = [(400, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid block range"}}),
+                   self.OK]
+        with self.assertRaisesRegex(RuntimeError, "eth_getLogs: .*invalid block range"):
+            p.eth(self.serve(answers), "eth_getLogs", [])
+        self.assertEqual(answers, [self.OK])
+
+    def test_failure_reported_without_the_url(self):
+        key = "FAKEKEY0123456789"
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            closed = f"http://127.0.0.1:{s.getsockname()[1]}/v2/{key}"
+        cases = {
+            "HTTP 401": self.serve([(401, b"<html>Unauthorized</html>")], f"/v2/{key}"),
+            "HTTP 503: {'code': -32000, 'message': 'busy'}": self.serve([self.BUSY] * p.CURL_ATTEMPTS, f"/v2/{key}"),
+            "curl exit 7": closed,
+        }
+        for want, url in cases.items():
+            with self.subTest(want):
+                code, report = p.preflight_verdict(lambda m, prm, url=url: p.eth(url, m, prm), SAFE)
+                self.assertEqual(code, 2)
+                self.assertIn(want, report["error"])
+                self.assertNotIn(key, report["error"])
 
 
 SAFE = "0x8c79753aad88183f5747c91684d6c0cbfcb27476"

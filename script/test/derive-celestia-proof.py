@@ -104,15 +104,50 @@ MAX_SUBACCOUNTS = 8  # DeriveCelestiaAttestedBalanceAdapter.MAX_SUBACCOUNTS
 MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
 MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
 SECONDS_PER_YEAR = 365 * 86400
+# HTTP: each attempt is its own curl process, CURL_TIMEOUT s at most; CURL_BACKOFF s before the second, doubled after.
+CURL_ATTEMPTS = 4
+CURL_TIMEOUT = 120
+CURL_BACKOFF = 1
 
 
 # ------------------------------------------------------------------------------------------------ transport
 
-def _curl(args, retry=True):
-    # -f: a failed attempt writes no body, else a retry's output is two JSON documents. --retry-max-time bounds
-    # retries curl would otherwise stretch by an unbounded Retry-After.
-    extra = ["--retry", "3", "--retry-max-time", "60"] if retry else []
-    return subprocess.run(["curl", "-s", "-f", "-m", "120", *extra, *args], capture_output=True, check=True).stdout
+class TransportError(RuntimeError):
+    """A request failed: curl's exit code or the HTTP status, with the provider's message. Never the URL or the curl
+    command line: an RPC URL can carry an API key."""
+
+
+def _json_error(body):
+    """The `error` member of a JSON object body, else None."""
+    try:
+        out = json.loads(body)
+    except ValueError:
+        return None
+    return out.get("error") if isinstance(out, dict) else None
+
+
+def _curl(args, attempts=CURL_ATTEMPTS):
+    """The response body, after up to `attempts` tries. One curl process per try, so a failed try's body never mixes
+    into the next. A transport failure (curl exit: timeout, connect, DNS) and HTTP 429 or 5xx are retried; another 4xx
+    is not, and its JSON error body is returned for the caller to report the provider's message."""
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(CURL_BACKOFF << (attempt - 1))
+        r = subprocess.run(["curl", "-s", "-m", str(CURL_TIMEOUT), "-w", "\n%{http_code}", *args], capture_output=True)
+        if r.returncode:
+            failure = f"curl exit {r.returncode}"
+            continue
+        body, _, status = r.stdout.rpartition(b"\n")
+        status = int(status)
+        if status < 400:
+            return body
+        error = _json_error(body)
+        failure = f"HTTP {status}" + ("" if error is None else f": {error}")
+        if status != 429 and status < 500:
+            if error is not None:
+                return body
+            raise TransportError(failure)
+    raise TransportError(f"{failure} ({attempts} attempts)")
 
 
 def eth(url, method, params):
@@ -126,8 +161,8 @@ def eth(url, method, params):
 def celestia_block(url, height):
     for _ in range(4):  # the public node times out on large blocks now and then
         try:
-            out = json.loads(_curl([f"{url}/block?height={height}"], retry=False))
-        except (ValueError, subprocess.CalledProcessError):  # bad JSON, or curl's timeout / transport error
+            out = json.loads(_curl([f"{url}/block?height={height}"], attempts=1))
+        except (ValueError, TransportError):  # bad JSON, a timeout or an HTTP error
             continue
         if "result" in out:
             return out["result"]
@@ -480,7 +515,6 @@ def build_feeds(signed, opts, now, spot_currencies=()):
     `spot_currencies`; per (currency, expiry) a forward, plus a rate and a vol when the expiry is live.
     """
     need = {cur: set() for cur in spot_currencies}
-    shorts = set()  # (currency, expiry) with a short option
     for o in opts:
         if o["amount"] == 0:
             continue
@@ -488,8 +522,6 @@ def build_feeds(signed, opts, now, spot_currencies=()):
             raise FeedError(f"option asset {o['asset']} has no configured market")
         cur, expiry = OPTION_MARKETS[o["asset"]], series(o["subId"])[0]
         need.setdefault(cur, set()).add(expiry)
-        if o["amount"] < 0:
-            shorts.add((cur, expiry))
     feeds = {"spots": [], "expiries": []}
     for cur, expiries in sorted(need.items()):
         f = signed[cur]
@@ -513,10 +545,6 @@ def build_feeds(signed, opts, now, spot_currencies=()):
                 rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
                 if rt is None or vo is None:
                     raise FeedError(f"{cur} {e}: no signed rate or vol item")
-                # The pricer floors a negative rate at 0, which under-values an option: safe for a long only.
-                if Decimal(rt["rate"]) < 0 and (cur, e) in shorts:
-                    raise FeedError(f"{cur} {e}: negative rate with a short option, which DeriveOptionPricer refuses "
-                                    "(NegativeRate)")
                 v = vo["vol_data"]
                 entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
                                  **_signed(rt, now, True)}
@@ -549,7 +577,8 @@ def norm_cdf(x):
 
 
 def black76(fwd, strike, vol, tau, rate, is_call):
-    disc = math.exp(-max(rate, 0.0) * tau)
+    """Price at the discount e^{-rate·τ}; `rate` is the held side's effective rate (option_value12)."""
+    disc = math.exp(-rate * tau)
     total_vol, m = vol * math.sqrt(tau), strike / fwd
     std_call = 1.0
     if total_vol < 24:
@@ -588,8 +617,11 @@ def option_value12(o, feeds, now):
     spot = next(_f(s["price"]) for s in feeds["spots"] if s["currency"] == cur)
     fwd = spot + _f(entry["forward"]["fwdDiff"])
     strike = strike8 / 1e8
+    # A larger discount raises both prices: a short takes the signed rate and a long the rate floored at 0, so neither
+    # over-reports whether or not Derive's mark floors it (DeriveOptionPricer).
+    rate = _f(entry["rate"]["rate"])
     price = black76(fwd, strike, svi_vol(entry["vol"], strike), (expiry - now) / SECONDS_PER_YEAR,
-                    _f(entry["rate"]["rate"]), is_call)
+                    rate if o["amount"] < 0 else max(rate, 0.0), is_call)
     v = mag * price
     return math.floor(v) if o["amount"] > 0 else -math.ceil(v)
 
@@ -710,11 +742,13 @@ def feed_currencies(recs):
 def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
     """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
 
-    On FeedSpreadError or FeedStaleError (a cached currency can be stale by now) every needed currency is fetched
-    again, up to FEED_ATTEMPTS fetches in all. `now` is read after each fetch, so the items are judged at the time
-    they are valued.
+    On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later, up to FEED_ATTEMPTS fetches
+    in all. On FeedStaleError they are fetched again once, at once, and only when the first round used a cached
+    currency, which can be stale by now; a stale item in a fresh fetch is raised, as Derive's feed is stuck. `now` is
+    read after each fetch, so the items are judged at the time they are valued.
     """
     curs = sorted(feed_currencies(recs))
+    cached = any(cur in signed for cur in curs)
     for attempt in range(FEED_ATTEMPTS):
         for cur in curs:
             if attempt or cur not in signed:
@@ -722,7 +756,10 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
         now = int(clock())
         try:
             return (*value_with_feeds(recs, signed, now), now)
-        except (FeedSpreadError, FeedStaleError):
+        except FeedStaleError:
+            if attempt or not cached:
+                raise
+        except FeedSpreadError:
             if attempt == FEED_ATTEMPTS - 1:
                 raise
             sleep(FEED_RETRY_PAUSE)
@@ -739,8 +776,8 @@ def is_option_candidate(r, max_options=12):
 def pick_option_record(recs, provable, feeds_for, clock=time.time):
     """(k, feeds, expected, now) for the first USDC + options record that proves and values, or None.
 
-    Stops trying candidates MAX_FEED_AGE s after it starts: a market whose feeds stay incoherent costs every candidate
-    in it FEED_ATTEMPTS fetches, and the pinned batch ages meanwhile.
+    A bound on how long picking runs: checked between candidates, it stops MAX_FEED_AGE s after it starts, as a market
+    whose items stay incoherent costs each of its candidates FEED_ATTEMPTS fetches.
     """
     deadline = clock() + MAX_FEED_AGE
     for k, r in enumerate(recs):
@@ -981,8 +1018,7 @@ def preflight_verdict(rpc, safe, block=None, chunk=LOG_CHUNK, hyperevm=None, sin
             report["bridge"] = bridge
             report["reasons"] += bridge["reasons"]
             report["ok"] = not report["reasons"]
-    except (RuntimeError, ValueError, KeyError, IndexError, TypeError, AttributeError,
-            subprocess.CalledProcessError) as e:
+    except (RuntimeError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
         return 2, {"ok": False, "block": block, "safe": safe.lower(), "error": f"{type(e).__name__}: {e}"}
     return (0 if report["ok"] else 1), report
 

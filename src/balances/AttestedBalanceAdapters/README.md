@@ -119,9 +119,9 @@ admin-injected amounts, no upgrade path.
   batch raises, its header hash, `celestiaLastCommitment()`, the share commitment of the newest Derive batch blob,
   which every proof is checked against, the state root and the newest batch's time. VAPP's owner can write any anchor
   (`setCelestiaAnchor`) and leaves the root and the time as they are, so an earlier anchor written back revives an
-  entry only if both are unchanged since the submit: then the state is the one the entry was proven from, and the
-  entry is still inside its own batch's 30 minutes. The time alone would not do: a batch may keep it while changing
-  the state. A submit
+  entry only while both equal their values at the submit: then VAPP's root is the same, so no batch has changed the
+  state since the submit, and the entry is still inside its own batch's 30 minutes. Each is needed: a batch may keep
+  the time while changing the root, or keep the root while moving the time later. A submit
   (`submitSubaccounts(account, firstShare, SubaccountProof[], bytes feeds)` or
   `submit(account, abi.encode(firstShare, SubaccountProof[], feeds))`) proves the blob's share 0, which fixes the
   share count and so the tree shape, then the shares holding each subaccount record at their blob indices

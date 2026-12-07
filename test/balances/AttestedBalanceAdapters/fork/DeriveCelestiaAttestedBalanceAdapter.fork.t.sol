@@ -10,6 +10,7 @@ import {
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {DeriveBlobBuilder} from "test/balances/AttestedBalanceAdapters/derive/DeriveBlobBuilder.sol";
 import {DeriveForkFixture} from "test/balances/AttestedBalanceAdapters/derive/DeriveForkFixture.sol";
+import {deriveEpochOf} from "test/balances/AttestedBalanceAdapters/derive/DeriveEpoch.sol";
 import {IDeriveRecordProofs} from "src/balances/AttestedBalanceAdapters/derive/IDeriveRecordProofs.sol";
 
 /// @title DeriveCelestiaAttestedBalanceAdapterForkTest
@@ -69,10 +70,7 @@ contract DeriveCelestiaAttestedBalanceAdapterForkTest is BalanceAdapterTestBase 
 
     function test_realRecord_landsAndReadsBack() public {
         adapter.submit(account, DeriveForkFixture.payload(json));
-        IDeriveVerifiableApp vapp = IDeriveVerifiableApp(VAPP);
-        (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
-        bytes32 anchorEpoch =
-            keccak256(abi.encode(height, headerHash, commitment, vapp.stateRoot(), vapp.lastOpTimestamp()));
+        bytes32 anchorEpoch = deriveEpochOf(IDeriveVerifiableApp(VAPP));
         uint256 n;
         while (vm.keyExistsJson(json, string.concat(".expected[", vm.toString(n), "]"))) {
             string memory k = string.concat(".expected[", vm.toString(n), "]");

@@ -19,7 +19,8 @@ import {CelestiaShareProof} from "src/balances/AttestedBalanceAdapters/derive/Ce
 ///      that warp to a fixture's time do not need to re-stamp the batch; staleness tests set it explicitly.
 ///      A new commitment is a new batch, so it raises the Celestia height and moves the state root as VAPP's
 ///      `submitBatch` does; setting the live commitment again is the same batch and changes nothing. {advanceHeight} is
-///      a batch that posts no blob.
+///      a batch that posts no blob; with `moveRoot` false it keeps the state root too, as `submitBatch` allows
+///      (`newRoot == oldRoot`).
 contract MockDeriveVapp is IDeriveVerifiableApp {
     bytes32 public celestiaLastCommitment;
     uint64 public celestiaTrustedHeight;
@@ -32,14 +33,15 @@ contract MockDeriveVapp is IDeriveVerifiableApp {
     function setCommitment(bytes32 c) external {
         if (c == celestiaLastCommitment) return;
         celestiaLastCommitment = c;
-        advanceHeight();
+        advanceHeight(true);
     }
 
-    /// @notice A batch that leaves the commitment as it is: the height, header hash and state root move.
-    function advanceHeight() public {
+    /// @notice A batch that leaves the commitment as it is: the height and header hash move, and the state root
+    ///         if `moveRoot`.
+    function advanceHeight(bool moveRoot) public {
         ++celestiaTrustedHeight;
         celestiaTrustedHeaderHash = keccak256(abi.encode("celestia-header", celestiaTrustedHeight));
-        stateRoot = keccak256(abi.encode("state-root", stateRoot));
+        if (moveRoot) stateRoot = keccak256(abi.encode("state-root", stateRoot));
     }
 
     function getCelestiaAnchor() external view returns (uint64, bytes32, bytes32) {

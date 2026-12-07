@@ -95,14 +95,14 @@ interface IDeriveVerifiableApp {
 ///      **Freshness.** Only the newest batch's commitment is on Ethereum, and a blob only carries subaccounts that
 ///      changed, so a submit needs the fund's records in the newest batch. The intended flow touches the account
 ///      first (a dust transfer between the fund's own subaccounts) and submits in the settlement transaction.
-///      The epoch is the hash of VAPP's Celestia anchor (height, header hash, commitment), `stateRoot` and
-///      `lastOpTimestamp`, and every batch raises the height, so cached entries read 0 after the next batch (about 10
-///      minutes), even one that posts no blob. VAPP does not require the commitment to change, so after a blob-less
-///      batch the old shares still prove and a submitter can replay them under the new epoch (ADR 0031, Before
+///      The epoch ({_anchor}) moves at every batch, one without a blob included, so cached entries read 0 after the
+///      next batch (about 10 minutes). VAPP does not require the commitment to change, so after a blob-less batch
+///      the old shares still prove and a submitter can replay them under the new epoch (ADR 0031, Before
 ///      acceptance 3). Cached entries also read 0 once the newest batch is older than {MAX_ATTESTATION_AGE} by VAPP's
 ///      proven `lastOpTimestamp`: if Derive stops posting batches while its sequencer keeps trading, neither a late
 ///      first submit nor a replay can make the stalled batch count again. An earlier anchor the owner's
-///      `setCelestiaAnchor` writes back revives no entry whose state has moved since ({_anchor}). A submit
+///      `setCelestiaAnchor` writes back revives an entry only while VAPP's `stateRoot` and `lastOpTimestamp` equal
+///      their values at the submit ({_anchor}). A submit
 ///      replaces the account's whole Derive figure: every token the account has cached is settled again with those
 ///      its records cover, and a token that comes to 0 is removed from the cache ({_dropsZeroValues}) rather than
 ///      kept as a live 0 a third party could clear. So legs of a subaccount left out of a later submit in the same
@@ -549,21 +549,23 @@ contract DeriveCelestiaAttestedBalanceAdapter is AttestedValueCache, IDeriveReco
     }
 
     /// @inheritdoc AttestedValueCache
-    /// @dev The hash of VAPP's Celestia anchor, `stateRoot` and `lastOpTimestamp` ({_anchor}). Every batch raises the
-    ///      height, so the epoch moves at every batch, one that posts no new blob included. Zero while VAPP holds no
-    ///      commitment: there is no blob to prove against, and the base refuses a zero epoch.
+    /// @dev {_anchor}'s epoch; the base refuses a zero epoch.
     function _liveEpoch() internal view override returns (bytes32 epoch) {
         (epoch,,) = _anchor();
     }
 
     /// @dev The epoch, the hash of `(height, headerHash, lastCommitment, stateRoot, lastOpTimestamp)` (zero while the
-    ///      commitment is zero), with the commitment and `lastOpTimestamp`. The owner's `setCelestiaAnchor` writes any
-    ///      anchor and leaves `stateRoot` and `lastOpTimestamp` as they are, so an earlier anchor written back revives
-    ///      an entry cached under it only if both are unchanged since the submit. Then VAPP holds the state the entry
-    ///      was proven from, and the entry is still inside its own batch's {MAX_ATTESTATION_AGE}. The timestamp alone
-    ///      does not show this: VAPP accepts a batch with `minOp == maxOp == lastOpTimestamp`, which changes the state
-    ///      but not the timestamp. Both change only at a batch, which raises the height anyway, or at `setRoot`, which
-    ///      zeroes `lastOpTimestamp` (already a 0 read), so no fresh entry reads 0 early.
+    ///      commitment is zero), with the commitment and `lastOpTimestamp`. Every batch raises the height, so the
+    ///      epoch moves at every batch, one that posts no new blob included. The owner's `setCelestiaAnchor` writes
+    ///      any anchor and leaves `stateRoot` and `lastOpTimestamp` as they are, so an earlier anchor written back
+    ///      revives an entry cached under it only while both equal their values at the submit: VAPP's root is the
+    ///      same, so no batch has changed the state since the submit, and the entry is still inside its own batch's
+    ///      {MAX_ATTESTATION_AGE}. Each is needed: VAPP accepts a batch with `minOp == maxOp == lastOpTimestamp`,
+    ///      which moves the root but not the timestamp, and one with `newRoot == oldRoot`, which moves the timestamp
+    ///      but not the root and would otherwise keep the entry live past its own batch's age (option marks move with
+    ///      time). `stateRoot` is written only by `initialize` (before any entry), `submitBatch` (which raises the
+    ///      height anyway) and `setRoot` (which zeroes `lastOpTimestamp`, already a 0 read), so no fresh entry reads 0
+    ///      early.
     function _anchor() private view returns (bytes32 epoch, bytes32 commitment, uint256 lastOp) {
         uint64 height;
         bytes32 headerHash;

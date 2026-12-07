@@ -7,6 +7,7 @@ import {
 } from "test/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.t.sol";
 import {DeriveBlobBuilder} from "test/balances/AttestedBalanceAdapters/derive/DeriveBlobBuilder.sol";
 import {ForgedBlob} from "test/balances/AttestedBalanceAdapters/derive/DeriveForgedBlob.sol";
+import {deriveEpochOf} from "test/balances/AttestedBalanceAdapters/derive/DeriveEpoch.sol";
 import {
     DeriveCelestiaAttestedBalanceAdapter
 } from "src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol";
@@ -455,7 +456,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         _submit(alice, b.payload(b.proof(0, 100, false)));
         assertTrue(adapter.isAttestationLive(alice, address(tokenA)));
 
-        vapp.advanceHeight();
+        vapp.advanceHeight(true);
         assertEq(vapp.celestiaLastCommitment(), b.commitment, "fixture: the commitment is unchanged");
         (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
         assertEq(amount, 0, "read 0 after a blob-less batch");
@@ -470,19 +471,14 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
         bytes memory old = b.payload(b.proof(0, 100, false));
         _submit(alice, old);
-        vapp.advanceHeight();
+        vapp.advanceHeight(true);
 
         _submit(alice, old);
         (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
         assertEq(amount, 7 ether, "the replay is accepted");
         assertTrue(adapter.isAttestationLive(alice, address(tokenA)));
-        (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
         (, bytes32 epoch,) = adapter.attestations(alice, address(tokenA));
-        assertEq(
-            epoch,
-            keccak256(abi.encode(height, headerHash, commitment, vapp.stateRoot(), vapp.lastOpTimestamp())),
-            "cached under the new anchor"
-        );
+        assertEq(epoch, deriveEpochOf(vapp), "cached under the new anchor");
     }
 
     // ──────────────────────────────────────────────────────────────── (h) feeds beyond the PR's tests

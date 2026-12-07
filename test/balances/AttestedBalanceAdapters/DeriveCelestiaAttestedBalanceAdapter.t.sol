@@ -780,17 +780,16 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
     }
 
-    /// @dev VAPP's owner writes the submit's anchor back after a later batch: the anchor matches again, but the later
-    ///      batch moved `lastOpTimestamp`, so the entry cached under the old anchor stays dead.
-    function test_anchorWrittenBackAfterLaterBatch_readsZero() public {
+    /// @dev Submits under the current anchor, runs `laterBatch` 10 minutes on (given the state root at the submit),
+    ///      has VAPP's owner write the submit's anchor back, and requires the entry to stay dead.
+    function _assertAnchorWriteBackReadsZero(function(bytes32) internal laterBatch) internal {
         vapp.setLastOpTimestamp(uint64(block.timestamp));
         DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
         _submit(alice, b.payload(b.proof(0, 100, false)));
         (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
 
         skip(10 minutes);
-        vapp.setCommitment(keccak256("next batch"));
-        vapp.setLastOpTimestamp(uint64(vm.getBlockTimestamp())); // via_ir folds `block.timestamp` across the skip
+        laterBatch(vapp.stateRoot());
         vapp.setCelestiaAnchor(height, headerHash, commitment);
 
         (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
@@ -799,25 +798,29 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
     }
 
+    /// @dev VAPP accepts a batch with `newRoot == oldRoot`: it moves `lastOpTimestamp` but not the state root. The
+    ///      owner writing the submit's anchor back after one must still not revive the entry past its own batch's
+    ///      age, since the timestamp it moved is in the epoch.
+    function test_anchorWrittenBackAfterLaterBatch_readsZero() public {
+        _assertAnchorWriteBackReadsZero(_batchKeepingRoot);
+    }
+
+    function _batchKeepingRoot(bytes32 root) internal {
+        vapp.advanceHeight(false);
+        vapp.setLastOpTimestamp(uint64(vm.getBlockTimestamp())); // via_ir folds `block.timestamp` across the skip
+        assertEq(vapp.stateRoot(), root, "the batch kept the state root");
+    }
+
     /// @dev VAPP accepts a batch with `minOp == maxOp == lastOpTimestamp`: it changes the state but not the timestamp.
     ///      The owner writing the submit's anchor back after one must still not revive the entry, since the state
     ///      root it moved is in the epoch.
     function test_anchorWrittenBackAfterSameTimestampBatch_readsZero() public {
-        vapp.setLastOpTimestamp(uint64(block.timestamp));
-        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
-        _submit(alice, b.payload(b.proof(0, 100, false)));
-        (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
-        bytes32 root = vapp.stateRoot();
+        _assertAnchorWriteBackReadsZero(_batchKeepingTimestamp);
+    }
 
-        skip(10 minutes);
+    function _batchKeepingTimestamp(bytes32 root) internal {
         vapp.setCommitment(keccak256("same-timestamp batch"));
         assertNotEq(vapp.stateRoot(), root, "the batch moved the state root");
-        vapp.setCelestiaAnchor(height, headerHash, commitment);
-
-        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
-        assertEq(amount, 0);
-        assertEq(adapter.getAdapterPositions(alice, address(0)).length, 0);
-        assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
     }
 
     /// @dev Derive stops posting batches but its sequencer keeps trading: the commitment, and so the epoch, stays

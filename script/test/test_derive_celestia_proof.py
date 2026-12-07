@@ -451,6 +451,39 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual([s["currency"] for s in feeds["spots"]], ["BTC", "ETH", "HYPE"])
         self.assertEqual(sleeps, [])
 
+    def test_near_stale_currency_fetched_again_after_the_stale_one(self):
+        # HYPE's cached items are 299 s old; fetching the stale ETH takes 2 s, so HYPE is stale in the next round.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
+               "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
+        oldest = self.now - min(self.signed["HYPE"][kind]["HYPE"][str(self.LIVE)]["timestamp"]
+                                for kind in ("fwd_data", "rate_data", "vol_data"))
+        cached = {"ETH": self.as_currency("ETH", -(p.MAX_FEED_AGE + 1)),
+                  "HYPE": self.as_currency("HYPE", oldest - (p.MAX_FEED_AGE - 1))}
+        t, fetched, sleeps = [self.now], [], []
+
+        def fetch(cur):
+            fetched.append(cur)
+            t[0] += 2
+            return self.as_currency(cur, t[0] - self.now)
+        feeds, _, now = p.value_fresh([rec], fetch, cached, clock=lambda: t[0], sleep=sleeps.append)
+        self.assertEqual(fetched, ["ETH", "HYPE"])
+        self.assertEqual(now, self.now + 4)
+        self.assertEqual([s["currency"] for s in feeds["spots"]], ["ETH", "HYPE"])
+        self.assertEqual(sleeps, [])
+
+    def test_stale_item_raised_before_a_missing_settlement_item(self):
+        # A response cached before SETTLED expired: its spot is stale and it lacks the settlement item.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
+               "options": [self.opt(self.LIVE), self.opt(self.SETTLED)]}
+        fetched = []
+
+        def fetch(cur):
+            fetched.append(cur)
+            return self.signed["HYPE"]
+        feeds, _, _ = p.value_fresh([rec], fetch, {"HYPE": self.stale()}, clock=lambda: self.now)
+        self.assertEqual(fetched, ["HYPE"])
+        self.assertEqual([e["forward"]["expiry"] for e in feeds["expiries"]], [self.SETTLED, self.LIVE])
+
     def test_incoherent_response_fetched_again(self):
         incoherent = copy.deepcopy(self.signed)
         incoherent["HYPE"]["vol_data"]["HYPE"][str(self.LIVE)]["timestamp"] = (
@@ -572,27 +605,42 @@ class CurlTest(unittest.TestCase):
         self.assertEqual(answers, [self.OK])
         p.time.sleep.assert_not_called()
 
+    # A Celestia node answers HTTP 500 for a height past its head, as for height 0 or a pruned or malformed one.
+    NODE_BEHIND = (500, {"jsonrpc": "2.0", "id": -1, "error": {
+        "code": -32603, "message": "Internal error",
+        "data": "height 999999999 must be less than or equal to the current blockchain height 16584976"}})
+
     def test_celestia_block_retried_with_backoff(self):
-        answers = [self.BUSY, (200, {"jsonrpc": "2.0", "id": -1, "result": {"block": {"data": {}}}})]
+        answers = [self.NODE_BEHIND, (200, {"jsonrpc": "2.0", "id": -1, "result": {"block": {"data": {}}}})]
         self.assertEqual(p.celestia_block(self.serve(answers, ""), 5), {"block": {"data": {}}})
         p.time.sleep.assert_called_once_with(p.CURL_BACKOFF)
 
-    def test_celestia_block_node_error_retried(self):
-        behind = {"code": -32603, "message": "height 5 must be less than or equal to the current blockchain height 4"}
-        answers = [(200, {"jsonrpc": "2.0", "id": -1, "error": behind}),
-                   (200, {"jsonrpc": "2.0", "id": -1, "result": {"block": {"data": {}}}})]
-        self.assertEqual(p.celestia_block(self.serve(answers, ""), 5), {"block": {"data": {}}})
-        p.time.sleep.assert_called_once_with(p.CURL_BACKOFF)
+    def test_celestia_block_reports_the_node_error_without_the_url(self):
+        answers = [self.NODE_BEHIND] * p.CURL_ATTEMPTS
+        url = self.serve(answers, "")
+        with self.assertRaisesRegex(p.TransportError, "^HTTP 500: .*current blockchain height 16584976") as cm:
+            p.celestia_block(url, 999999999)
+        self.assertNotIn(url, str(cm.exception))
+        self.assertEqual(answers, [])
 
-    def test_celestia_block_reports_the_last_provider_error(self):
-        busy = (200, {"jsonrpc": "2.0", "id": -1, "error": {"code": -32000, "message": "busy"}})
-        error = {"code": -32603, "message": "height 5 must be less than or equal to the current blockchain height 4"}
-        answers = [busy] * (p.CURL_ATTEMPTS - 1) + [(200, {"jsonrpc": "2.0", "id": -1, "error": error}), self.OK]
-        with self.assertRaisesRegex(RuntimeError, "^celestia block 5: .*current blockchain height 4"):
+    def test_celestia_block_client_error_reported_at_once(self):
+        error = {"code": -32602, "message": "invalid height"}
+        answers = [(400, {"jsonrpc": "2.0", "id": -1, "error": error}), self.OK]
+        with self.assertRaisesRegex(RuntimeError, "^celestia block 5: .*invalid height"):
             p.celestia_block(self.serve(answers, ""), 5)
         self.assertEqual(answers, [self.OK])
-        self.assertEqual(p.time.sleep.call_args_list, [mock.call(p.CURL_BACKOFF << i)
-                                                       for i in range(p.CURL_ATTEMPTS - 1)])
+        p.time.sleep.assert_not_called()
+
+    def test_answer_with_an_error_refused_even_with_a_result(self):
+        # A non-conforming node: taking its empty log list would see nothing in flight.
+        both = (200, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32005, "message": "too many logs"}, "result": []})
+        url, chain = self.serve([both] * 8), FakeChain()
+        code, report = p.preflight_verdict(
+            lambda m, prm: p.eth(url, m, prm) if m == "eth_getLogs" else chain(m, prm), SAFE, PreflightTest.BLOCK)
+        self.assertEqual(code, 2)
+        self.assertIn("too many logs", report["error"])
+        null = (200, {"jsonrpc": "2.0", "id": 1, "error": None, "result": "0x10"})
+        self.assertEqual(p.eth(self.serve([null]), "eth_blockNumber", []), "0x10")
 
     def test_client_error_not_retried_and_reports_provider_message(self):
         answers = [(400, {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid block range"}}),

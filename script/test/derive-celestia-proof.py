@@ -162,9 +162,10 @@ def _curl(args):
 
 
 def _result(args, label):
-    """The `result` of a JSON-RPC answer; RuntimeError(label: the provider's error) when it has none."""
+    """The `result` of a JSON-RPC answer; RuntimeError(label: the provider's error) when it carries an error or no
+    result. A non-conforming node can send both, and its result (an empty log list) would pass the preflight."""
     out = json.loads(_curl(args))
-    if "result" not in out:
+    if out.get("error") is not None or "result" not in out:
         raise RuntimeError(f"{label}: {out.get('error')}")
     return out["result"]
 
@@ -175,18 +176,7 @@ def eth(url, method, params):
 
 
 def celestia_block(url, height):
-    """The block at `height`. An answer without a result (a node a block behind) is retried like a failed request:
-    up to CURL_ATTEMPTS tries with the same backoff, then the last error is raised."""
-    for attempt in range(CURL_ATTEMPTS):
-        if attempt:
-            time.sleep(CURL_BACKOFF << (attempt - 1))
-        try:
-            return _result([f"{url}/block?height={height}"], f"celestia block {height}")
-        except TransportError:
-            raise
-        except RuntimeError as e:
-            failure = e
-    raise failure
+    return _result([f"{url}/block?height={height}"], f"celestia block {height}")
 
 
 # ------------------------------------------------------------------------------------------------ celestia
@@ -547,36 +537,42 @@ def build_feeds(signed, opts, now, spot_currencies=()):
         cur, expiry = OPTION_MARKETS[o["asset"]], series(o["subId"])[0]
         need.setdefault(cur, set()).add(expiry)
     feeds, stale = {"spots": [], "expiries": []}, {}
-    for cur, expiries in sorted(need.items()):
-        f = signed[cur]
-        if cur in spot_currencies or any(e > now for e in expiries):
-            s = f["spot_data"][cur]
-            feeds["spots"].append({"currency": cur, "price": _wad(s["price"]), "confidence": _wad(s["confidence"]),
-                                   **_signed(s, now, True, stale)})
-        for e in sorted(expiries):
-            _check_window(cur, e, now)
-            live, k = e > now, str(e)
-            fw = f["fwd_data"][cur].get(k)
-            if fw is None:
-                raise FeedError(f"{cur} {e}: no signed forward item")
-            if not live and fw["timestamp"] != e:
-                raise FeedError(f"{cur} {e}: expired, and Derive has not published its settlement item")
-            entry = {"currency": cur, "forward": {
-                "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
-                "latest": str(int(Decimal(fw["spot_aggregate_latest"]))), "fwdDiff": _wad(fw["fwd_diff"]),
-                "confidence": _wad(fw["confidence"]), **_signed(fw, now, live, stale)}}
-            if live:
-                rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
-                if rt is None or vo is None:
-                    raise FeedError(f"{cur} {e}: no signed rate or vol item")
-                v = vo["vol_data"]
-                entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
-                                 **_signed(rt, now, True, stale)}
-                entry["vol"] = {"expiry": e, "a": _wad(v["SVI_a"]), "b": _wad(v["SVI_b"]), "rho": _wad(v["SVI_rho"]),
-                                "m": _wad(v["SVI_m"]), "sigma": _wad(v["SVI_sigma"]), "sviFwd": _wad(v["SVI_fwd"]),
-                                "refTau": _wad(v["SVI_refTau"]), "confidence": _wad(vo["confidence"]),
-                                **_signed(vo, now, True, stale)}
-            feeds["expiries"].append(entry)
+    try:
+        for cur, expiries in sorted(need.items()):
+            f = signed[cur]
+            if cur in spot_currencies or any(e > now for e in expiries):
+                s = f["spot_data"][cur]
+                feeds["spots"].append({"currency": cur, "price": _wad(s["price"]), "confidence": _wad(s["confidence"]),
+                                       **_signed(s, now, True, stale)})
+            for e in sorted(expiries):
+                _check_window(cur, e, now)
+                live, k = e > now, str(e)
+                fw = f["fwd_data"][cur].get(k)
+                if fw is None:
+                    raise FeedError(f"{cur} {e}: no signed forward item")
+                if not live and fw["timestamp"] != e:
+                    raise FeedError(f"{cur} {e}: expired, and Derive has not published its settlement item")
+                entry = {"currency": cur, "forward": {
+                    "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
+                    "latest": str(int(Decimal(fw["spot_aggregate_latest"]))), "fwdDiff": _wad(fw["fwd_diff"]),
+                    "confidence": _wad(fw["confidence"]), **_signed(fw, now, live, stale)}}
+                if live:
+                    rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
+                    if rt is None or vo is None:
+                        raise FeedError(f"{cur} {e}: no signed rate or vol item")
+                    v = vo["vol_data"]
+                    entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
+                                     **_signed(rt, now, True, stale)}
+                    entry["vol"] = {"expiry": e, "a": _wad(v["SVI_a"]), "b": _wad(v["SVI_b"]),
+                                    "rho": _wad(v["SVI_rho"]), "m": _wad(v["SVI_m"]), "sigma": _wad(v["SVI_sigma"]),
+                                    "sviFwd": _wad(v["SVI_fwd"]), "refTau": _wad(v["SVI_refTau"]),
+                                    "confidence": _wad(vo["confidence"]), **_signed(vo, now, True, stale)}
+                feeds["expiries"].append(entry)
+    except FeedError as err:
+        # Stale first: a fresh response can carry what a stale one lacks (an expiry's settlement item).
+        if not stale:
+            raise
+        raise FeedStaleError(stale, now) from err
     if stale:
         raise FeedStaleError(stale, now)
     spot_ts = {s["currency"]: s["timestamp"] for s in feeds["spots"]}
@@ -769,14 +765,15 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
     """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
 
     On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later, up to FEED_ATTEMPTS fetches
-    in all. On FeedStaleError the currencies with a stale item are fetched again once, at once: an item ages in the
-    cache, and while the currencies after it are fetched. Only those, as fetching a slow one again would age the
-    others again. An item already stale when its response arrived is raised, as Derive's feed is stuck. `now` is read
-    after each round, so the items are judged at the time they are valued.
+    in all. On FeedStaleError the currencies with a stale item are fetched again, at once, each once per call: an
+    item ages in the cache, and while the currencies after it are fetched. Only those, as fetching a slow one again
+    would age the others again. An item already stale when its response arrived, or again after its refetch, is
+    raised, as Derive's feed is stuck. `now` is read after each round, so the items are judged at the time they are
+    valued.
     """
     curs = sorted(feed_currencies(recs))
     arrived = {}  # currency -> when this call's latest response for it arrived; none for a cached one
-    refetched = False
+    refetched = set()  # currencies fetched again in this call for a stale item
     fetching = [cur for cur in curs if cur not in signed]
     for attempt in range(FEED_ATTEMPTS):
         for cur in fetching:
@@ -786,10 +783,11 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
         try:
             return (*value_with_feeds(recs, signed, now), now)
         except FeedStaleError as e:
-            if (refetched or attempt == FEED_ATTEMPTS - 1
+            if (attempt == FEED_ATTEMPTS - 1 or refetched & e.stale.keys()
                     or any(arrived.get(cur, ts) - ts > MAX_FEED_AGE for cur, ts in e.stale.items())):
                 raise
-            refetched, fetching = True, sorted(e.stale)
+            fetching = sorted(e.stale)
+            refetched.update(fetching)
         except FeedSpreadError:
             if attempt == FEED_ATTEMPTS - 1:
                 raise

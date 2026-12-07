@@ -309,13 +309,13 @@ and 4 s pauses between them; it retries a curl failure and HTTP 408, 429 and 5xx
 status's `Retry-After` in seconds (as a 429 or 503 sends) sets the pause instead, up to 15 s; a longer one is raised
 at once, so a request takes at most 525 s. Celestia blocks use the same request retries: a node behind answers HTTP
 500, which is retried, and a 4xx error is reported at once. An error carries the curl exit code or HTTP status and
-the provider's message, never the URL. A stale feed item, cached or aged while other currencies were fetched, has its
-currency refetched, each currency at most once per valuation and only the currencies with a stale item; one already
-stale against the time its response arrived (more than 300 s old then), or stale again after its refetch, is raised
-at once, as Derive's feed is stuck. A stale item is raised before another error in the same response, such as a
-missing settlement item, which the refetch can cure. A market's feeds are refetched, up to 5 fetches, when its
-expiries' items are not within 60 s of its spot. Caps: 8 subaccounts per submit; a subaccount record's own span of 32
-shares from the one it starts in
+the provider's message, never the URL. Feed responses are cached per currency with their arrival time; one older
+than 60 s, or older than a needed expiry that has since passed (it lacks that expiry's settlement item), is refetched
+before valuing. A stale feed item, aged in the cache or while other currencies were fetched, has its currency
+refetched, only the currencies with a stale item, unless it was already stale when its response arrived (more than
+300 s old then): Derive's feed is then stuck, and it is raised at once. A market's feeds are refetched when its
+expiries' items are not within 60 s of its spot. A valuation makes up to 5 fetch rounds. Caps: 8 subaccounts per
+submit; a subaccount record's own span of 32 shares from the one it starts in
 (about 330 options), plus one share for the next record's head; up to 96 shares for a framing previous record, the
 boundary share included; 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas
 cap (16,777,216, EIP-7825) binds before these caps. Measured 2026-12-04/05: a share of an option-dense record the

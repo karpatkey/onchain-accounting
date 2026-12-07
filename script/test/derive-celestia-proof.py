@@ -97,9 +97,11 @@ MAX_FEED_SPREAD = 60  # DeriveOptionPricer.MAX_FEED_SPREAD
 SETTLEMENT_WINDOW = 1800  # DeriveOptionPricer: a live option nearer its expiry is refused (InSettlementWindow)
 SETTLEMENT_SAMPLES = 1800
 # All expiries of a market share its one spot item, so one response can hold a live option's items more than
-# MAX_FEED_SPREAD apart; the feeds are then fetched again, up to FEED_ATTEMPTS fetches in all, FEED_RETRY_PAUSE s apart.
+# MAX_FEED_SPREAD apart; the feeds are then fetched again, FEED_RETRY_PAUSE s later. FEED_ATTEMPTS bounds a valuation's
+# fetch rounds, stale refetches included.
 FEED_ATTEMPTS = 5
 FEED_RETRY_PAUSE = 3
+FEED_CACHE_TTL = 60  # s: a cached response older than this is fetched again before valuing; well inside MAX_FEED_AGE
 MAX_SUBACCOUNTS = 8  # DeriveCelestiaAttestedBalanceAdapter.MAX_SUBACCOUNTS
 MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
 MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
@@ -521,6 +523,18 @@ def _signed(item, now, live, stale):
             "signatures": item["signatures"]["signatures"]}
 
 
+def feed_needs(opts, spot_currencies=()):
+    """Currency -> expiries of its non-zero options, for each option market and each currency in `spot_currencies`."""
+    need = {cur: set() for cur in spot_currencies}
+    for o in opts:
+        if o["amount"] == 0:
+            continue
+        if o["asset"] not in OPTION_MARKETS:
+            raise FeedError(f"option asset {o['asset']} has no configured market")
+        need.setdefault(OPTION_MARKETS[o["asset"]], set()).add(series(o["subId"])[0])
+    return need
+
+
 def build_feeds(signed, opts, now, spot_currencies=()):
     """The feed items that price `opts` and the collateral spots at `now`, from `signed` (currency ->
     get_latest_signed_feeds result).
@@ -528,51 +542,40 @@ def build_feeds(signed, opts, now, spot_currencies=()):
     Exactly the items used, as the pricer rejects unused ones: a spot per currency with a live option or in
     `spot_currencies`; per (currency, expiry) a forward, plus a rate and a vol when the expiry is live.
     """
-    need = {cur: set() for cur in spot_currencies}
-    for o in opts:
-        if o["amount"] == 0:
-            continue
-        if o["asset"] not in OPTION_MARKETS:
-            raise FeedError(f"option asset {o['asset']} has no configured market")
-        cur, expiry = OPTION_MARKETS[o["asset"]], series(o["subId"])[0]
-        need.setdefault(cur, set()).add(expiry)
+    need = feed_needs(opts, spot_currencies)
+    for cur, expiries in sorted(need.items()):
+        for e in sorted(expiries):
+            _check_window(cur, e, now)
     feeds, stale = {"spots": [], "expiries": []}, {}
-    try:
-        for cur, expiries in sorted(need.items()):
-            f = signed[cur]
-            if cur in spot_currencies or any(e > now for e in expiries):
-                s = f["spot_data"][cur]
-                feeds["spots"].append({"currency": cur, "price": _wad(s["price"]), "confidence": _wad(s["confidence"]),
-                                       **_signed(s, now, True, stale)})
-            for e in sorted(expiries):
-                _check_window(cur, e, now)
-                live, k = e > now, str(e)
-                fw = f["fwd_data"][cur].get(k)
-                if fw is None:
-                    raise FeedError(f"{cur} {e}: no signed forward item")
-                if not live and fw["timestamp"] != e:
-                    raise FeedError(f"{cur} {e}: expired, and Derive has not published its settlement item")
-                entry = {"currency": cur, "forward": {
-                    "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
-                    "latest": str(int(Decimal(fw["spot_aggregate_latest"]))), "fwdDiff": _wad(fw["fwd_diff"]),
-                    "confidence": _wad(fw["confidence"]), **_signed(fw, now, live, stale)}}
-                if live:
-                    rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
-                    if rt is None or vo is None:
-                        raise FeedError(f"{cur} {e}: no signed rate or vol item")
-                    v = vo["vol_data"]
-                    entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
-                                     **_signed(rt, now, True, stale)}
-                    entry["vol"] = {"expiry": e, "a": _wad(v["SVI_a"]), "b": _wad(v["SVI_b"]),
-                                    "rho": _wad(v["SVI_rho"]), "m": _wad(v["SVI_m"]), "sigma": _wad(v["SVI_sigma"]),
-                                    "sviFwd": _wad(v["SVI_fwd"]), "refTau": _wad(v["SVI_refTau"]),
-                                    "confidence": _wad(vo["confidence"]), **_signed(vo, now, True, stale)}
-                feeds["expiries"].append(entry)
-    except FeedError as err:
-        # Stale first: a fresh response can carry what a stale one lacks (an expiry's settlement item).
-        if not stale:
-            raise
-        raise FeedStaleError(stale, now) from err
+    for cur, expiries in sorted(need.items()):
+        f = signed[cur]
+        if cur in spot_currencies or any(e > now for e in expiries):
+            s = f["spot_data"][cur]
+            feeds["spots"].append({"currency": cur, "price": _wad(s["price"]), "confidence": _wad(s["confidence"]),
+                                   **_signed(s, now, True, stale)})
+        for e in sorted(expiries):
+            live, k = e > now, str(e)
+            fw = f["fwd_data"][cur].get(k)
+            if fw is None:
+                raise FeedError(f"{cur} {e}: no signed forward item")
+            if not live and fw["timestamp"] != e:
+                raise FeedError(f"{cur} {e}: expired, and Derive has not published its settlement item")
+            entry = {"currency": cur, "forward": {
+                "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
+                "latest": str(int(Decimal(fw["spot_aggregate_latest"]))), "fwdDiff": _wad(fw["fwd_diff"]),
+                "confidence": _wad(fw["confidence"]), **_signed(fw, now, live, stale)}}
+            if live:
+                rt, vo = f["rate_data"][cur].get(k), f["vol_data"][cur].get(k)
+                if rt is None or vo is None:
+                    raise FeedError(f"{cur} {e}: no signed rate or vol item")
+                v = vo["vol_data"]
+                entry["rate"] = {"expiry": e, "rate": _wad(rt["rate"]), "confidence": _wad(rt["confidence"]),
+                                 **_signed(rt, now, True, stale)}
+                entry["vol"] = {"expiry": e, "a": _wad(v["SVI_a"]), "b": _wad(v["SVI_b"]), "rho": _wad(v["SVI_rho"]),
+                                "m": _wad(v["SVI_m"]), "sigma": _wad(v["SVI_sigma"]), "sviFwd": _wad(v["SVI_fwd"]),
+                                "refTau": _wad(v["SVI_refTau"]), "confidence": _wad(vo["confidence"]),
+                                **_signed(vo, now, True, stale)}
+            feeds["expiries"].append(entry)
     if stale:
         raise FeedStaleError(stale, now)
     spot_ts = {s["currency"]: s["timestamp"] for s in feeds["spots"]}
@@ -755,26 +758,23 @@ def value_with_feeds(recs, signed, now):
     return feeds, expected_amounts(recs, feeds, now)
 
 
-def feed_currencies(recs):
-    """Currencies whose signed feeds value `recs`: each live option's market and each needed collateral spot."""
-    return {OPTION_MARKETS[o["asset"]] for r in recs for o in r["options"]
-            if o["amount"] != 0 and o["asset"] in OPTION_MARKETS} | spot_currencies(recs)
+def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep):
+    """(feeds, expected, now) for `recs`, from a cache: `signed` (currency -> response) and `arrived` (currency ->
+    the clock() s its response arrived), both filled with each currency `fetch(currency)` returns.
 
-
-def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
-    """(feeds, expected, now) for `recs`; `fetch(currency)` fills `signed`, a cache, with the currencies it lacks.
-
-    On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later, up to FEED_ATTEMPTS fetches
-    in all. On FeedStaleError the currencies with a stale item are fetched again, at once, each once per call: an
-    item ages in the cache, and while the currencies after it are fetched. Only those, as fetching a slow one again
-    would age the others again. An item already stale when its response arrived, or again after its refetch, is
-    raised, as Derive's feed is stuck. `now` is read after each round, so the items are judged at the time they are
-    valued.
+    Before valuing, a needed currency is fetched when it is not cached, was cached more than FEED_CACHE_TTL s ago, or
+    was cached before one of its needed expiries that has since passed: that response lacks the expiry's settlement
+    item. On FeedStaleError the currencies with a stale item are fetched again, at once: an item ages in the cache,
+    and while other currencies are fetched. Only those, as fetching a slow one again would age the others again. An
+    item already stale when its response arrived is raised, as Derive's feed is stuck. On FeedSpreadError every needed
+    currency is fetched again, FEED_RETRY_PAUSE s later. Up to FEED_ATTEMPTS rounds in all; `now` is read after each
+    round, so the items are judged at the time they are valued.
     """
-    curs = sorted(feed_currencies(recs))
-    arrived = {}  # currency -> when this call's latest response for it arrived; none for a cached one
-    refetched = set()  # currencies fetched again in this call for a stale item
-    fetching = [cur for cur in curs if cur not in signed]
+    need = feed_needs([o for r in recs for o in r["options"]], spot_currencies(recs))
+    now = int(clock())
+    fetching = [cur for cur, expiries in sorted(need.items())
+                if cur not in signed or now - arrived[cur] > FEED_CACHE_TTL
+                or any(arrived[cur] < e <= now for e in expiries)]
     for attempt in range(FEED_ATTEMPTS):
         for cur in fetching:
             signed[cur] = fetch(cur)
@@ -783,15 +783,13 @@ def value_fresh(recs, fetch, signed, clock=time.time, sleep=time.sleep):
         try:
             return (*value_with_feeds(recs, signed, now), now)
         except FeedStaleError as e:
-            if (attempt == FEED_ATTEMPTS - 1 or refetched & e.stale.keys()
-                    or any(arrived.get(cur, ts) - ts > MAX_FEED_AGE for cur, ts in e.stale.items())):
+            if attempt == FEED_ATTEMPTS - 1 or any(arrived[cur] - ts > MAX_FEED_AGE for cur, ts in e.stale.items()):
                 raise
             fetching = sorted(e.stale)
-            refetched.update(fetching)
         except FeedSpreadError:
             if attempt == FEED_ATTEMPTS - 1:
                 raise
-            fetching = curs
+            fetching = sorted(need)
             sleep(FEED_RETRY_PAUSE)
 
 
@@ -1114,10 +1112,10 @@ def main():
 
     recs = subaccounts(data)
     by_id = {r["id"]: k for k, r in enumerate(recs)}
-    signed = {}
+    signed, arrived = {}, {}
 
     def feeds_for(rs):
-        return value_fresh(rs, lambda cur: fetch_signed_feeds(a.derive_api, cur), signed)
+        return value_fresh(rs, lambda cur: fetch_signed_feeds(a.derive_api, cur), signed, arrived)
 
     proven = {}  # k -> SubaccountProof, or None when it cannot be proven; each proof is built once
 

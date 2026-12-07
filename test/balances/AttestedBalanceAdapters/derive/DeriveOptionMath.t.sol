@@ -30,8 +30,8 @@ contract DeriveOptionMathHarness {
 
 /// @notice `DeriveOptionMath` against 50-digit references (Python mpmath, `option_math_vectors.json`): the normal CDF
 ///         across both tails and the erf-series / continued-fraction switch at |x| = 3·sqrt(2), ln and exp across
-///         their ranges, and Black-76 on at-, out- and in-the-money options, a 3-hour option, a negative rate (floored
-///         at 0) and the total-vol cap.
+///         their ranges, and Black-76 on at-, out- and in-the-money options, a 3-hour option, a negative rate
+///         (discounting by more than 1) and the total-vol cap.
 contract DeriveOptionMathTest is Test {
     DeriveOptionMathHarness internal h;
     string internal json;

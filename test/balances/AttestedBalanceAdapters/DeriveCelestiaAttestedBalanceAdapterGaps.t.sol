@@ -279,9 +279,7 @@ contract DeriveCelestiaAttestedBalanceAdapterGapsTest is DeriveCelestiaAttestedB
 
     /// @dev The blob share holding data byte `pos`.
     function _shareAt(uint256 pos) internal pure returns (uint256) {
-        return pos < CelestiaShareProof.FIRST_DATA
-            ? 0
-            : 1 + (pos - CelestiaShareProof.FIRST_DATA) / CelestiaShareProof.CONT_DATA;
+        return CelestiaShareProof.shareOf(pos, CelestiaShareProof.FIRST_DATA);
     }
 
     /// @dev The first `n` of `shares`.

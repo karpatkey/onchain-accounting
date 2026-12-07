@@ -177,11 +177,11 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
             DeriveRecord.Option calldata o = options[k];
             if (o.amount == 0) continue;
             if (marketOf[o.asset].optionAsset == address(0)) revert UnmappedOption(o.asset);
-            uint256 price = _optionPrice18(o.asset, o.subId, o.amount < 0, fb);
-            uint256 value = Math.mulDiv(
-                SignedMath.abs(o.amount), price, 1e18, o.amount > 0 ? Math.Rounding.Floor : Math.Rounding.Ceil
-            );
-            out[k] = o.amount > 0 ? SafeCast.toInt256(value) : -SafeCast.toInt256(value);
+            bool isShort = o.amount < 0;
+            uint256 price = _optionPrice18(o.asset, o.subId, isShort, fb);
+            uint256 value =
+                Math.mulDiv(SignedMath.abs(o.amount), price, 1e18, isShort ? Math.Rounding.Ceil : Math.Rounding.Floor);
+            out[k] = isShort ? -SafeCast.toInt256(value) : SafeCast.toInt256(value);
         }
         spots = new uint256[](spotAssets.length);
         for (uint256 k; k < spotAssets.length; ++k) {
@@ -192,7 +192,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         _requireAllUsed(fb);
     }
 
-    /// @dev One option's value per unit, 1e18 USD; `isShort` is the held side (a negative rate is refused for it).
+    /// @dev One option's value per unit, 1e18 USD; `isShort` is the held side, which sets the rate {_livePrice18} uses.
     function _optionPrice18(address asset, uint256 subId, bool isShort, FeedBook memory fb)
         private
         view
@@ -242,11 +242,10 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         fb.rateUsed[ri] = true;
         RateFeed memory rt = fb.feeds.rates[ri];
         _requireFresh(rt.timestamp);
-        // DeriveOptionMath floors a negative rate at 0, so it discounts by 1 instead of e^{|r|τ}; the Black-76 value
-        // here scales linearly with that discount, so the floor undervalues the option. For a long that is the safe
-        // direction; for a short it undervalues the liability unless Derive's mark floors too, which is unconfirmed
-        // (ADR 0031, Before acceptance 4), so a short is refused.
-        if (rt.rate < 0 && isShort) revert NegativeRate(asset, expiry);
+        // The rate enters Black-76 only through the discount e^{-rτ}, and a larger discount raises both call and put.
+        // A short takes the signed rate, so a negative one raises its liability; a long takes it floored at 0, so it
+        // never reads above the figure a mark that floors the rate would give (ADR 0031, Before acceptance 4).
+        int256 rate = isShort ? rt.rate : SignedMath.max(rt.rate, 0);
 
         uint256 vi = _volIndex(fb.feeds.vols, asset, expiry);
         if (vi == _NONE) revert MissingFeed(asset, expiry);
@@ -259,7 +258,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
             a: vf.a, b: vf.b, rho: vf.rho, m: vf.m, sigma: vf.sigma, sviFwd: vf.sviFwd, refTau: vf.refTau
         });
         return DeriveOptionMath.optionPrice(
-            svi, strike18, spot, fw.fwdDiff, rt.rate, DeriveOptionMath.yearsTo(expiry, block.timestamp), isCall
+            svi, strike18, spot, fw.fwdDiff, rate, DeriveOptionMath.yearsTo(expiry, block.timestamp), isCall
         );
     }
 

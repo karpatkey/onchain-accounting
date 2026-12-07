@@ -123,7 +123,7 @@ library DeriveOptionMath {
     /// @param strike Strike K (> 0).
     /// @param vol Annualised volatility.
     /// @param tau Year fraction to expiry (> 0).
-    /// @param rate Continuously compounded rate; negative rates are floored at zero.
+    /// @param rate Continuously compounded rate, signed: a negative rate discounts by more than 1.
     function black76(uint256 fwd, uint256 strike, uint256 vol, uint256 tau, int256 rate, bool isCall)
         internal
         pure
@@ -131,8 +131,7 @@ library DeriveOptionMath {
     {
         if (fwd == 0) revert NonPositiveForward();
         if (strike == 0) revert NonPositiveStrike();
-        uint256 r = rate > 0 ? uint256(rate) : 0;
-        uint256 disc = expWad(-int256(r * tau / WAD));
+        uint256 disc = expWad(-(rate * int256(tau) / int256(WAD)));
         uint256 totalVol = vol * sqrtWad(tau) / WAD;
         uint256 m = strike * WAD / fwd;
 

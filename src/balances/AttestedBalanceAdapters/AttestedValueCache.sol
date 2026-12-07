@@ -207,6 +207,7 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         if (values.length != assets.length || ctxs.length != assets.length) revert InvalidArguments();
 
         for (uint256 i; i < assets.length; ++i) {
+            if (assets[i] == address(0)) revert InvalidArguments();
             // The member's own extra acceptance rule, applied BEFORE admission or a drop so a rejection leaves
             // nothing behind, and a zero the member drops passes the same rule as one it would cache.
             _beforeAdmit(account, assets[i], values[i], epoch);
@@ -509,7 +510,6 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     ///      Nothing to do when nothing is cached. Emits {AttestationDropped}, not {AttestationCleared}, so a monitor
     ///      can tell a submitter's removal from a third party's stale-gated clear.
     function _dropAttestation(address account, address asset) private {
-        if (asset == address(0)) revert InvalidArguments();
         if (_attestations[account][asset].epoch == bytes32(0)) return;
         _removeAttestation(account, asset);
         emit AttestationDropped(account, asset, msg.sender);

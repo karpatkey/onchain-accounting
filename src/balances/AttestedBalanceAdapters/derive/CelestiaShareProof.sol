@@ -60,6 +60,12 @@ library CelestiaShareProof {
         return index == 0 ? 0 : FIRST_DATA + (index - 1) * CONT_DATA;
     }
 
+    /// @notice Index, within a proof whose first share holds `headBytes` payload bytes, of the share holding the
+    ///         payload byte at `offset`; the inverse of {dataOffsetOf} when `headBytes` is {FIRST_DATA}.
+    function shareOf(uint256 offset, uint256 headBytes) internal pure returns (uint256) {
+        return offset < headBytes ? 0 : 1 + (offset - headBytes) / CONT_DATA;
+    }
+
     /// @notice Where share `index` sits in the commitment tree of a blob of `numShares` shares.
     /// @dev celestia-app `SubTreeWidth` and `MerkleMountainRangeSizes`: subtrees of `width` shares, then the
     ///      remainder as descending powers of two.

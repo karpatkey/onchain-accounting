@@ -108,23 +108,19 @@ interface IDeriveOptionPricer {
     /// @notice A live option expires within 30 minutes: Derive's forward blends the running settlement TWAP into its
     ///         last 30 minutes, and this pricer does not model that blend.
     error InSettlementWindow(address optionAsset, uint256 expiry);
-    /// @notice A live SHORT option's rate item is negative: the math here floors the rate at 0, which undervalues the
-    ///         liability unless Derive's mark floors too, and that is unconfirmed. A long is priced with the floor,
-    ///         which undervalues it.
-    error NegativeRate(address optionAsset, uint256 expiry);
 
     /// @notice Values `options` at Derive's mark and prices `spotAssets` at Derive's signed spot, from `feeds`
     ///         (`abi.encode(Feeds)`), at `block.timestamp`.
     /// @dev Every feed item must be signed by every signer, be within its deadline and not from the future, and be
     ///      used by an option or a spot asset. A live option (expiry after now) is Black-76 on Derive's SVI slice with
-    ///      F = spot + fwdDiff and a negative rate floored at 0 (a short with one is refused, {NegativeRate}); its spot,
-    ///      forward, rate and vol items must be at most `MAX_FEED_AGE` old. A live option expiring within 1800 s is
-    ///      refused ({InSettlementWindow}), since F no longer equals spot + fwdDiff there. An expired option is its
-    ///      intrinsic value at Derive's settlement price, (currentSpotAggregate − settlementStartAggregate) / 1800, from
-    ///      a forward item stamped at the expiry. A spot asset needs a {CollateralSpot} entry and a spot item at most
-    ///      `MAX_FEED_AGE` old, whether or not the submit holds options. The spot, forward, rate and vol items of each
-    ///      live option must lie within `MAX_FEED_SPREAD` of each other, so each option is valued from one snapshot,
-    ///      not a mix picked from the `MAX_FEED_AGE` window.
+    ///      F = spot + fwdDiff, discounted at its signed rate item when short and at that rate floored at 0 when long;
+    ///      its spot, forward, rate and vol items must be at most `MAX_FEED_AGE` old. A live option expiring within
+    ///      1800 s is refused ({InSettlementWindow}), since F no longer equals spot + fwdDiff there. An expired option
+    ///      is its intrinsic value at Derive's settlement price, (currentSpotAggregate − settlementStartAggregate) /
+    ///      1800, from a forward item stamped at the expiry. A spot asset needs a {CollateralSpot} entry and a spot
+    ///      item at most `MAX_FEED_AGE` old, whether or not the submit holds options. The spot, forward, rate and vol
+    ///      items of each live option must lie within `MAX_FEED_SPREAD` of each other, so each option is valued from
+    ///      one snapshot, not a mix picked from the `MAX_FEED_AGE` window.
     /// @return optionValues One signed value per option, 12-decimal USD: a long's value rounded down (≥ 0), a short's
     ///                      value rounded up and negated (≤ 0). Per option, so the caller can check each subaccount on
     ///                      its own.

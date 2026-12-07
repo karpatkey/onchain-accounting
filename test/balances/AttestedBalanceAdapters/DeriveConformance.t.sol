@@ -43,6 +43,11 @@ contract MockDeriveVapp is IDeriveVerifiableApp {
         return (celestiaTrustedHeight, celestiaTrustedHeaderHash, celestiaLastCommitment);
     }
 
+    /// @notice VAPP's owner `setCelestiaAnchor`: writes any anchor and leaves `lastOpTimestamp` as is.
+    function setCelestiaAnchor(uint64 height, bytes32 headerHash, bytes32 commitment) external {
+        (celestiaTrustedHeight, celestiaTrustedHeaderHash, celestiaLastCommitment) = (height, headerHash, commitment);
+    }
+
     function setProgram(bytes32 vkey, address verifier_) external {
         programVKey = vkey;
         verifier = verifier_;

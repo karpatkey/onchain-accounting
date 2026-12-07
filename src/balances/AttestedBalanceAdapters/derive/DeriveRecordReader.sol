@@ -63,9 +63,9 @@ library DeriveRecordReader {
         uint256 before; // shares wholly before the one the record starts in
         if (p.usePrevious) {
             if (p.prevOffset >= first) revert IDeriveRecordProofs.BadBoundary(p.subaccountId);
-            if (p.recordOffset >= first) before = 1 + (p.recordOffset - first) / cont;
+            before = CelestiaShareProof.shareOf(p.recordOffset, first);
             // The previous record's last byte is at `recordOffset - 1`; it spans the shares up to that byte's.
-            uint256 last = p.recordOffset <= first ? 0 : 1 + (p.recordOffset - 1 - first) / cont;
+            uint256 last = p.recordOffset == 0 ? 0 : CelestiaShareProof.shareOf(p.recordOffset - 1, first);
             if (last >= MAX_PREVIOUS_SHARES) {
                 revert IDeriveRecordProofs.PreviousRecordTooLarge(p.subaccountId, last + 1);
             }
@@ -85,7 +85,7 @@ library DeriveRecordReader {
                 CelestiaShareProof.commitmentOf(s.share, NAMESPACE, s.index, numShares, s.nmtSiblings, s.rfcSiblings);
             if (root != commitment) revert IDeriveRecordProofs.InvalidShareProof();
             // Share 0 carries the blob's length after the info byte; the others only the info byte.
-            uint256 size = s.index == 0 ? CelestiaShareProof.FIRST_DATA : CelestiaShareProof.CONT_DATA;
+            uint256 size = j == 0 ? first : cont;
             uint256 header = CelestiaShareProof.SHARE_SIZE - size; // share length checked = 512 by commitmentOf
             bytes memory share = s.share;
             assembly ("memory-safe") {
@@ -102,7 +102,7 @@ library DeriveRecordReader {
             revert IDeriveRecordProofs.WrongSubaccount(p.subaccountId, rec.subaccountId);
         }
         // Index, within the proof, of the share holding the record's last byte (a record is not empty: `rec.end >= 1`).
-        uint256 ownLast = rec.end - 1 < first ? 0 : 1 + (rec.end - 1 - first) / cont;
+        uint256 ownLast = CelestiaShareProof.shareOf(rec.end - 1, first);
         if (ownLast >= before + MAX_SHARES_PER_SUBACCOUNT) {
             revert IDeriveRecordProofs.TooManyShares(p.subaccountId, ownLast + 1 - before);
         }

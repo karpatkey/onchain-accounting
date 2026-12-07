@@ -780,6 +780,25 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
     }
 
+    /// @dev VAPP's owner writes the submit's anchor back after a later batch: the anchor matches again, but the later
+    ///      batch moved `lastOpTimestamp`, so the entry cached under the old anchor stays dead.
+    function test_anchorWrittenBackAfterLaterBatch_readsZero() public {
+        vapp.setLastOpTimestamp(uint64(block.timestamp));
+        DeriveBlobBuilder.Blob memory b = _blob(_rec(100, alice, DERIVE_A, 7e12), _rec(101, bob, DERIVE_A, 1e12));
+        _submit(alice, b.payload(b.proof(0, 100, false)));
+        (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
+
+        skip(10 minutes);
+        vapp.setCommitment(keccak256("next batch"));
+        vapp.setLastOpTimestamp(uint64(vm.getBlockTimestamp())); // via_ir folds `block.timestamp` across the skip
+        vapp.setCelestiaAnchor(height, headerHash, commitment);
+
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(tokenA));
+        assertEq(amount, 0);
+        assertEq(adapter.getAdapterPositions(alice, address(0)).length, 0);
+        assertFalse(adapter.isAttestationLive(alice, address(tokenA)));
+    }
+
     /// @dev Derive stops posting batches but its sequencer keeps trading: the commitment, and so the epoch, stays
     ///      put while the collateral may be spent. The entry must expire with the batch's proven time.
     function test_stalledBatches_readZeroAfterMaxAge() public {
@@ -1320,21 +1339,37 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         });
     }
 
-    /// @dev The math floors a negative rate at 0, which undervalues a short's liability unless Derive's mark floors
-    ///      too; until Derive confirms it does, the pricer refuses a short with one.
-    function test_revert_negativeRate() public {
+    /// @dev A short takes the signed rate: a negative one discounts by e^{|r|τ} > 1, so the submit books the liability
+    ///      above its value at a rate of 0, by exactly that factor. Cash 100, short 10 live 75-calls.
+    function test_negativeRate_shortLiabilityAboveZeroRate() public {
+        DeriveBlobBuilder.Rec memory r = _recWith(
+            100,
+            alice,
+            _coll2(_c(DERIVE_SIX, 100e12), _c(DERIVE_HYPE, 0)),
+            _opts1(_opt(OPT_HYPE, 75e8, true, -10e12, LIVE))
+        );
+        DeriveBlobBuilder.Blob memory b = _blob1(r);
+        bytes memory feeds = _liveFeedsWithRate(-5e16);
+        _submit(alice, b.payload(_proofsOf(b, 1), abi.decode(feeds, (IDeriveOptionPricer.Feeds))));
+
         IDeriveOptionPricer pricer = adapter.PRICER();
-        bytes memory feeds = _liveFeedsWithRate(-1);
-        DeriveRecord.Option[] memory short = _liveCall(-10e12);
-        vm.expectRevert(abi.encodeWithSelector(IDeriveOptionPricer.NegativeRate.selector, OPT_HYPE, LIVE));
-        pricer.values(feeds, short, new address[](0));
+        (int256[] memory atNeg,) = pricer.values(feeds, _liveCall(-10e12), new address[](0));
+        (int256[] memory atZero,) = pricer.values(_liveFeedsWithRate(0), _liveCall(-10e12), new address[](0));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint256 liability = uint256(-atNeg[0]);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint256 liabilityAtZero = uint256(-atZero[0]);
+        assertGt(liabilityAtZero, 0, "fixture: the short has value");
+        // e^{0.05 · 30/365}, 50-digit reference (30/365 is the math's year fraction to LIVE).
+        assertApproxEqRel(liability, liabilityAtZero * 1_004118044981651419 / 1e18, 1e8, "discounted by e^{|r|tau}");
+        assertEq(_cashLeg(alice), (100e12 - liability) / 1e6, "cash net of the liability at the signed rate");
     }
 
     /// @dev A long is priced with a negative rate floored at 0: the discount is 1, below e^{|r|τ}, so it is
     ///      undervalued, the safe direction. Its value equals the value at a rate of 0.
     function test_negativeRate_longPricedAtZeroRate() public {
         IDeriveOptionPricer pricer = adapter.PRICER();
-        (int256[] memory atNeg,) = pricer.values(_liveFeedsWithRate(-1), _liveCall(10e12), new address[](0));
+        (int256[] memory atNeg,) = pricer.values(_liveFeedsWithRate(-5e16), _liveCall(10e12), new address[](0));
         (int256[] memory atZero,) = pricer.values(_liveFeedsWithRate(0), _liveCall(10e12), new address[](0));
         assertGt(atZero[0], 0, "fixture: the long has value");
         assertEq(atNeg[0], atZero[0]);

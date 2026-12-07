@@ -70,7 +70,8 @@ contract DeriveCelestiaAttestedBalanceAdapterForkTest is BalanceAdapterTestBase 
     function test_realRecord_landsAndReadsBack() public {
         adapter.submit(account, DeriveForkFixture.payload(json));
         (uint64 height, bytes32 headerHash, bytes32 commitment) = IDeriveVerifiableApp(VAPP).getCelestiaAnchor();
-        bytes32 anchorEpoch = keccak256(abi.encode(height, headerHash, commitment));
+        bytes32 anchorEpoch =
+            keccak256(abi.encode(height, headerHash, commitment, IDeriveVerifiableApp(VAPP).lastOpTimestamp()));
         uint256 n;
         while (vm.keyExistsJson(json, string.concat(".expected[", vm.toString(n), "]"))) {
             string memory k = string.concat(".expected[", vm.toString(n), "]");

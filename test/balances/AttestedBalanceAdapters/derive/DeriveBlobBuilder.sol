@@ -247,10 +247,7 @@ library DeriveBlobBuilder {
     }
 
     function _shareOf(uint256 p) private pure returns (uint256) {
-        return
-            p < CelestiaShareProof.FIRST_DATA
-                ? 0
-                : 1 + (p - CelestiaShareProof.FIRST_DATA) / CelestiaShareProof.CONT_DATA;
+        return CelestiaShareProof.shareOf(p, CelestiaShareProof.FIRST_DATA);
     }
 
     function _le(uint256 v, uint256 n) private pure returns (bytes memory out) {

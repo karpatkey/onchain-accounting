@@ -478,7 +478,11 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         assertTrue(adapter.isAttestationLive(alice, address(tokenA)));
         (uint64 height, bytes32 headerHash, bytes32 commitment) = vapp.getCelestiaAnchor();
         (, bytes32 epoch,) = adapter.attestations(alice, address(tokenA));
-        assertEq(epoch, keccak256(abi.encode(height, headerHash, commitment)), "cached under the new anchor");
+        assertEq(
+            epoch,
+            keccak256(abi.encode(height, headerHash, commitment, vapp.lastOpTimestamp())),
+            "cached under the new anchor"
+        );
     }
 
     // ──────────────────────────────────────────────────────────────── (h) feeds beyond the PR's tests
@@ -780,9 +784,7 @@ contract DeriveProofRefusalsTest is DeriveCelestiaAttestedBalanceAdapterTest {
         uint256 end2 = two.ends[1];
         for (n = 2;; ++n) {
             uint256 last = end2 + 31 * (n - 2) - 1; // last byte the proof covers
-            uint256 lastShare = last < CelestiaShareProof.FIRST_DATA
-                ? 0
-                : 1 + (last - CelestiaShareProof.FIRST_DATA) / CelestiaShareProof.CONT_DATA;
+            uint256 lastShare = CelestiaShareProof.shareOf(last, CelestiaShareProof.FIRST_DATA);
             if (lastShare + 1 >= want) break;
         }
     }

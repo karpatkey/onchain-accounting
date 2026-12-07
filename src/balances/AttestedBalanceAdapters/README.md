@@ -115,9 +115,12 @@ admin-injected amounts, no upgrade path.
   `SubmitMerklProofs` automation. Implements the family's cache-free `previewPositions(account, bytes)` (decoding
   `bytes` to `Allocation[]`) — see below.
 - **`DeriveCelestiaAttestedBalanceAdapter`** — collateral and options of a fund's Derive v3 subaccounts. Epoch = the
-  hash of `VerifiableApp.getCelestiaAnchor()`: the Celestia height, which every batch raises, its header hash, and
-  `celestiaLastCommitment()`, the share commitment of the newest Derive batch blob, which every proof is checked
-  against. A submit (`submitSubaccounts(account, firstShare, SubaccountProof[], bytes feeds)` or
+  hash of `VerifiableApp.getCelestiaAnchor()` and `lastOpTimestamp()`: the Celestia height, which every batch
+  raises, its header hash, `celestiaLastCommitment()`, the share commitment of the newest Derive batch blob, which
+  every proof is checked against, and the newest batch's time. VAPP's owner can write any anchor
+  (`setCelestiaAnchor`) and leaves the time as is, so an earlier anchor written back reads 0 unless
+  `lastOpTimestamp` is also unchanged since the submit. A submit
+  (`submitSubaccounts(account, firstShare, SubaccountProof[], bytes feeds)` or
   `submit(account, abi.encode(firstShare, SubaccountProof[], feeds))`) proves the blob's share 0, which fixes the
   share count and so the tree shape, then the shares holding each subaccount record at their blob indices
   (`derive/CelestiaShareProof.sol`), decodes the record (`derive/DeriveRecord.sol`, reverse-engineered format) and
@@ -137,8 +140,8 @@ admin-injected amounts, no upgrade path.
   must be at least 0 on its own, so leaving a subaccount out of a submit can only lower the figure. It books as
   credit-only legs: non-cash collateral in its own units, cash, options and debt netted into the USDC cash token,
   and a negative net taken from the same subaccount's priceable non-cash legs at spot (rounded up, record order).
-  The spot-priced legs are worth at most the equity. A live option priced from a negative rate item is refused only
-  when short (`NegativeRate`); a long is priced with the rate floored at 0, which under-values it. A record's own
+  The spot-priced legs are worth at most the equity. A live short option is priced at its signed rate item, so a
+  negative rate raises its liability; a long at the rate floored at 0, which never over-values it. A record's own
   span is at most 32 shares from the one it starts in, and a proof carries at most one share past it, for the next
   record's head that frames it (`TooManyShares`). Every cached token is settled again and a token that comes to 0
   is removed (`AttestationDropped`), not cached as a live 0: a submit replaces the account's whole Derive figure, so

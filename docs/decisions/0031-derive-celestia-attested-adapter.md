@@ -24,9 +24,9 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
 
    | Hook | Implementation |
    |---|---|
-   | `_liveEpoch()` | `keccak256(abi.encode(height, headerHash, lastCommitment))` from one `VAPP.getCelestiaAnchor()` call; 0 while `lastCommitment` is 0 (nothing to prove against). Every `submitBatch` raises `height` (`_checkCelestiaHeads` requires `newHeight > prevHeight`), so the epoch moves at every batch, one that posts no new blob included. |
+   | `_liveEpoch()` | `keccak256(abi.encode(height, headerHash, lastCommitment, lastOpTimestamp))` from `VAPP.getCelestiaAnchor()` and `VAPP.lastOpTimestamp()`; 0 while `lastCommitment` is 0 (nothing to prove against). Every `submitBatch` raises `height` (`_checkCelestiaHeads` requires `newHeight > prevHeight`), so the epoch moves at every batch, one that posts no new blob included. `lastOpTimestamp` is in the hash because the owner's `setCelestiaAnchor` writes any anchor and leaves it as is: an earlier anchor written back after a later batch no longer hashes to the epoch cached under it. It changes only at a batch, which raises the height anyway, or at `setRoot`, which zeroes it (already a 0 read), so no fresh entry reads 0 early. |
    | `_verifyPayload(epoch, account, data)` | Refuse if VAPP's newest batch is more than 30 minutes old. Verify the blob's share 0 at index 0 and read the share count from it. For each subaccount in `data`: verify its shares against the commitment of the anchor the epoch hashes (read again with `getCelestiaAnchor()` in the same call), at their stated blob indices (the subtree layout comes from the share count, never from the submitter), require at least one share (`NoShares`) and consecutive indices, decode the record; require `owner == account`, zero perps; require the records of one submit to occupy ascending, non-overlapping byte ranges of the blob (`RecordsOverlap`); require `programVKey()` and `verifier()` equal the immutable values passed to the constructor (the reviewed pair at deployment). In the subaccounts that hold options or debt, have the pricer value every option and price at its signed spot every non-cash collateral balance except a positive one of an asset it has no spot for (booked whole, outside the equity), from the signed feeds in `data` (decision 5); require each such subaccount's own equity to be at least 0, and book its credit-only legs; sum per token, map each Derive asset id (collateral `subId` 0 only) to its Ethereum token through an immutable table, scale 12 decimals to the token's, and return every token the records cover or the account has cached, zero included (the base removes a cached token that comes to 0). |
-   | `_isLive` | Live iff the stored epoch equals the live anchor hash (no batch and no `setCelestiaAnchor` since the submit), the batch is at most 30 minutes old by VAPP's proven `lastOpTimestamp` (the batch's `maxOpTimestamp`, an SP1 public input; the same bound refuses submits), and the program pins still hold. Measuring from the batch, not from the write, means a late first submit or a replay cannot make a stalled batch count again. |
+   | `_isLive` | Live iff the stored epoch equals the live epoch, the batch is at most 30 minutes old by VAPP's proven `lastOpTimestamp` (the batch's `maxOpTimestamp`, an SP1 public input; the same bound refuses submits), and the program pins still hold. A batch since the submit moves the epoch, and so does a `setCelestiaAnchor` writing another anchor; one writing back the submit's anchor reads 0 unless `lastOpTimestamp` is also unchanged since the submit. Measuring the age from the batch, not from the write, means a late first submit or a replay cannot make a stalled batch count again. |
    | `_liveValue`, `_assetLegs` | The attested amount; one `Collateral` credit leg per asset, net of options and debt. |
 
 2. **What the proof binds, stated as 0022 requires.** The proof binds the decoded amounts to a blob whose share
@@ -110,11 +110,11 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      ({NegativeBalance}) or an option is refused.
    - **Live option:** Black-76 on Derive's SVI slice. SVI as Derive publishes it: k = ln(K / SVI_fwd), clamped to
      ±4·sqrt(a + b·σ); w = a + b·(ρ(k − m) + sqrt((k − m)² + σ²)), capped at 144; vol = sqrt(w / SVI_refTau).
-     Black-76 with F = spot + fwd_diff, τ in 365-day years, a total-vol cap of 24. The math floors a negative rate at
-     0, which sets the discount to 1, below the true e^{|r|τ}; Black-76 scales linearly with it, so the floor
-     under-values the option. A long is priced with the floor (under-report). A short priced from a negative rate
-     item is refused (`NegativeRate`): its liability would be understated, unless Derive's mark floors the rate
-     too, which is unconfirmed (Before acceptance 4).
+     Black-76 with F = spot + fwd_diff, τ in 365-day years, a total-vol cap of 24. The rate enters only through the
+     discount e^{−rτ}, and a larger discount raises both call and put, caps included. A short is priced at the
+     signed rate, so a negative rate raises its liability. A long is priced at the rate floored at 0, so it never
+     reads above a mark that floors the rate (under-report). Whether Derive's mark floors a negative rate only
+     decides how conservative the figure is (Before acceptance 4).
    - **Live option in its settlement window: refused.** In the last 30 minutes (1,800 s) before expiry, Derive's
      forward blends the running settlement TWAP into its price (Lyra v2 `LyraForwardFeed`). The pricer does not
      model that blend, so it refuses a live option that close to its expiry (`InSettlementWindow`); the settlement
@@ -225,11 +225,13 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
   - call `setRoot`, `setVKey`, `setVerifier`. The vkey has rotated three times (blocks 26,101,785 and 26,110,967
     directly, 26,364,645 through the timelock, installing `0x00bc954f…`). The pins turn such a rotation into a
     refusal to read, not a wrong read.
-  - call `setCelestiaAnchor(height, headerHash, lastCommitment)`, which writes the whole anchor (so cached entries
-    read 0) and leaves `lastOpTimestamp`, `programVKey` and `verifier` as they are. Every check the member makes
-    still passes, so the records of any blob the owner commits to are accepted until the last real batch is 30
-    minutes old (the audit reproduced it with a self-built record against a mock VAPP). The pins do not catch this;
-    only monitoring does.
+  - call `setCelestiaAnchor(height, headerHash, lastCommitment)`, which writes any anchor and leaves
+    `lastOpTimestamp`, `programVKey` and `verifier` as they are. Another anchor moves the epoch, so cached entries
+    read 0; the epoch also hashes `lastOpTimestamp`, so an earlier anchor written back reads 0 unless
+    `lastOpTimestamp` is also unchanged since the submit. Every check the member makes on a submit still passes,
+    so the records of any blob the owner commits to are accepted until the last real batch is 30 minutes old (the
+    audit reproduced it with a self-built record against a mock VAPP). The pins do not catch this; only monitoring
+    does.
   - upgrade VAPP: it is an EIP-1967 transparent proxy whose admin (`0x2c53…3781`) the same owner holds, and the
     pins read two getters of whatever implementation runs.
 
@@ -300,12 +302,14 @@ Ethereum call, one Celestia block, and one signed-feeds call per priced currency
 or a negative balance) it also writes the signed feed items they need, collateral spots included, and an `expected`
 amount per token that mirrors the adapter's equity booking with a float reference of the pricer; a token that comes
 to 0 is left out of `expected`, since the adapter removes it. It mirrors the adapter's caps and its collateral `subId`,
-spot-less-collateral and negative-rate rules (a negative rate item is refused only when its currency and expiry hold
-a short). Its settlement-window check refuses an option within 1,800 s plus `MAX_FEED_AGE` (300 s) of expiry,
-because the submit lands after the fetch. curl fails on an HTTP error (`-f`) and retries at most 3 times within 60 s
-(`--retry 3 --retry-max-time 60`); Celestia blocks keep their own 4-attempt loop. It refetches a currency's cached
-feeds once they are stale, and a market's feeds when its expiries' items are not within 60 s of its spot. Caps: 8
-subaccounts per submit; a subaccount record's own span of 32 shares from the one it starts in (about 330 options),
+spot-less-collateral and negative-rate rules (a short is priced at the signed rate, a long at the rate floored at 0).
+Its settlement-window check refuses an option within 1,800 s plus `MAX_FEED_AGE` (300 s) of expiry, because the
+submit lands after the fetch. Each HTTP request makes up to 4 tries, one curl process each, 120 s per try, with 1, 2
+and 4 s pauses between them; it retries on a curl failure or HTTP 429/5xx and not on another 4xx. Celestia blocks
+keep their own loop of 4 single tries. An error carries the curl exit code or HTTP status and the provider's message,
+never the URL. A stale feed item is refetched once, and only when it came from the builder's cache; a market's feeds
+are refetched when its expiries' items are not within 60 s of its spot. Caps: 8 subaccounts per submit; a
+subaccount record's own span of 32 shares from the one it starts in (about 330 options),
 plus one share for the next record's head; up to 96 shares for a framing previous record, the boundary share
 included; 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas cap (16,777,216,
 EIP-7825) binds before these caps. Measured 2026-12-04/05: a share of an option-dense record the submit values costs
@@ -346,9 +350,9 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    `managerId`, the perp fields and the four tail varints. Ask whether any user-chosen record field can carry 20
    arbitrary bytes: framing at a prover-chosen offset rests on no other user being able to write the fund's owner
    address into the blob. That concerns foreign bytes; reading the fund's own record a second time at another
-   offset is closed by the non-overlap rule (Consequences). Ask whether Derive's mark floors a negative rate at 0 (the
-   pricer refuses a short option priced from a negative rate item until then; a long is priced with the floor, which
-   under-values it).
+   offset is closed by the non-overlap rule (Consequences). Ask whether Derive's mark floors a negative rate at 0.
+   Pricing does not wait on it: a short is priced at the signed rate and a long at the rate floored at 0, so the
+   answer only decides how conservative the figure is.
 5. Audit pass, deployment config and the settlement-guard integration.
 6. One deposit and one withdrawal of the fund's dust: record the queue-to-batch time, confirm the payout in a
    `submitBatch` transaction, and see the preflight exit 1 while each is pending, then 0. Ask Derive for a per-fund

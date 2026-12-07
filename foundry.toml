@@ -88,7 +88,7 @@ bytecode_hash = "none"
 libraries = [
   "src/prices/PriceFeedLib.sol:PriceFeedLib:0xaBCC2526a6ebCFE637EB2B660410adff60eCFB73",
   "src/nav/NAVRegistryLib.sol:NAVRegistryLib:0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D",
-  "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol:DeriveRecordReader:0xB65b3cae4aD385AdE4d74F01FC12cEF2a68161DC",
+  "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol:DeriveRecordReader:0x67139FE257484D80e963665260a9cCF2Bc06E63A",
 ]
 
 # Treat compiler warnings as errors (fail build). Warnings from lib/ are ignored.

@@ -101,7 +101,7 @@ SETTLEMENT_SAMPLES = 1800
 # passed expiry's settlement item. FEED_ATTEMPTS bounds a valuation's fetch rounds, every refetch included.
 FEED_ATTEMPTS = 5
 FEED_RETRY_PAUSE = 3
-# s after an expiry, on Derive's clock (a response's newest item), within which a response lacking the expiry's
+# s after an expiry, on Derive's clock (a response's _forward_time), within which a response lacking the expiry's
 # settlement item may still be cured by a refetch. FEED_ATTEMPTS bounds the refetches; then build_feeds reports the
 # item, and the operator values again later.
 SETTLEMENT_GRACE = 60
@@ -778,13 +778,11 @@ def _items(f, kind, cur):
     return f.get(kind, {}).get(cur, {})
 
 
-def _snapshot(f, cur):
-    """Derive's snapshot time of response `f`: its newest item for `cur`, or None when it holds none."""
-    ts = [i["timestamp"] for kind in ("fwd_data", "rate_data", "vol_data") for i in _items(f, kind, cur).values()]
-    spot = f.get("spot_data", {}).get(cur)
-    if spot is not None:
-        ts.append(spot["timestamp"])
-    return max(ts, default=None)
+def _forward_time(f, cur):
+    """Derive's clock for response `f`: its newest forward item for `cur`, or None when it holds none. The forward feed
+    publishes the settlement item, so a spot still updating cannot hide it frozen. A currency whose only listed expiry
+    has passed has no live forward to date it, so a long publication delay there reads as stuck."""
+    return max((i["timestamp"] for i in _items(f, "fwd_data", cur).values()), default=None)
 
 
 def _stuck(arrived_at, ts):
@@ -793,23 +791,27 @@ def _stuck(arrived_at, ts):
     return arrived_at - ts > FEED_STALE_AGE
 
 
+def _stuck_error(cur, ts, arrived_at):
+    return FeedError(f"{cur}: Derive's feed is stuck: its item from {ts} was {arrived_at - ts} s old on arrival")
+
+
 def _lacking(need, signed, arrived, now):
     """The needed currencies not in `signed`, and those whose response lacks the settlement item of a needed expiry
-    that has passed (its forward item is missing or _unsettled) while its _snapshot is less than SETTLEMENT_GRACE s
-    past the expiry. Raises FeedError when such a response is _stuck by its _snapshot."""
+    that has passed (its forward item is missing or _unsettled) while its _forward_time is less than SETTLEMENT_GRACE s
+    past the expiry. Raises _stuck_error when such a response is _stuck by its _forward_time, whatever the grace."""
     out = []
     for cur, expiries in sorted(need.items()):
         if cur not in signed:
             out.append(cur)
             continue
-        fwd, snap = _items(signed[cur], "fwd_data", cur), _snapshot(signed[cur], cur)
-        if snap is None or not any(e <= now and (str(e) not in fwd or _unsettled(fwd[str(e)], e))
-                                   and snap < e + SETTLEMENT_GRACE for e in expiries):
+        fwd, t = _items(signed[cur], "fwd_data", cur), _forward_time(signed[cur], cur)
+        unpublished = [e for e in expiries if e <= now and (str(e) not in fwd or _unsettled(fwd[str(e)], e))]
+        if t is None or not unpublished:
             continue
-        if _stuck(arrived[cur], snap):
-            raise FeedError(f"{cur}: Derive's feed is stuck: its response from {snap} was {arrived[cur] - snap} s old "
-                            "on arrival, without a passed expiry's settlement item")
-        out.append(cur)
+        if _stuck(arrived[cur], t):
+            raise _stuck_error(cur, t, arrived[cur])
+        if t < max(unpublished) + SETTLEMENT_GRACE:
+            out.append(cur)
     return out
 
 
@@ -820,10 +822,11 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
     An option inside the settlement window is refused before any fetch, as no fetch can cure it. Each round fetches
     the currencies _lacking names, then reads `now`, so the items are judged at the time they are valued. While
     _lacking still names some, the round ends with a FEED_RETRY_PAUSE s pause; any other missing or unpublished
-    settlement item is valued, and build_feeds reports it. A response _lacking would name but for being _stuck is
-    raised by _lacking, before valuing. On FeedStaleError the currencies with a stale item are fetched again, at once:
-    an item ages in the cache, and while other currencies are fetched. Only those, as fetching a slow one again would
-    age the others again. An item already stale when its response arrived (_stuck) is raised, as Derive's feed is stuck.
+    settlement item is valued, and build_feeds reports it. A response lacking a passed expiry's settlement item and
+    _stuck is raised by _lacking, before valuing, whatever the grace. On FeedStaleError the currencies with a stale item
+    are fetched again, at once: an item ages in the cache, and while other currencies are fetched. Only those, as
+    fetching a slow one again would age the others again. An item already stale when its response arrived (_stuck) is
+    raised as Derive's feed being stuck.
     On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later. Up to FEED_ATTEMPTS rounds;
     in the last, build_feeds raises whatever is still wrong.
     """
@@ -846,7 +849,10 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
         try:
             return (*value_with_feeds(recs, signed, now), now)
         except FeedStaleError as e:
-            if last or any(_stuck(arrived[cur], ts) for cur, ts in e.stale.items()):
+            cur = next((c for c in sorted(e.stale) if _stuck(arrived[c], e.stale[c])), None)
+            if cur is not None:
+                raise _stuck_error(cur, e.stale[cur], arrived[cur]) from e
+            if last:
                 raise
             pending = sorted(e.stale)
         except FeedSpreadError:

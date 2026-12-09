@@ -313,8 +313,7 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(f["expiries"], [])
 
     def test_refusals(self):
-        unsettled = copy.deepcopy(self.signed)
-        unsettled["HYPE"]["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"] -= 1
+        unsettled = {"HYPE": self.unsettled()}
         resigned = copy.deepcopy(self.signed)
         resigned["HYPE"]["spot_data"]["HYPE"]["signatures"]["signers"][0] = "0x" + "11" * 20
         incoherent = copy.deepcopy(self.signed)
@@ -370,7 +369,7 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(p.option_value12(long_, f, self.now), p.option_value12(long_, at_zero, self.now))
 
     def stale(self, cur="HYPE"):
-        return self.as_currency(cur, -(p.MAX_FEED_AGE + 1))
+        return self.as_currency(cur, -(p.MAX_FEED_AGE - p.FEED_HEADROOM + 1))
 
     def cache(self, signed, age=60):
         """(signed, arrived): the responses as cached `age` s before self.now. stale()'s items were then fresh, so they
@@ -421,6 +420,11 @@ class BuildFeedsTest(unittest.TestCase):
                 item["deadline"] += dt
         return out
 
+    def oldest(self):
+        """The age at self.now of the fixture's oldest LIVE item."""
+        return self.now - min(self.signed["HYPE"][kind]["HYPE"][str(self.LIVE)]["timestamp"]
+                              for kind in ("fwd_data", "rate_data", "vol_data"))
+
     def test_item_aged_by_a_slow_fetch_fetched_again_once(self):
         # ETH arrives fresh; HYPE's every fetch then outlasts MAX_FEED_AGE, so ETH's items are stale once both are in:
         # only ETH is fetched again, as fetching HYPE again would age it again. From an empty cache, and from a stale
@@ -460,13 +464,12 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(sleeps, [])
 
     def test_near_stale_currency_fetched_again_after_the_stale_one(self):
-        # HYPE's cached items are 299 s old; fetching the stale ETH takes 2 s, so HYPE is stale in the next round.
+        # HYPE's cached items are 1 s inside the stale threshold; fetching the stale ETH takes 2 s, so HYPE is stale
+        # in the next round.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
                "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
-        oldest = self.now - min(self.signed["HYPE"][kind]["HYPE"][str(self.LIVE)]["timestamp"]
-                                for kind in ("fwd_data", "rate_data", "vol_data"))
         cached = {"ETH": self.stale("ETH"),
-                  "HYPE": self.as_currency("HYPE", oldest - (p.MAX_FEED_AGE - 1))}
+                  "HYPE": self.as_currency("HYPE", self.oldest() - (p.MAX_FEED_AGE - p.FEED_HEADROOM - 1))}
         t, fetched, sleeps = [self.now], [], []
 
         def fetch(cur):
@@ -531,19 +534,81 @@ class BuildFeedsTest(unittest.TestCase):
         out["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"] -= 1
         return out
 
-    def test_unpublished_settlement_item_fetched_once_then_raised(self):
-        # Every response arrives after SETTLED: from an empty cache, and from a response cached 10 s earlier.
+    def built_at(self, snapshot, settled):
+        """HYPE's response with its spot item, Derive's snapshot time, at `snapshot`; its SETTLED forward the settlement
+        item when `settled`, else 1 s short of it."""
+        out = self.as_currency("HYPE", snapshot - self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"])
+        out["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"] = self.SETTLED - (not settled)
+        return out
+
+    def test_pre_expiry_snapshot_lacking_the_settlement_item_fetched_again(self):
+        # Derive built the first response 1 s before SETTLED; it arrives at local SETTLED + 1 (latency, or a clock
+        # running ahead). Its SETTLED forward is not the settlement item, or is missing: the refetch brings it.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.SETTLED)]}
-        for name, cache in (("empty", ({}, {})), ("cached", self.cache({"HYPE": self.unsettled()}, 10))):
+        for missing in (False, True):
+            t, fetched, sleeps = [self.SETTLED + 1], [], []
+
+            def fetch(cur, t=t, fetched=fetched, missing=missing):
+                fetched.append(cur)
+                out = self.built_at(t[0] - 2, len(fetched) > 1)
+                if missing and len(fetched) == 1:
+                    del out["fwd_data"]["HYPE"][str(self.SETTLED)]
+                return out
+
+            def sleep(s, t=t, sleeps=sleeps):
+                sleeps.append(s)
+                t[0] += s
+            with self.subTest(missing=missing):
+                feeds, _, now = p.value_fresh([rec], fetch, {}, {}, clock=lambda t=t: t[0], sleep=sleep)
+                self.assertEqual(fetched, ["HYPE", "HYPE"])
+                self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE])
+                self.assertEqual((now, feeds["expiries"][0]["forward"]["timestamp"]),
+                                 (self.SETTLED + 1 + p.FEED_RETRY_PAUSE, self.SETTLED))
+
+    def test_post_expiry_snapshot_fetched_again_within_the_grace(self):
+        # Derive built every response 8 s or more after SETTLED, within SETTLEMENT_GRACE, before publishing the
+        # settlement item: fetched again until it is published, or for FEED_ATTEMPTS fetches.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.SETTLED)]}
+        for published in (True, False):
+            t, fetched, sleeps = [self.SETTLED + 10], [], []
+
+            def fetch(cur, t=t, fetched=fetched, published=published):
+                fetched.append(cur)
+                return self.built_at(t[0] - 2, published and len(fetched) > 1)
+
+            def sleep(s, t=t, sleeps=sleeps):
+                sleeps.append(s)
+                t[0] += s
+
+            def run(t=t, sleep=sleep, fetch=fetch):
+                return p.value_fresh([rec], fetch, {}, {}, clock=lambda: t[0], sleep=sleep)
+            with self.subTest(published=published):
+                if published:
+                    feeds, _, _ = run()
+                    self.assertEqual(feeds["expiries"][0]["forward"]["timestamp"], self.SETTLED)
+                else:
+                    with self.assertRaisesRegex(p.FeedError, "has not published its settlement item"):
+                        run()
+                attempts = 2 if published else p.FEED_ATTEMPTS
+                self.assertEqual(fetched, ["HYPE"] * attempts)
+                self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE] * (attempts - 1))
+
+    def test_post_expiry_snapshot_past_the_grace_reported_at_once(self):
+        # Derive built the response SETTLEMENT_GRACE s after SETTLED, without the settlement item. From an empty
+        # cache: one fetch; from a cached response: none.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.SETTLED)]}
+        built = self.built_at(self.SETTLED + p.SETTLEMENT_GRACE, False)
+        for name, cache in (("empty", {}), ("cached", {"HYPE": built})):
             fetched, sleeps = [], []
 
             def fetch(cur, fetched=fetched):
                 fetched.append(cur)
-                return self.unsettled()
+                return built
             with self.subTest(name):
                 with self.assertRaisesRegex(p.FeedError, "has not published its settlement item"):
-                    p.value_fresh([rec], fetch, *cache, clock=lambda: self.now, sleep=sleeps.append)
-                self.assertEqual(fetched, ["HYPE"])
+                    p.value_fresh([rec], fetch, dict(cache), {}, clock=lambda: self.SETTLED + p.SETTLEMENT_GRACE + 2,
+                                  sleep=sleeps.append)
+                self.assertEqual(fetched, [] if cache else ["HYPE"])
                 self.assertEqual(sleeps, [])
 
     def test_missing_forward_item_of_a_passed_expiry_raised_at_once(self):
@@ -560,37 +625,40 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual(fetched, ["HYPE"])
         self.assertEqual(sleeps, [])
 
-    def test_response_arriving_in_the_expirys_second_fetched_again(self):
-        # Fetched at SETTLED itself: Derive can publish the settlement item later in that second.
+    def test_response_lacking_the_settlement_item_valued_in_the_last_round(self):
+        # The clock stands at SETTLED and every response predates it: the last round values what it has, and
+        # build_feeds reports the unpublished item.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.SETTLED)]}
-        t, fetched, sleeps = [self.SETTLED], [], []
+        fetched, sleeps = [], []
 
         def fetch(cur):
             fetched.append(cur)
-            out = self.as_currency(cur, t[0] - self.now)
-            out["fwd_data"][cur][str(self.SETTLED)]["timestamp"] = self.SETTLED - (len(fetched) == 1)
-            return out
+            return self.built_at(self.SETTLED - 1, False)
+        with self.assertRaisesRegex(p.FeedError, "has not published its settlement item"):
+            p.value_fresh([rec], fetch, {}, {}, clock=lambda: self.SETTLED, sleep=sleeps.append)
+        self.assertEqual(fetched, ["HYPE"] * p.FEED_ATTEMPTS)
+        self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE] * (p.FEED_ATTEMPTS - 1))
 
-        def sleep(s):
-            sleeps.append(s)
-            t[0] += s
-        feeds, _, now = p.value_fresh([rec], fetch, {}, {}, clock=lambda: t[0], sleep=sleep)
-        self.assertEqual(fetched, ["HYPE", "HYPE"])
-        self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE])
-        self.assertEqual((now, feeds["expiries"][0]["forward"]["timestamp"]),
-                         (self.SETTLED + p.FEED_RETRY_PAUSE, self.SETTLED))
-
-    def test_cached_response_fetched_again_past_the_ttl(self):
+    def test_fresh_fetch_past_the_headroom_raised_at_once(self):
+        # The pricer takes items up to MAX_FEED_AGE old at the inclusion block, up to FEED_HEADROOM s after valuing.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
-        for age, expected in ((p.FEED_CACHE_TTL, []), (p.FEED_CACHE_TTL + 1, ["HYPE"])):
-            fetched = []
+        limit = p.MAX_FEED_AGE - p.FEED_HEADROOM
+        for age in (limit, limit + 1):
+            fetched, sleeps = [], []
 
-            def fetch(cur, fetched=fetched):
-                fetched.append(cur)
-                return self.signed[cur]
+            def run(age=age, fetched=fetched, sleeps=sleeps):
+                def fetch(cur):
+                    fetched.append(cur)
+                    return self.as_currency(cur, self.oldest() - age)
+                return p.value_fresh([rec], fetch, {}, {}, clock=lambda: self.now, sleep=sleeps.append)
             with self.subTest(age=age):
-                p.value_fresh([rec], fetch, *self.cache(dict(self.signed), age), clock=lambda: self.now)
-                self.assertEqual(fetched, expected)
+                if age == limit:
+                    run()
+                else:
+                    with self.assertRaises(p.FeedStaleError):
+                        run()
+                self.assertEqual(fetched, ["HYPE"])
+                self.assertEqual(sleeps, [])
 
     def test_settlement_window_reported_without_a_fetch(self):
         # HYPE's option is inside the settlement window, which no fetch can cure: from a cache with ETH's items
@@ -648,9 +716,9 @@ class BuildFeedsTest(unittest.TestCase):
             self.assertIsNone(p.pick_option_record(recs, lambda k: True, feeds_for, clock=lambda: t[0]))
         self.assertEqual(tried, [1])
 
-    def test_pick_options_tries_unpublished_candidates_once_each(self):
-        # Three candidates hold the expired SETTLED series, whose settlement item Derive has not published; the fourth
-        # holds a live one. Picking shares one cache, as main does.
+    def test_pick_options_reports_unpublished_candidates_from_the_cache(self):
+        # Three candidates hold the expired SETTLED series, whose settlement item Derive had not published long after
+        # the expiry; the fourth holds a live one. Picking shares one cache, as main does: one fetch serves them all.
         def rec(i, expiry):
             return {"id": i, "perps": 0, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(expiry)]}
         recs = [rec(i, self.SETTLED) for i in (1, 2, 3)] + [rec(4, self.LIVE)]
@@ -665,7 +733,7 @@ class BuildFeedsTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             picked = p.pick_option_record(recs, lambda k: True, feeds_for, clock=lambda: self.now)
         self.assertEqual(picked[0], 3)
-        self.assertEqual(fetched, ["HYPE"] * 3)
+        self.assertEqual(fetched, ["HYPE"])
         self.assertEqual(sleeps, [])
 
 

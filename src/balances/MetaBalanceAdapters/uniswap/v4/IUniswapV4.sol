@@ -20,10 +20,8 @@ struct PoolKey {
 /// @notice The slice of the Uniswap V4 `PositionManager` the V4 adapter family calls.
 /// @dev **NOT enumerable.** `balanceOf` works; `tokenOfOwnerByIndex` REVERTS — V4's PositionManager inherits Solmate's
 ///      ERC721, which implements no enumeration extension (measured on 4663: the selector is simply absent from the
-///      deployed `0x58daec31…4fa7`). That single fact is why {V4PositionIndex} exists: unlike V3's
-///      `ERC721Enumerable` NonfungiblePositionManager, no getter lists a holder's V4 tokenIds — they can only be
-///      recovered from `Transfer` logs, which a `view` on the NAV hot path cannot read, or by probing `ownerOf`
-///      across every id ever minted (over 3.2M on 4663).
+///      deployed `0x58daec31…4fa7`). That single fact is why {V4PositionIndex} exists: no getter lists a holder's V4
+///      tokenIds, and the `Transfer` logs they could be recovered from are out of reach of a `view` on the NAV path.
 interface IV4PositionManager {
     /// @dev Reverts for a nonexistent (never-minted or burned) tokenId.
     function ownerOf(uint256 tokenId) external view returns (address);
@@ -35,11 +33,9 @@ interface IV4PositionManager {
     ///      `tickUpper` (int24), bits 8..31 `tickLower` (int24), bit 0 `hasSubscriber`.
     function getPoolAndPositionInfo(uint256 tokenId) external view returns (PoolKey memory poolKey, uint256 info);
 
+    /// @dev Not on the valuation path (the adapter reads liquidity from the PoolManager snapshot); the fork suite
+    ///      reads it as an independent witness to the position slot that snapshot derives.
     function getPositionLiquidity(uint256 tokenId) external view returns (uint128 liquidity);
-
-    function poolManager() external view returns (address);
-
-    function nextTokenId() external view returns (uint256);
 }
 
 /// @notice V4-core's `Extsload` — raw storage reads against the PoolManager singleton.
@@ -49,6 +45,5 @@ interface IV4PositionManager {
 ///      position's own three words) costs a SINGLE call rather than ten.
 interface IExtsload {
     function extsload(bytes32 slot) external view returns (bytes32);
-    function extsload(bytes32 startSlot, uint256 nSlots) external view returns (bytes32[] memory);
     function extsload(bytes32[] calldata slots) external view returns (bytes32[] memory);
 }

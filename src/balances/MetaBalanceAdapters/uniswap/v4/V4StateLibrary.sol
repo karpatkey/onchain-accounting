@@ -40,19 +40,17 @@ library V4StateLibrary {
 
     uint256 internal constant FEE_GROWTH_GLOBAL0_OFFSET = 1;
     uint256 internal constant FEE_GROWTH_GLOBAL1_OFFSET = 2;
-    uint256 internal constant LIQUIDITY_OFFSET = 3;
     uint256 internal constant TICKS_OFFSET = 4;
     uint256 internal constant POSITIONS_OFFSET = 6;
 
     /// @dev `TickInfo.feeGrowthOutside0X128` sits one word past the tick's base slot.
     uint256 internal constant TICK_FEE_GROWTH_OFFSET = 1;
 
-    /// @notice Everything one (pool, position) read needs, decoded.
+    /// @notice Everything one (pool, position) read needs, decoded. `liquidity` is the POSITION's liquidity, not the
+    ///      pool's active liquidity.
     struct Snapshot {
         uint160 sqrtPriceX96;
         int24 tickCurrent;
-        uint24 protocolFee;
-        uint24 lpFee;
         uint128 liquidity;
         uint256 feeGrowthInside0X128;
         uint256 feeGrowthInside1X128;
@@ -117,11 +115,9 @@ library V4StateLibrary {
 
         uint256 slot0 = uint256(w[0]);
         s.sqrtPriceX96 = uint160(slot0);
-        // The packed fields ARE an int24/uint24 triple at known offsets; the uint24 hop carries the tick's sign bit.
+        // The packed tick IS an int24 at a known offset; the uint24 hop carries its sign bit.
         // forge-lint: disable-next-line(unsafe-typecast)
         s.tickCurrent = int24(uint24(slot0 >> 160));
-        s.protocolFee = uint24(slot0 >> 184);
-        s.lpFee = uint24(slot0 >> 208);
         s.liquidity = uint128(uint256(w[7]));
         s.feeGrowthInside0LastX128 = uint256(w[8]);
         s.feeGrowthInside1LastX128 = uint256(w[9]);

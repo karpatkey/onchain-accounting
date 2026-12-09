@@ -8,6 +8,7 @@ import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
 import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
+import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
 import {IExtsload, IV4PositionManager, PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
 import {LiquidityAmounts} from "src/balances/MetaBalanceAdapters/uniswap/lib/LiquidityAmounts.sol";
@@ -16,20 +17,31 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 
+interface IERC721Minimal {
+    function transferFrom(address from, address to, uint256 tokenId) external;
+}
+
+/// @notice The one read this suite needs from the open-filing v1 index deployed on 4663, which this source no longer
+///         contains: its whole per-holder list, stale entries included.
+interface IV4PositionIndexV1 {
+    function indexedTokenIds(address holder) external view returns (uint256[] memory);
+}
+
 /// @title UniswapV4SicklePoolsMetaBalanceForkTest
 /// @notice Fork tests against the live Uniswap V4 deployment on Robinhood Chain (chain id 4663) and the real vfat
-///         Sickles of two production vaults. Nothing here is mocked: the PositionManager, the PoolManager singleton,
-///         the SickleFactory and the {V4PositionIndex} are the deployed ones, and the holders are the Sickles the
-///         vaults' books actually sit behind.
+///         Sickles of two production vaults. The PositionManager, the PoolManager singleton and the SickleFactory
+///         are the deployed ones, and the holders are the Sickles the vaults' books actually sit behind. The
+///         {V4PositionIndex} is a fresh v2 deployed on the fork and populated as production will be: each Safe files
+///         its Sickle's live ids, read off the deployed v1 index. The NAV's governed instance set is the one value
+///         stood in for, by a mocked `getMetaInstances` answer.
 ///
 /// @dev **What is true at {FORK_BLOCK} = 90,186,157** (all measured, 16 Oct 2026; chain head was 90,186,157 when
 ///      these fixtures were read):
 ///        - `SICKLE_FACTORY.sickles(USD_SAFE) == USD_SICKLE` and `ISickle(USD_SICKLE).owner() == USD_SAFE`, so the
 ///          bidirectional admission check in {SickleHeldPositions} passes for this pair.
 ///        - `POSITION_MANAGER.balanceOf(USD_SICKLE) == 8`.
-///        - The live index has **20 ids filed** for that Sickle of which **8 are still owned** — i.e. twelve dead
-///          entries sit right next to full coverage, so the stale-entry skip is exercised against real rot rather
-///          than a constructed one.
+///        - The v1 index `0x025e980A…D301` has **20 ids filed** for that Sickle of which **8 are still owned**; the
+///          eight are what the Safe files into the v2 index here.
 ///        - Two of the eight, 3214040 and 3270386, are in the SAME pool, USDG/META 0.3% tickSpacing 60, pool id
 ///          `0x5875d407…ae36`. `getPositionLiquidity(3214040)` is 653246746695797.
 ///        - The kRHETH Sickle holds 3 positions, of which 3271380 is in the **native** ETH/USDG 0.3% pool
@@ -39,14 +51,17 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 /// @dev Method: expected amounts are recomputed INLINE from the same chain state, through the SINGLE-slot `extsload`
 ///      overload and a locally re-derived slot layout, never through {V4StateLibrary}. A bug in the library's slot
 ///      derivation or in its batching therefore fails this suite instead of being confirmed by it.
+///
+/// @dev Unrun in CI without an archive RPC for 4663; correct by construction against the facts above.
 contract UniswapV4SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
     uint256 public constant FORK_BLOCK = 90_186_157;
 
     address public constant POSITION_MANAGER = 0x58daec3116aae6D93017bAAea7749052E8a04fA7;
     address public constant POOL_MANAGER = 0x8366a39CC670B4001A1121B8F6A443A643e40951;
     address public constant SICKLE_FACTORY = 0x3575Aa02Ae85D8Cd2AaE6DCaA5D8750cFc9622e6;
-    /// @notice The {V4PositionIndex} already deployed on 4663; it carries both vaults' filed ids.
-    address public constant LIVE_INDEX = 0x025e980Ad119Db4656DFdeF6C5B170eA51A5D301;
+    /// @notice The open-filing v1 index deployed on 4663: the source of the ids the Safes file, never read by the
+    ///         adapter.
+    address public constant V1_INDEX = 0x025e980Ad119Db4656DFdeF6C5B170eA51A5D301;
 
     address public constant USDG = 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168;
     address public constant META = 0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35;
@@ -75,16 +90,53 @@ contract UniswapV4SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
     uint256 private constant POSITIONS_OFFSET = 6;
 
     UniswapV4SicklePoolsMetaBalanceAdapter public meta;
+    V4PositionIndex public index;
 
     function setUp() public override {
         super.setUp();
-        _setupFork();
         balances = _deployBalancesForAdapter(_assets());
         // The native sentinel is code-less, so the generic helper cannot read a symbol for it; the NAV supplies one
         // from `_nativeTokenSymbol` in production and the harness is told it here.
         balances.registerAssetForTest(NATIVE, 18, "ETH");
+        index = new V4PositionIndex(POSITION_MANAGER, SICKLE_FACTORY);
         meta = new UniswapV4SicklePoolsMetaBalanceAdapter(
-            POSITION_MANAGER, POOL_MANAGER, LIVE_INDEX, address(balances), SICKLE_FACTORY
+            POSITION_MANAGER, POOL_MANAGER, address(index), address(balances), SICKLE_FACTORY
+        );
+        _fileFromV1(USD_SAFE, USD_SICKLE);
+        _fileFromV1(ETH_SAFE, ETH_SICKLE);
+        bytes32[] memory governed = new bytes32[](2);
+        governed[0] = META_POOL;
+        governed[1] = NATIVE_POOL;
+        _govern(governed);
+    }
+
+    /// @dev The Safe files every id the v1 index lists for its Sickle that the Sickle still owns.
+    function _fileFromV1(address safe, address sickle) internal {
+        uint256[] memory live = _liveFromV1(sickle);
+        vm.prank(safe);
+        index.file(sickle, live);
+    }
+
+    function _liveFromV1(address holder) internal view returns (uint256[] memory live) {
+        uint256[] memory all = IV4PositionIndexV1(V1_INDEX).indexedTokenIds(holder);
+        live = new uint256[](all.length);
+        uint256 n;
+        for (uint256 i; i < all.length; ++i) {
+            try IV4PositionManager(POSITION_MANAGER).ownerOf(all[i]) returns (address owner) {
+                if (owner == holder) live[n++] = all[i];
+            } catch {}
+        }
+        assembly ("memory-safe") {
+            mstore(live, n)
+        }
+    }
+
+    /// @dev Stands in for the NAV's governed set for this adapter (the harness has no meta registry of its own).
+    function _govern(bytes32[] memory instances) internal {
+        vm.mockCall(
+            address(balances),
+            abi.encodeWithSignature("getMetaInstances(address)", address(meta)),
+            abi.encode(instances)
         );
     }
 
@@ -134,32 +186,96 @@ contract UniswapV4SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
     }
 
     //
-    // The index is a hint, and a rotten one here
+    // Discovery and coverage
     //
 
-    function test_coverageIsCompleteAtThisBlock() public view {
-        (uint256 live, uint256 held) = meta.coverage(USD_SICKLE);
-        assertEq(held, 8, "every V4 position the Sickle holds");
-        assertEq(live, 8, "all of them filed: the index is not behind at this block");
+    /// @notice What the Safe filed off the v1 index is exactly what the Sickle holds, and a stranger cannot add to it.
+    function test_filedIdsAreTheSicklesLiveBook() public {
+        uint256[] memory live = _liveFromV1(USD_SICKLE);
+        assertEq(IV4PositionIndexV1(V1_INDEX).indexedTokenIds(USD_SICKLE).length, 20, "real accumulated rot on v1");
+        assertEq(live.length, 8, "eight of them live, and only those were filed");
+        assertEq(index.filedIds(USD_SICKLE, META_POOL).length, 2);
+
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, address(this), USD_SICKLE));
+        index.file(USD_SICKLE, live);
     }
 
-    /// @notice Twelve of the twenty filed ids are dead, and not one of them reaches a leg.
-    function test_staleFiledEntriesAreSkipped() public view {
-        V4PositionIndex idx = V4PositionIndex(LIVE_INDEX);
-        uint256[] memory filed = idx.indexedTokenIds(USD_SICKLE);
-        uint256[] memory live = idx.liveTokenIds(USD_SICKLE);
-        assertEq(filed.length, 20, "real accumulated rot, not a constructed fixture");
-        assertEq(live.length, 8);
+    /// @notice With every pool of the Sickle's book governed and both currencies of each registered, coverage counts
+    ///         every position valuation values: all of them except any behind a remove-liquidity hook.
+    function test_coverageMatchesTheValuationRule() public {
+        uint256[] memory live = _liveFromV1(USD_SICKLE);
+        bytes32[] memory pools = new bytes32[](live.length);
+        uint256 nPools;
+        uint256 expectedValued;
+        for (uint256 i; i < live.length; ++i) {
+            (PoolKey memory key,) = IV4PositionManager(POSITION_MANAGER).getPoolAndPositionInfo(live[i]);
+            _registerIfNew(key.currency0 == address(0) ? NATIVE : key.currency0);
+            _registerIfNew(key.currency1);
+            bytes32 poolId = keccak256(abi.encode(key));
+            bool seen;
+            for (uint256 j; j < nPools; ++j) {
+                if (pools[j] == poolId) seen = true;
+            }
+            if (!seen) pools[nPools++] = poolId;
+            if (uint160(key.hooks) & meta.REMOVE_LIQUIDITY_HOOK_FLAGS() == 0) ++expectedValued;
+        }
+        assembly ("memory-safe") {
+            mstore(pools, nPools)
+        }
+        _govern(pools);
+
+        (uint256 valued, uint256 held, uint256 dismissed) = meta.coverage(USD_SAFE);
+        assertEq(held, 8, "every V4 position the Safe and its Sickle hold");
+        assertEq(valued, expectedValued, "valued = held minus remove-hook positions");
+        assertEq(dismissed, 0);
+    }
+
+    function _registerIfNew(address asset) internal {
+        (, bool found) = balances.getRegisteredAsset(asset);
+        if (!found) balances.registerAssetForTest(asset, 18, "?");
+    }
+
+    /// @notice A real NFT gifted to the Sickle (here, the kRHETH Sickle's native position) moves nothing in
+    ///         valuation; it opens a coverage gap until the kRHUSD Safe dismisses it.
+    function test_aGiftOpensACoverageGapUntilDismissed() public {
+        INAVCalculator.PositionBalance[] memory before = _positions(USD_SAFE, META_POOL, address(0));
+        uint256 nativeRowsBefore = _positions(USD_SAFE, NATIVE_POOL, address(0)).length;
+        (uint256 valued0, uint256 held0, uint256 dismissed0) = meta.coverage(USD_SAFE);
+
+        vm.prank(ETH_SICKLE);
+        IERC721Minimal(POSITION_MANAGER).transferFrom(ETH_SICKLE, USD_SICKLE, NATIVE_TOKEN);
+
+        INAVCalculator.PositionBalance[] memory afterGift = _positions(USD_SAFE, META_POOL, address(0));
+        assertEq(afterGift.length, before.length, "the gift is not walked");
+        assertEq(_positions(USD_SAFE, NATIVE_POOL, address(0)).length, nativeRowsBefore, "nor valued in its own pool");
+        (uint256 valued1, uint256 held1, uint256 dismissed1) = meta.coverage(USD_SAFE);
+        assertEq(valued1, valued0);
+        assertEq(held1, held0 + 1, "the gift raises balanceOf");
+        assertEq(dismissed1, dismissed0);
+
+        uint256[] memory gift = new uint256[](1);
+        gift[0] = NATIVE_TOKEN;
+        vm.prank(USD_SAFE);
+        index.dismiss(USD_SICKLE, gift);
+        (,, uint256 dismissed2) = meta.coverage(USD_SAFE);
+        assertEq(dismissed2, dismissed0 + 1, "one consented dismiss closes the gap");
+    }
+
+    /// @notice A filed id that leaves the Sickle stops being valued at once, and anyone can then prune it.
+    function test_aTransferredIdIsSkippedThenPruned() public {
+        vm.prank(USD_SICKLE);
+        IERC721Minimal(POSITION_MANAGER).transferFrom(USD_SICKLE, makeAddr("elsewhere"), META_TOKEN_A);
 
         INAVCalculator.PositionBalance[] memory p = _positions(USD_SAFE, META_POOL, address(0));
         assertGt(p.length, 0);
         for (uint256 i; i < p.length; ++i) {
-            bool isLive;
-            for (uint256 j; j < live.length; ++j) {
-                if (p[i].positionInstanceId == bytes32(live[j])) isLive = true;
-            }
-            assertTrue(isLive, "every valued position is one the PositionManager still attributes to the holder");
+            assertEq(p[i].positionInstanceId, bytes32(META_TOKEN_B), "only the position still held is valued");
         }
+
+        uint256[] memory stale = new uint256[](1);
+        stale[0] = META_TOKEN_A;
+        index.prune(USD_SICKLE, stale);
+        assertEq(index.filedIds(USD_SICKLE, META_POOL).length, 1);
     }
 
     //
@@ -348,8 +464,10 @@ contract UniswapV4SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
         string[] memory nativeLbl = meta.positionLabels(abi.encode(NATIVE_POOL));
         assertEq(nativeLbl[1], "ETH/USDG", "the sentinel's symbol is only knowable from the NAV record");
 
-        (address c0,) = meta.poolCurrencies(NATIVE_POOL);
-        assertEq(c0, NATIVE, "currency0 is normalised on the way into the map too");
+        (PoolKey memory stored, bool registered) = meta.poolKeyOf(NATIVE_POOL);
+        assertTrue(registered);
+        assertEq(stored.currency0, address(0), "the registry keeps the raw key, so it re-hashes to the instance");
+        assertEq(keccak256(abi.encode(stored)), NATIVE_POOL);
     }
 
     //

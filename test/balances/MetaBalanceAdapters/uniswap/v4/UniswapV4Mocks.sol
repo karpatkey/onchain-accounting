@@ -115,13 +115,6 @@ contract MockV4PoolManager {
         return word[slot];
     }
 
-    function extsload(bytes32 startSlot, uint256 nSlots) external view returns (bytes32[] memory out) {
-        out = new bytes32[](nSlots);
-        for (uint256 i; i < nSlots; ++i) {
-            out[i] = word[bytes32(uint256(startSlot) + i)];
-        }
-    }
-
     function extsload(bytes32[] calldata slots) external view returns (bytes32[] memory out) {
         out = new bytes32[](slots.length);
         for (uint256 i; i < slots.length; ++i) {
@@ -130,20 +123,32 @@ contract MockV4PoolManager {
     }
 }
 
-/// @notice vfat `SickleFactory` stand-in: the forward `owner -> sickle` map.
-contract MockSickleFactory {
-    mapping(address => address) public sickles;
+/// @notice A PositionManager whose `getPoolAndPositionInfo` answers with hand-set raw words, so the index's
+///         canonical-encoding check on the PoolKey can be driven with replies a typed mock cannot produce.
+contract MockRawKeyPositionManager {
+    address public immutable HOLDER;
+    bytes32[6] internal _words;
+    uint256 internal _replyWords = 6;
 
-    function setSickle(address owner, address sickle) external {
-        sickles[owner] = sickle;
+    constructor(address holder) {
+        HOLDER = holder;
     }
-}
 
-/// @notice vfat `Sickle` stand-in: the reverse `sickle -> owner` attestation {SickleHeldPositions} checks.
-contract MockSickle {
-    address public owner;
+    function setWords(bytes32[6] memory words, uint256 replyWords) external {
+        _words = words;
+        _replyWords = replyWords;
+    }
 
-    constructor(address owner_) {
-        owner = owner_;
+    function ownerOf(uint256) external view returns (address) {
+        return HOLDER;
+    }
+
+    /// @dev Every other selector — in practice `getPoolAndPositionInfo` — gets the first `_replyWords` raw words.
+    fallback() external {
+        bytes memory out = abi.encode(_words);
+        uint256 len = _replyWords * 32;
+        assembly {
+            return(add(out, 0x20), len)
+        }
     }
 }

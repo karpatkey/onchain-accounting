@@ -5,29 +5,48 @@ import {Test} from "forge-std/Test.sol";
 
 import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
+import {ConsentedNftPositionIndex} from "src/balances/MetaBalanceAdapters/vfat/ConsentedNftPositionIndex.sol";
+import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
 import {NotAContract} from "src/errors.sol";
-import {MockV4PositionManager} from "test/balances/MetaBalanceAdapters/uniswap/v4/UniswapV4Mocks.sol";
+import {
+    MockRawKeyPositionManager,
+    MockV4PositionManager
+} from "test/balances/MetaBalanceAdapters/uniswap/v4/UniswapV4Mocks.sol";
+import {MockSickle, MockSickleFactory} from "test/balances/MetaBalanceAdapters/vfat/SickleMocks.sol";
 
 /// @title V4PositionIndex unit tests
-/// @notice The index files an id under whatever `ownerOf` says, never under the caller — that is the property that
-///         lets it be permissionless, and it is what these tests pin down. Staleness is exercised as the normal
-///         state it is: a transfer and a burn, which is what every vfat rebalance produces.
+/// @notice The V4 binding of the consented index: an id's holder is the PositionManager's `ownerOf` (fail-open) and
+///         its bucket is the pool id hashed from the PoolKey the PositionManager reports. The generic rules (consent,
+///         cap, reclaim, prune, dismiss) are pinned in `ConsentedNftPositionIndex.t.sol`; here they are exercised
+///         through the V4 reads they depend on, with a Safe filing for its vfat Sickle.
 contract V4PositionIndexTest is Test {
     MockV4PositionManager internal posm;
+    MockSickleFactory internal factory;
     V4PositionIndex internal index;
 
-    address internal holder = makeAddr("holder");
-    address internal other = makeAddr("other");
+    address internal safe = makeAddr("safe");
     address internal stranger = makeAddr("stranger");
+    address internal keeper = makeAddr("keeper");
+    address internal sickle;
 
-    PoolKey internal key;
+    PoolKey internal keyA;
+    PoolKey internal keyB;
+    bytes32 internal poolA;
+    bytes32 internal poolB;
 
     function setUp() public {
         posm = new MockV4PositionManager();
-        index = new V4PositionIndex(address(posm));
-        key = PoolKey(address(1), address(2), 3000, 60, address(0));
+        factory = new MockSickleFactory();
+        index = new V4PositionIndex(address(posm), address(factory));
+        sickle = address(new MockSickle(safe));
+        factory.setSickle(safe, sickle);
+
+        keyA = PoolKey(address(1), address(2), 3000, 60, address(0));
+        keyB = PoolKey(address(0), address(2), 500, 10, address(0));
+        poolA = keccak256(abi.encode(keyA));
+        poolB = keccak256(abi.encode(keyB));
         for (uint256 id = 1; id <= 4; ++id) {
-            posm.mint(holder, id, key, -60, 60, 1e12);
+            posm.mint(sickle, id, id <= 2 ? keyA : keyB, -60, 60, 1e12);
         }
     }
 
@@ -42,136 +61,247 @@ contract V4PositionIndexTest is Test {
         out[1] = b;
     }
 
-    function test_constructorRejectsANonContract() public {
-        vm.expectRevert(abi.encodeWithSelector(NotAContract.selector, "PositionManager"));
-        new V4PositionIndex(address(0));
+    function _file(address caller, address holder, uint256[] memory ids) internal {
+        vm.prank(caller);
+        index.file(holder, ids);
+    }
+
+    //
+    // Construction and premise
+    //
+
+    function test_constructor() public {
         assertEq(address(index.POSITION_MANAGER()), address(posm));
+        assertEq(address(index.SICKLE_FACTORY()), address(factory));
+        assertEq(index.INDEX_VERSION(), 2);
+        assertEq(index.MAX_BUCKET(), 64);
+
+        vm.expectRevert(abi.encodeWithSelector(NotAContract.selector, "PositionManager"));
+        new V4PositionIndex(address(0), address(factory));
+        vm.expectRevert(abi.encodeWithSelector(NotAContract.selector, "SickleFactory"));
+        new V4PositionIndex(address(posm), makeAddr("eoa"));
+        // A chain without vfat: only holders and their own filers can consent.
+        assertEq(address(new V4PositionIndex(address(posm), address(0)).SICKLE_FACTORY()), address(0));
     }
 
     /// @notice The premise of the whole design: the PositionManager cannot be enumerated.
     function test_positionManagerIsNotEnumerable() public {
         (bool ok,) =
-            address(posm).staticcall(abi.encodeWithSignature("tokenOfOwnerByIndex(address,uint256)", holder, 0));
+            address(posm).staticcall(abi.encodeWithSignature("tokenOfOwnerByIndex(address,uint256)", sickle, 0));
         assertFalse(ok, "no enumeration extension: this is why the index exists");
     }
 
-    function test_indexFilesUnderTheCurrentOwner() public {
-        index.index(_ids(1, 2));
-        uint256[] memory filed = index.indexedTokenIds(holder);
-        assertEq(filed.length, 2);
-        assertEq(filed[0], 1);
-        assertEq(filed[1], 2);
-        assertTrue(index.isIndexed(holder, 1));
-        assertFalse(index.isIndexed(other, 1));
-        assertEq(index.liveCount(holder), 2);
+    //
+    // Consent
+    //
+
+    /// @notice A third party cannot write into the Sickle's buckets, even with ids the Sickle really holds.
+    function test_strangerCannotFile() public {
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, sickle));
+        _file(stranger, sickle, _ids(1));
     }
 
-    /// @notice Callable by anyone — the ownership read, not the caller, is what makes an entry correct.
-    function test_indexIsPermissionlessAndIdempotent() public {
-        vm.prank(stranger);
-        index.index(_ids(1));
-        assertTrue(index.isIndexed(holder, 1), "filed under the owner, not the caller");
-        assertFalse(index.isIndexed(stranger, 1));
+    /// @notice The Safe files for its Sickle (two-way vfat check), and a keeper it approved can too.
+    function test_sickleOwnerAndItsFilerCanFile() public {
+        _file(safe, sickle, _ids(1));
+        (bytes32 bucket, bool filed,) = index.entryOf(sickle, 1);
+        assertTrue(filed);
+        assertEq(bucket, poolA);
 
-        vm.prank(stranger);
-        index.index(_ids(1));
-        assertEq(index.indexedTokenIds(holder).length, 1, "re-indexing is a no-op, never a duplicate");
+        vm.prank(safe);
+        index.setFiler(keeper, true);
+        _file(keeper, sickle, _ids(3));
+        (bucket, filed,) = index.entryOf(sickle, 3);
+        assertTrue(filed);
+        assertEq(bucket, poolB);
     }
 
-    function test_indexEmitsIndexed() public {
-        vm.expectEmit(true, true, false, false, address(index));
-        emit V4PositionIndex.Indexed(holder, 1);
-        index.index(_ids(1));
+    //
+    // Buckets are pools
+    //
+
+    /// @notice The bucket is `keccak256(abi.encode(PoolKey))`, the adapter's instance, and pools never share one.
+    function test_bucketIsThePoolIdOfTheReportedKey() public {
+        uint256[] memory all = new uint256[](4);
+        for (uint256 i; i < 4; ++i) {
+            all[i] = i + 1;
+        }
+        _file(safe, sickle, all);
+
+        uint256[] memory a = index.filedIds(sickle, poolA);
+        uint256[] memory b = index.filedIds(sickle, poolB);
+        assertEq(a.length, 2);
+        assertEq(b.length, 2);
+        assertEq(a[0], 1);
+        assertEq(a[1], 2);
+        assertEq(b[0], 3);
+        assertEq(b[1], 4);
+        assertEq(index.bucketLength(sickle, keccak256("other pool")), 0);
     }
 
-    function test_indexRevertsOnANonexistentTokenId() public {
-        vm.expectRevert(abi.encodeWithSelector(V4PositionIndex.NonexistentPosition.selector, uint256(999)));
-        index.index(_ids(999));
+    /// @notice A negative tick spacing is sign-extended in a canonical reply, so it hashes like `abi.encode`.
+    function test_negativeTickSpacingKeyHashesLikeAbiEncode() public {
+        PoolKey memory odd = PoolKey(address(1), address(2), 100, -1, address(0x4444));
+        posm.mint(sickle, 9, odd, -60, 60, 1);
+        _file(safe, sickle, _ids(9));
+        (bytes32 bucket,,) = index.entryOf(sickle, 9);
+        assertEq(bucket, keccak256(abi.encode(odd)));
     }
 
-    /// @notice Pruning live data must be impossible, or an open prune could blind the adapter.
-    function test_pruneRevertsForAStillOwnedEntry() public {
-        index.index(_ids(1));
-        vm.expectRevert(abi.encodeWithSelector(V4PositionIndex.EntryStillValid.selector, holder, uint256(1)));
-        index.prune(holder, _ids(1));
+    /// @notice A non-canonical or short `getPoolAndPositionInfo` reply has no bucket: hashing its raw words would
+    ///         not reproduce the pool id the adapter derives, so the id is refused rather than misfiled.
+    function test_malformedKeyReplyIsUnresolved() public {
+        address holder = makeAddr("holder");
+        MockRawKeyPositionManager raw = new MockRawKeyPositionManager(holder);
+        V4PositionIndex rawIndex = new V4PositionIndex(address(raw), address(0));
+
+        bytes32[6] memory w = _canonicalWords();
+        // Canonical: filed, under the abi.encode hash.
+        raw.setWords(w, 6);
+        vm.prank(holder);
+        rawIndex.file(holder, _ids(1));
+        (bytes32 bucket,,) = rawIndex.entryOf(holder, 1);
+        assertEq(bucket, keccak256(abi.encode(PoolKey(address(1), address(2), 3000, 60, address(0)))));
+
+        bytes32[6] memory dirtyFee = _canonicalWords();
+        dirtyFee[2] = bytes32(uint256(1) << 24);
+        _expectUnresolved(raw, rawIndex, holder, dirtyFee, 6, 2);
+
+        bytes32[6] memory dirtyCurrency = _canonicalWords();
+        dirtyCurrency[1] = bytes32(uint256(2) | (uint256(1) << 200));
+        _expectUnresolved(raw, rawIndex, holder, dirtyCurrency, 6, 3);
+
+        bytes32[6] memory dirtyHooks = _canonicalWords();
+        dirtyHooks[4] = bytes32(uint256(1) << 160);
+        _expectUnresolved(raw, rawIndex, holder, dirtyHooks, 6, 4);
+
+        bytes32[6] memory unsignedSpacing = _canonicalWords();
+        unsignedSpacing[3] = bytes32(uint256(0xffffff)); // -1 as int24, but not sign-extended
+        _expectUnresolved(raw, rawIndex, holder, unsignedSpacing, 6, 5);
+
+        _expectUnresolved(raw, rawIndex, holder, w, 5, 6);
     }
 
-    function test_pruneRevertsWhenNotIndexed() public {
-        vm.expectRevert(abi.encodeWithSelector(V4PositionIndex.NotIndexed.selector, holder, uint256(1)));
-        index.prune(holder, _ids(1));
+    /// @dev A fresh array per call: memory arrays assign by reference, so each mutation needs its own copy.
+    function _canonicalWords() internal pure returns (bytes32[6] memory) {
+        return [
+            bytes32(uint256(1)),
+            bytes32(uint256(2)),
+            bytes32(uint256(3000)),
+            bytes32(uint256(60)),
+            bytes32(0),
+            bytes32(0)
+        ];
     }
 
-    /// @notice The rebalance shape: ownership moves, the entry goes stale, `prune` reclaims it.
-    function test_transferredEntryGoesStaleAndIsPrunable() public {
-        index.index(_ids(1, 2));
-        posm.transfer(holder, other, 1);
-
-        assertTrue(index.isIndexed(holder, 1), "still filed: index and prune are decoupled on purpose");
-        assertEq(index.liveCount(holder), 1, "but no longer live");
-        uint256[] memory live = index.liveTokenIds(holder);
-        assertEq(live.length, 1);
-        assertEq(live[0], 2);
-
-        index.prune(holder, _ids(1));
-        assertFalse(index.isIndexed(holder, 1));
-        assertEq(index.indexedTokenIds(holder).length, 1);
-        assertEq(index.indexedTokenIds(holder)[0], 2, "swap-and-pop keeps the survivor reachable");
-        assertTrue(index.isIndexed(holder, 2));
+    function _expectUnresolved(
+        MockRawKeyPositionManager raw,
+        V4PositionIndex rawIndex,
+        address holder,
+        bytes32[6] memory words,
+        uint256 replyWords,
+        uint256 id
+    ) internal {
+        raw.setWords(words, replyWords);
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.BucketUnresolved.selector, id));
+        vm.prank(holder);
+        rawIndex.file(holder, _ids(id));
     }
 
-    /// @notice A burned position (every rebalance leaves one) is prunable, not a revert.
-    function test_burnedEntryIsPrunable() public {
-        index.index(_ids(1, 2));
-        posm.burn(1);
-        assertEq(index.liveCount(holder), 1);
-        index.prune(holder, _ids(1));
-        assertFalse(index.isIndexed(holder, 1));
-    }
+    //
+    // Holder reads
+    //
 
-    /// @notice Swap-and-pop has to keep every other entry addressable, including the one it moved.
-    function test_pruneKeepsTheRemainingEntriesConsistent() public {
-        uint256[] memory four = new uint256[](4);
-        four[0] = 1;
-        four[1] = 2;
-        four[2] = 3;
-        four[3] = 4;
-        index.index(four);
-
+    /// @notice A burned or never-minted id reverts in `ownerOf`, which the index absorbs as "held by nobody".
+    function test_burnedOrUnmintedIdIsNotHeld() public {
         posm.burn(2);
-        index.prune(holder, _ids(2));
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.NotHeld.selector, sickle, 2, address(0)));
+        _file(safe, sickle, _ids(2));
 
-        uint256[] memory filed = index.indexedTokenIds(holder);
-        assertEq(filed.length, 3);
-        // Position 2 (1-based slot 2) was overwritten by the last element, 4.
-        assertEq(filed[0], 1);
-        assertEq(filed[1], 4);
-        assertEq(filed[2], 3);
-        assertTrue(index.isIndexed(holder, 4), "the moved entry is still addressable at its new slot");
-
-        // And pruning the moved entry still works, which is what a wrong `_slotOf` update would break.
-        posm.burn(4);
-        index.prune(holder, _ids(4));
-        assertEq(index.indexedTokenIds(holder).length, 2);
-        assertTrue(index.isIndexed(holder, 1));
-        assertTrue(index.isIndexed(holder, 3));
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.NotHeld.selector, sickle, 999, address(0)));
+        _file(safe, sickle, _ids(999));
     }
 
-    /// @notice A transfer re-files the id under the NEW owner while the OLD entry stays behind, by design.
-    function test_reindexAfterTransferFilesUnderTheNewOwner() public {
-        index.index(_ids(1));
-        posm.transfer(holder, other, 1);
-        index.index(_ids(1));
-
-        assertTrue(index.isIndexed(other, 1), "filed under the new owner");
-        assertTrue(index.isIndexed(holder, 1), "the old entry is prune's job, not index's");
-        assertEq(index.liveCount(other), 1);
-        assertEq(index.liveCount(holder), 0);
+    /// @notice Filing never moves attribution: an id the Sickle does not hold is refused, naming who does.
+    function test_idHeldByAnotherIsRefused() public {
+        posm.mint(stranger, 50, keyA, -60, 60, 1);
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.NotHeld.selector, sickle, 50, stranger));
+        _file(safe, sickle, _ids(50));
     }
 
-    function test_emptyHolderReadsAreEmpty() public view {
-        assertEq(index.indexedTokenIds(other).length, 0);
-        assertEq(index.liveTokenIds(other).length, 0);
-        assertEq(index.liveCount(other), 0);
-        assertFalse(index.isIndexed(other, 1));
+    //
+    // The rebalance cycle
+    //
+
+    /// @notice A full pool bucket accepts the next rebalance's id by reclaiming one that was burned, with no
+    ///         separate prune; the other pool's bucket is unaffected.
+    function test_fullBucketReclaimsABurnedId() public {
+        uint256 cap = index.MAX_BUCKET();
+        uint256[] memory ids = new uint256[](cap);
+        for (uint256 i; i < cap; ++i) {
+            ids[i] = 100 + i;
+            posm.mint(sickle, 100 + i, keyA, -60, 60, 1);
+        }
+        _file(safe, sickle, ids);
+        assertEq(index.bucketLength(sickle, poolA), cap);
+
+        posm.mint(sickle, 500, keyA, -60, 60, 1);
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.BucketFull.selector, sickle, poolA));
+        _file(safe, sickle, _ids(500));
+
+        // Pool B still files: buckets are per pool.
+        _file(safe, sickle, _ids(3));
+
+        posm.burn(110); // a vfat rebalance burns the old position...
+        _file(safe, sickle, _ids(500)); // ...and the new one takes its slot
+        assertEq(index.bucketLength(sickle, poolA), cap);
+        assertEq(index.filedIds(sickle, poolA)[10], 500);
+        (, bool filed,) = index.entryOf(sickle, 110);
+        assertFalse(filed, "the dead entry was reclaimed");
+    }
+
+    /// @notice `prune` is open but removes only what the Sickle no longer holds.
+    function test_pruneOnlyRemovesDeadEntries() public {
+        _file(safe, sickle, _ids(1, 2));
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.EntryStillValid.selector, sickle, 1));
+        vm.prank(stranger);
+        index.prune(sickle, _ids(1));
+
+        posm.transfer(sickle, stranger, 1);
+        vm.prank(stranger);
+        index.prune(sickle, _ids(1));
+        uint256[] memory left = index.filedIds(sickle, poolA);
+        assertEq(left.length, 1);
+        assertEq(left[0], 2);
+    }
+
+    //
+    // Gifts
+    //
+
+    /// @notice A gifted id is dismissed by the Safe, cannot be dismissed or undismissed by a stranger while the Sickle
+    ///         holds it, and its dismissal becomes permissionlessly removable once it has left.
+    function test_dismissAGift() public {
+        posm.mint(sickle, 77, keyA, -60, 60, 1); // the gift
+
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, sickle));
+        vm.prank(stranger);
+        index.dismiss(sickle, _ids(77));
+
+        vm.prank(safe);
+        index.dismiss(sickle, _ids(77));
+        assertEq(index.dismissedCount(sickle), 1);
+        (, bool filed, bool dismissed) = index.entryOf(sickle, 77);
+        assertFalse(filed);
+        assertTrue(dismissed);
+
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, sickle));
+        vm.prank(stranger);
+        index.undismiss(sickle, _ids(77));
+
+        posm.transfer(sickle, stranger, 77);
+        vm.prank(stranger);
+        index.undismiss(sickle, _ids(77));
+        assertEq(index.dismissedCount(sickle), 0, "a stale dismissal cannot mask a later real gap");
     }
 }

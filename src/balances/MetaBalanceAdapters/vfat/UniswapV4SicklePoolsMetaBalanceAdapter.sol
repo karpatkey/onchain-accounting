@@ -15,6 +15,7 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 
 import {SickleHeldPositions} from "src/balances/MetaBalanceAdapters/vfat/SickleHeldPositions.sol";
 import {IExtsload, IV4PositionManager, PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
+import {IPoolKeyRegistry} from "src/balances/MetaBalanceAdapters/uniswap/v4/IPoolKeyRegistry.sol";
 import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
 import {V4StateLibrary} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4StateLibrary.sol";
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
@@ -37,13 +38,25 @@ import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedP
 ///      has zero upper 96 bits only with probability 2^-96. The position NFT id rides in the typed
 ///      `positionInstanceId`, exactly as in V3.
 ///
-/// @dev **DISCOVERY vs AUTHORITY.** V4's PositionManager is Solmate ERC721 with no enumeration extension, so there is
-///      no `tokenOfOwnerByIndex` to walk (measured on 4663: it reverts). {V4PositionIndex} answers "which tokenIds
-///      might this holder have", which no PositionManager getter answers. It is a HINT and is treated as one: every
-///      id it returns is re-checked here against `POSITION_MANAGER.ownerOf(tokenId)` AND against the pool id
-///      re-derived from the position's own PoolKey, before a single wei is valued. A stale entry left by a rebalance
-///      and a deliberately poisoned one are the same thing to this adapter — skipped. The index can therefore never
-///      inflate the NAV, only fail to grow it, and that failure mode is observable through {coverage}.
+/// @dev **DISCOVERY IS CONSENTED; VALUATION IS RE-VERIFIED.** V4's PositionManager cannot enumerate a holder's ids,
+///      so each instance walks the holder's {V4PositionIndex} bucket for that pool. Only the holder, its verified
+///      Sickle owner, or a filer one of them approved can write into a bucket, so a third party cannot crowd the
+///      fund's real positions out of the walk. The index is still treated as a hint: every id is re-checked against
+///      `POSITION_MANAGER.ownerOf` AND against the pool id re-derived from the position's own PoolKey before a single
+///      wei is valued, so a stale entry left by a rebalance contributes nothing and the index can never inflate the
+///      NAV.
+///
+/// @dev **ONE BUDGET PER POOL.** {SickleHeldPositions.INSTANCE_BUDGET} entries per instance across both holders,
+///      Sickle first. A bucket holds at most `V4PositionIndex.MAX_BUCKET` (equal to the budget) ids, so the Sickle's
+///      walk alone can use the whole budget; the account's bucket is then not read, and its positions show as a gap
+///      in {coverage} rather than as a short NAV nobody notices.
+///
+/// @dev **HOOK GATE.** A position in a pool whose hook can act on liquidity removal — `beforeRemoveLiquidity`,
+///      `afterRemoveLiquidity` or `afterRemoveLiquidityReturnDelta` (hook-address bits 9, 8 and 0) — is NOT valued.
+///      Such a hook can block a withdrawal or take a cut of it, so the pool-math amount is not what the holder can
+///      actually take out, and pricing it would risk over-reporting. The position shows as a {coverage} gap. Hooks
+///      that only act on initialisation or swaps (the 4663 Fables hook has bits `0x2080`) leave the withdrawal path
+///      untouched and are valued normally.
 ///
 /// @dev **NEVER REVERTING ON INCOMPLETENESS.** `PriceFeedLib._getAdapterPositions` reads an adapter revert as
 ///      "nothing to report", and {MetaBalanceAdapter}'s per-instance `catch` does the same for one pool. An adapter
@@ -54,9 +67,9 @@ import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedP
 ///
 /// @dev **Both pool currencies must be registered in NAVCalculator** or the position is dropped whole — NAV values an
 ///      LP from the sum of its two legs, so a half-priced LP would silently understate it. This is the same rule as
-///      `UniswapV3PoolsMetaBalanceAdapter`'s, applied per position rather than per instance for the one reason it has
-///      to be: a V4 pool id is a one-way hash, so the currencies are not knowable until a position in that pool has
-///      been read. `assetFilter` only gates which of the two legs are emitted.
+///      `UniswapV3PoolsMetaBalanceAdapter`'s; the currencies are read off the position's own PoolKey, never from the
+///      {registerPoolKeys} store, so valuation does not depend on anyone having registered the key. `assetFilter`
+///      only gates which of the two legs are emitted.
 ///
 /// @dev **FEES AND THE PROTOCOL FEE.** Uncollected fees are `feeGrowthInside - feeGrowthInsideLast` times the
 ///      position's liquidity over Q128, exactly as in V3 — V4 just keeps the position's last-seen growth in the
@@ -79,40 +92,24 @@ import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedP
 ///      principal and ETH fees of tokenId 2475032, worth **about 1,660 USDG** (**measured** 14 Sep 2026; note the
 ///      source repo records this figure inconsistently across its own pages, as 1,846 / 1,710 / 1,660 — 1,660 is the
 ///      value in `experiments/2026-09-11-first-deployment.md`). Every currency read out of a PoolKey is consequently
-///      mapped through {_asNavAsset} before it is stored or emitted.
+///      mapped through {_asNavAsset} before it is emitted or described.
 ///
 /// @dev Valuation = instantaneous on-chain amounts (docs/decisions/0017-lp-valuation-instantaneous-amounts.md): the
-///      in-range split is computed from the pool's live `slot0.sqrtPriceX96`/`tick` read via `extsload` and the
-///      position's liquidity; fees are the full unclaimed amount. NAVCalculator prices the reported amounts with
-///      external oracles.
+///      in-range split is computed from the pool's live `slot0.sqrtPriceX96`/`tick` and the position's liquidity,
+///      all read in one `extsload`; fees are the full unclaimed amount. NAVCalculator prices the reported amounts
+///      with external oracles.
 ///      Licensing: links the GPL-2.0-or-later Uniswap math (TickMath, LiquidityAmounts, FixedPoint128) — combined
 ///      work is GPL-2.0-or-later (docs/decisions/0008-uniswap-v3-math-libs-gpl-license.md).
-contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions {
+contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions, IPoolKeyRegistry {
     using V4StateLibrary for IExtsload;
 
-    /// @notice Maximum filed tokenIds examined per holder and governed pool instance, and the window {coverage}
-    ///         counts over.
-    /// @dev **Why it is needed even though the enumeration source is an index.** {V4PositionIndex.index} is
-    ///      permissionless, so the filed list is attacker-growable: anyone can mint dust positions to a tracked
-    ///      Sickle and file them, and live ones cannot be pruned. Uncapped, that turns into a NAV-read DoS.
-    ///
-    ///      **Why 64.** Per id per instance, measured on the unit-test mocks: ~91k gas when the id is in the
-    ///      instance's pool and is valued, ~8.5k when it belongs to another pool, ~5.3k when it is stale. A dust
-    ///      position is valued only by its own pool's instance, so the worst flood is a full window of live dust in
-    ///      one governed pool: 64 ids cost ~10.6M, 96 cost ~17.8M, 128 cost ~26.2M (memory expansion makes it
-    ///      superlinear). ADR 0027 records a whole SPY fund NAV read on 4663 at 24-30M gas against RPC `eth_call`
-    ///      caps of ~50M, so 64 is the largest power of two that keeps a flooded read under that cap. It is 2.7x the
-    ///      largest live Sickle book on 4663 (24 positions, SPY fund, Dec 2026).
-    ///
-    ///      **Stale ids share the window.** Every vfat rebalance burns an id and mints one, so filed lists grow
-    ///      until someone calls the permissionless {V4PositionIndex.prune}. {coverage} counts the same window,
-    ///      so a crowded window shows as `indexedLive < heldTotal`, never as full coverage over an under-report.
-    ///
-    ///      **The window is applied here, not in the index.** Chain 4663 reuses the index already deployed there
-    ///      (ADR 0027), whose enumeration reads (`indexedTokenIds`, `liveCount`) take no window, so the list itself is
-    ///      still loaded whole. Growing it costs the griefer a fresh storage slot (~22k gas) per id and the read one
-    ///      storage load (~2.1k) per id, so the walk below, not the copy, is what the cap has to bound.
-    uint256 public constant MAX_POSITIONS = 64;
+    /// @notice Hook-address permission bits that let a hook act on liquidity removal: `beforeRemoveLiquidity` (1<<9),
+    ///         `afterRemoveLiquidity` (1<<8) and `afterRemoveLiquidityReturnDelta` (1<<0). A position in a pool whose
+    ///         hook has any of them is not valued; see the contract note.
+    uint160 public constant REMOVE_LIQUIDITY_HOOK_FLAGS = (1 << 9) | (1 << 8) | (1 << 0);
+
+    /// @notice The {V4PositionIndex} storage generation this adapter reads.
+    uint256 public constant SUPPORTED_INDEX_VERSION = 2;
 
     /// @notice Uniswap V4 PositionManager — the ownership authority and the source of every PoolKey.
     IV4PositionManager public immutable POSITION_MANAGER;
@@ -120,29 +117,34 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     /// @notice The PoolManager singleton holding every pool's state, read via `extsload`.
     IExtsload public immutable POOL_MANAGER;
 
-    /// @notice Permissionless holder -> tokenId discovery index. A hint; see the contract note.
+    /// @notice Consented holder → (pool → tokenIds) discovery index. A hint; see the contract note.
     V4PositionIndex public immutable POSITION_INDEX;
 
     /// @notice ERC-7528 convention for ETH address representation
     /// @dev This is the identifier the NAV knows native ether by: the same literal `Balances.NATIVE_ADDRESS`
     ///      declares and registers for the chain's native token, mirrored here exactly as
     ///      `ERC20DefaultBalanceAdapter.NATIVE_ADDRESS` mirrors it. Every V4 `Currency` of `address(0)` is mapped
-    ///      onto it by {_asNavAsset} before it is stored or emitted, for the reason in the contract note.
+    ///      onto it by {_asNavAsset} before it is emitted or described, for the reason in the contract note.
     address public constant NATIVE_ADDRESS = address(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
 
-    /// @dev poolId -> the pool's two currencies, learned from a self-validating PoolKey preimage. `[1] == address(0)`
-    ///      means "no key submitted for this pool" and is used as that marker throughout; see {_asNavAsset} for why
-    ///      slot 1 can never legitimately be zero.
-    mapping(bytes32 => address[2]) private _poolCurrencies;
+    /// @dev poolId → the RAW PoolKey preimage, as submitted. Stored unnormalised so `keccak256(abi.encode(key))`
+    ///      re-derives the pool id, which is what lets a successor adapter seed itself from {poolKeyOf} without
+    ///      trusting this one. `currency1 == address(0)` marks "not registered": a real key cannot have it, because
+    ///      V4 requires `currency0 < currency1`.
+    mapping(bytes32 poolId => PoolKey) private _poolKeys;
 
     /// @notice A tokenId handed to {learnPoolKeys} does not resolve to a usable PoolKey.
     error UnknownPosition(uint256 tokenId);
+    /// @notice The index is not a v2 consented index.
+    error UnsupportedIndexVersion(uint256 version);
+    /// @notice The index files ids from a different PositionManager than this adapter values.
+    error IndexPositionManagerMismatch(address indexPositionManager, address positionManager);
 
-    event PoolKeyRegistered(bytes32 indexed poolId, address currency0, address currency1);
+    event PoolKeyRegistered(bytes32 indexed poolId, PoolKey key);
 
     /// @param positionManager_ The Uniswap V4 PositionManager for this chain. Must be a contract.
     /// @param poolManager_     The Uniswap V4 PoolManager singleton for this chain. Must be a contract.
-    /// @param positionIndex_   The {V4PositionIndex} deployed against `positionManager_`. Must be a contract.
+    /// @param positionIndex_   A v2 {V4PositionIndex} bound to `positionManager_`.
     /// @param navCalculator_   The NAVCalculator contract for asset-registry access. Must be a contract.
     /// @param sickleFactory_   vfat SickleFactory for this chain. Must be a contract.
     constructor(
@@ -155,6 +157,12 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         AddressCheckLib.requireContract(positionManager_, "PositionManager");
         AddressCheckLib.requireContract(poolManager_, "PoolManager");
         AddressCheckLib.requireContract(positionIndex_, "V4PositionIndex");
+        // An index of another generation or another PositionManager would hand this adapter ids it cannot verify
+        // against the right authority, or buckets it cannot read; both are deploy mistakes, refused here.
+        uint256 version = V4PositionIndex(positionIndex_).INDEX_VERSION();
+        if (version != SUPPORTED_INDEX_VERSION) revert UnsupportedIndexVersion(version);
+        address indexPm = address(V4PositionIndex(positionIndex_).POSITION_MANAGER());
+        if (indexPm != positionManager_) revert IndexPositionManagerMismatch(indexPm, positionManager_);
         POSITION_MANAGER = IV4PositionManager(positionManager_);
         POOL_MANAGER = IExtsload(poolManager_);
         POSITION_INDEX = V4PositionIndex(positionIndex_);
@@ -179,24 +187,30 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         return ProtocolIds.UNISWAP_V4;
     }
 
+    /// @inheritdoc MetaBalanceAdapter
+    /// @dev Adds {IPoolKeyRegistry}, so a successor adapter or the deploy scripts can discover the key store.
+    function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
+        return interfaceId == type(IPoolKeyRegistry).interfaceId || super.supportsInterface(interfaceId);
+    }
+
     //
     // Meta hooks
     //
 
     /// @inheritdoc SickleHeldPositions
-    /// @dev `instance` is the V4 pool id. Walks the holder's filed ids (capped at {MAX_POSITIONS} and at `budget`),
-    ///      keeps the ones the PositionManager still attributes to `holder` whose PoolKey hashes to this instance, and
-    ///      emits up to 4 legs per position: `Supplied` x2 (in-range split) + `Fees` x2 (full unclaimed) — dropping
-    ///      zeros, honouring `assetFilter`, and dropping any position whose currencies are not both registered.
+    /// @dev `instance` is the V4 pool id. Walks the first `budget` ids of the holder's bucket for this pool, keeps
+    ///      the ones that pass {_legs}' gates (still owned, PoolKey hashes to this instance, no remove-liquidity
+    ///      hook), and emits up to 4 legs per position: `Supplied` x2 (in-range split) + `Fees` x2 (full unclaimed)
+    ///      — dropping zeros and honouring `assetFilter`. When the pool's currencies are not both registered, nothing
+    ///      is valued.
     function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         override
         returns (INAVCalculator.PositionBalance[] memory, uint256 walked, uint256 valued)
     {
-        uint256[] memory ids = POSITION_INDEX.indexedTokenIds(holder);
-        uint256 max = ids.length > MAX_POSITIONS ? MAX_POSITIONS : ids.length;
-        walked = max > budget ? budget : max;
+        uint256[] memory ids = POSITION_INDEX.filedIds(holder, instance);
+        walked = ids.length > budget ? budget : ids.length;
         if (walked == 0) return (new INAVCalculator.PositionBalance[](0), 0, 0);
 
         bytes memory positionId = _instancePositionId(instance);
@@ -206,8 +220,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
 
         // The registry/filter gate is resolved once, from the first position that matches. Every matched position in
         // this instance provably shares one PoolKey — matching IS `keccak256(abi.encode(key)) == instance` — so its
-        // currencies, their registry records and the filter decision are identical for all of them, and repeating the
-        // two `getRegisteredAsset` calls per position would be pure waste.
+        // currencies, their registry records and the filter decision are identical for all of them.
         bool gateResolved;
         INAVCalculator.Asset memory a0;
         INAVCalculator.Asset memory a1;
@@ -215,7 +228,8 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         bool emit1;
 
         for (uint256 i; i < walked; ++i) {
-            Legs memory legs = _legs(holder, instance, ids[i]);
+            uint256 tokenId = ids[i];
+            Legs memory legs = _legs(holder, instance, tokenId);
             if (!legs.matched) continue;
 
             if (!gateResolved) {
@@ -225,15 +239,13 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
                 (a0, reg0) = _getAssetInfo(legs.currency0);
                 (a1, reg1) = _getAssetInfo(legs.currency1);
                 // Both currencies or nothing: valuing the LP split needs both oracle prices.
-                if (reg0 && reg1) {
-                    emit0 = assetFilter == address(0) || assetFilter == legs.currency0;
-                    emit1 = assetFilter == address(0) || assetFilter == legs.currency1;
-                }
+                if (!reg0 || !reg1) return (new INAVCalculator.PositionBalance[](0), walked, 0);
+                emit0 = assetFilter == address(0) || assetFilter == legs.currency0;
+                emit1 = assetFilter == address(0) || assetFilter == legs.currency1;
             }
-            if (!emit0 && !emit1) return (new INAVCalculator.PositionBalance[](0), walked, 0);
             ++valued;
 
-            bytes32 instanceId = bytes32(ids[i]);
+            bytes32 instanceId = bytes32(tokenId);
             if (emit0 && legs.amount0 != 0) {
                 temp[count++] = _row(a0, legs.amount0, positionId, PositionKind.Supplied, instanceId);
             }
@@ -261,11 +273,12 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     ///      or an empty one — is explicitly sanctioned by `IBalanceAdapter`, and nothing on the NAV pricing path
     ///      depends on this method: the valuation reads each PoolKey straight off the position.
     function _instanceAssets(bytes32 instance) internal view override returns (address[] memory assets) {
-        address[2] memory pair = _poolCurrencies[instance];
-        if (pair[1] == address(0)) return new address[](0);
+        PoolKey storage key = _poolKeys[instance];
+        address currency1 = key.currency1;
+        if (currency1 == address(0)) return new address[](0);
         assets = new address[](2);
-        assets[0] = pair[0];
-        assets[1] = pair[1];
+        assets[0] = _asNavAsset(key.currency0);
+        assets[1] = currency1;
     }
 
     /// @inheritdoc MetaBalanceAdapter
@@ -282,43 +295,56 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     // Completeness gate
     //
 
-    /// @notice How much of what `holder` actually holds this adapter can currently see.
-    /// @dev The completeness gate: `indexedLive < heldTotal` means a held position is missing from the NAV, either
-    ///      because nobody has called {V4PositionIndex.index} for it yet (the 17-20 Sep and 29-31 Oct 2026
-    ///      incidents, ADR 0027) or because stale ids crowd it out of the {MAX_POSITIONS} window, which anyone can
-    ///      fix with {V4PositionIndex.prune}. `indexedLive` therefore counts the same window, in the same order, that
-    ///      valuation walks; counting the whole list instead would report full coverage over an under-report. A
-    ///      VIEW, not a revert: see the contract note on the NAV failing open.
-    /// @param holder Address holding the NFTs; for a deployed portfolio, the Sickle, not the Safe. This does NOT
-    ///        walk the Sickle indirection; pass {SickleHeldPositions.sickleOf}'s result to ask about the Sickle.
-    /// @return indexedLive Filed ids inside the valuation window that `holder` still owns.
-    /// @return heldTotal `POSITION_MANAGER.balanceOf(holder)`: every V4 position NFT it holds, indexed or not.
-    function coverage(address holder) external view returns (uint256 indexedLive, uint256 heldTotal) {
-        uint256[] memory ids = POSITION_INDEX.indexedTokenIds(holder);
-        uint256 n = ids.length > MAX_POSITIONS ? MAX_POSITIONS : ids.length;
-        for (uint256 i; i < n; ++i) {
-            if (_ownerOf(ids[i]) == holder) ++indexedLive;
+    /// @notice How much of what `account` and its admitted Sickle hold the NAV actually values.
+    /// @dev Complete iff `valued + dismissed == held`; anything less is a held position the NAV does not count. A gap
+    ///      opens for a position nobody has filed (the 17-20 Sep and 29-31 Oct 2026 incidents, ADR 0027), for one
+    ///      past the per-instance budget, in an ungoverned pool, in a pool with a remove-liquidity hook, or whose
+    ///      currencies are not both registered — `valued` counts only what valuation actually values, so none of
+    ///      those can read as covered. A gifted NFT also opens a gap, because it raises `balanceOf`; the holder clears
+    ///      it with one consented `V4PositionIndex.dismiss`, after which it counts in `dismissed`. A VIEW, not a
+    ///      revert: see the contract note on the NAV failing open.
+    /// @param account The account the NAV is asked about (the Safe); its Sickle is resolved here.
+    /// @return valued Positions, summed over every governed instance and both holders, that valuation values.
+    /// @return held Every V4 position NFT the account and its Sickle hold (`balanceOf`), filed or not.
+    /// @return dismissed Ids the two holders have dismissed in the index (held, deliberately not filed).
+    function coverage(address account) external view returns (uint256 valued, uint256 held, uint256 dismissed) {
+        bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
+        for (uint256 i; i < instances.length; ++i) {
+            // A fresh frame per instance keeps memory linear in the instance count, and an instance the valuation
+            // drops (its frame reverts) counts as unvalued here exactly as it is there.
+            try this.instanceValued(account, instances[i]) returns (uint256 v) {
+                valued += v;
+            } catch {}
         }
-        heldTotal = POSITION_MANAGER.balanceOf(holder);
+        held = POSITION_MANAGER.balanceOf(account);
+        dismissed = POSITION_INDEX.dismissedCount(account);
+        address sickle = sickleOf(account);
+        if (sickle != address(0)) {
+            held += POSITION_MANAGER.balanceOf(sickle);
+            dismissed += POSITION_INDEX.dismissedCount(sickle);
+        }
+    }
+
+    /// @notice Positions in `instance`, over `account` and its admitted Sickle, that valuation values.
+    /// @dev The same walk, budget and gates as the NAV read, so it can never count a position the NAV skips.
+    function instanceValued(address account, bytes32 instance) external view returns (uint256 valued) {
+        (, valued) = _walkInstance(account, instance, address(0));
     }
 
     //
     // PoolKey preimages (descriptive only)
     //
 
-    /// @notice Record a pool's currencies from its PoolKey preimage.
-    /// @dev Permissionless and self-validating: the key is only accepted under the pool id it hashes to, and a
-    ///      preimage of a keccak256 cannot be forged, so there is nothing here to gate and no admin to be a
-    ///      bottleneck. It exists because V4 pool ids are one-way and {_instanceAssets} / {positionLabels} have to
-    ///      name the assets behind the governed instance set. **Purely descriptive: {_holderPositions} never consults
-    ///      this map**, it reads the PoolKey straight off the position, so an unregistered pool is still valued in
-    ///      full. Entries are write-once; a second submission of an already-known pool is a no-op.
+    /// @inheritdoc IPoolKeyRegistry
+    /// @dev Permissionless and self-validating: a key is stored only under the pool id it hashes to, and a preimage of
+    ///      a keccak256 cannot be forged, so there is nothing to gate. It exists because V4 pool ids are one-way and
+    ///      {_instanceAssets} / {positionLabels} have to name the assets behind the governed instance set.
+    ///      **Purely descriptive: valuation never consults it**, it reads the PoolKey straight off the position.
+    ///      Write-once; a key with `currency1 == address(0)` cannot name a real pool and is skipped.
     function registerPoolKeys(PoolKey[] calldata keys) external {
         uint256 n = keys.length;
         for (uint256 i; i < n; ++i) {
-            // The id is derived from the RAW key — it is a preimage of the pool id — and only the STORED currency is
-            // normalised.
-            _record(keccak256(abi.encode(keys[i])), keys[i].currency0, keys[i].currency1);
+            _record(keys[i]);
         }
     }
 
@@ -330,29 +356,32 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         for (uint256 i; i < n; ++i) {
             (PoolKey memory key,) = POSITION_MANAGER.getPoolAndPositionInfo(tokenIds[i]);
             if (key.currency1 == address(0)) revert UnknownPosition(tokenIds[i]);
-            _record(keccak256(abi.encode(key)), key.currency0, key.currency1);
+            _record(key);
         }
     }
 
-    /// @notice The currencies recorded for `poolId`, or `(0, 0)` if no PoolKey preimage has been submitted.
-    function poolCurrencies(bytes32 poolId) external view returns (address currency0, address currency1) {
-        return (_poolCurrencies[poolId][0], _poolCurrencies[poolId][1]);
+    /// @inheritdoc IPoolKeyRegistry
+    /// @dev The raw key as submitted — `currency0` is NOT mapped to the native sentinel — so the caller can re-hash
+    ///      it to `instance`.
+    function poolKeyOf(bytes32 instance) external view returns (PoolKey memory key, bool registered) {
+        key = _poolKeys[instance];
+        registered = key.currency1 != address(0);
     }
 
-    /// @dev Write-once storage of one validated key. `currency0` is normalised; `currency1` is not, because
-    ///      `currency1 == address(0)` is this map's "no such pool" marker (see {_asNavAsset}).
-    function _record(bytes32 poolId, address rawCurrency0, address currency1) private {
-        if (_poolCurrencies[poolId][1] != address(0)) return;
-        address currency0 = _asNavAsset(rawCurrency0);
-        _poolCurrencies[poolId] = [currency0, currency1];
-        emit PoolKeyRegistered(poolId, currency0, currency1);
+    /// @dev Write-once storage of one key under the id it hashes to.
+    function _record(PoolKey memory key) private {
+        if (key.currency1 == address(0)) return;
+        bytes32 poolId = keccak256(abi.encode(key));
+        if (_poolKeys[poolId].currency1 != address(0)) return;
+        _poolKeys[poolId] = key;
+        emit PoolKeyRegistered(poolId, key);
     }
 
     //
     // Valuation
     //
 
-    /// @notice One position's four candidate legs, plus whether it belongs to the instance being queried.
+    /// @notice One position's four candidate legs, plus whether it passed every per-position gate.
     /// @dev A struct in its own frame rather than eight locals threaded through the fan-out loop; it also keeps the
     ///      authority checks and the maths in one place that can be read top to bottom.
     struct Legs {
@@ -365,9 +394,9 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         uint256 fees1;
     }
 
-    /// @dev Values ONE position, and only if the PositionManager says `holder` owns it right now AND its pool id,
-    ///      re-derived from its own PoolKey, is exactly `instance`. Both checks are the reason the index can be left
-    ///      open: a poisoned or stale entry fails one of them and contributes nothing.
+    /// @dev Values ONE position, and only if the PositionManager says `holder` owns it right now, its pool id
+    ///      re-derived from its own PoolKey is exactly `instance`, and the pool's hook cannot act on removal. The
+    ///      first two are why a stale index entry contributes nothing; the third is the contract-level hook gate.
     function _legs(address holder, bytes32 instance, uint256 tokenId) private view returns (Legs memory legs) {
         // THE AUTHORITY CHECK. Nothing past this line runs for a position the PositionManager does not currently
         // attribute to `holder`.
@@ -375,16 +404,14 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
 
         (PoolKey memory key, uint256 info) = POSITION_MANAGER.getPoolAndPositionInfo(tokenId);
         if (keccak256(abi.encode(key)) != instance) return legs;
+        if (uint160(key.hooks) & REMOVE_LIQUIDITY_HOOK_FLAGS != 0) return legs;
 
         (int24 tickLower, int24 tickUpper) = _ticks(info);
         V4StateLibrary.Snapshot memory s =
             POOL_MANAGER.snapshot(instance, address(POSITION_MANAGER), tickLower, tickUpper, bytes32(tokenId));
 
         (legs.amount0, legs.amount1) = LiquidityAmounts.getAmountsForLiquidity(
-            s.sqrtPriceX96,
-            TickMath.getSqrtRatioAtTick(tickLower),
-            TickMath.getSqrtRatioAtTick(tickUpper),
-            POSITION_MANAGER.getPositionLiquidity(tokenId)
+            s.sqrtPriceX96, TickMath.getSqrtRatioAtTick(tickLower), TickMath.getSqrtRatioAtTick(tickUpper), s.liquidity
         );
 
         unchecked {
@@ -424,8 +451,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     /// @dev Maps a PoolKey currency onto the identifier the NAV actually knows. Only `currency0` can ever be native:
     ///      V4 requires `currency0 < currency1` and native ether is `Currency` zero, so it sorts first in every pool
     ///      that trades it. `currency1 == address(0)` therefore does not mean "native" anywhere in this contract — it
-    ///      means "no such pool", which is exactly how {learnPoolKeys}, {_record} and {_instanceAssets} read it, and
-    ///      normalising it would destroy that marker.
+    ///      means "no such pool", which is exactly how {learnPoolKeys}, {_record} and {poolKeyOf} read it.
     function _asNavAsset(address currency) private pure returns (address) {
         return currency == address(0) ? NATIVE_ADDRESS : currency;
     }
@@ -448,7 +474,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     /// @inheritdoc IPositionDescribable
     /// @dev `["AMM Liquidity Pool", "<sym0>/<sym1>"]` (e.g. `["AMM Liquidity Pool", "ETH/USDG"]`). Unlike the V3
     ///      sibling there is no `<fee>%` segment and the leaf is not read from the coordinate: a V4 pool id is a
-    ///      one-way hash, so the currencies come from the {registerPoolKeys} map and the leaf collapses to just the
+    ///      one-way hash, so the currencies come from the {registerPoolKeys} store and the leaf collapses to just the
     ///      category for a pool whose key has never been submitted. Symbols prefer the NAV's registered-asset record
     ///      — which is what resolves the native sentinel to the chain's native symbol, something no `symbol()` call
     ///      on `0xEeee…eEeE` ever could — and fall back to a live `symbol()` read with "?" for anything unreadable.
@@ -456,8 +482,11 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     function positionLabels(bytes calldata positionId) external view override returns (string[] memory) {
         (bytes32 poolId, bool ok) = _pidWord(positionId);
         if (!ok) return new string[](0);
-        address[2] memory pair = _poolCurrencies[poolId];
-        string memory leaf = pair[1] == address(0) ? "" : string.concat(_symbolOf(pair[0]), "/", _symbolOf(pair[1]));
+        PoolKey storage key = _poolKeys[poolId];
+        address currency1 = key.currency1;
+        string memory leaf = currency1 == address(0)
+            ? ""
+            : string.concat(_symbolOf(_asNavAsset(key.currency0)), "/", _symbolOf(currency1));
         return _labels("AMM Liquidity Pool", leaf);
     }
 
@@ -469,28 +498,17 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         return LabelLib.symbol(asset, "?");
     }
 
-    /// @dev Builds a PositionBalance leg with the per-position `positionInstanceId`. The base `_leg` hardcodes
-    ///      positionInstanceId to bytes32(0); V4 needs the NFT tokenId there, so the leg is built inline — identity
-    ///      fields still come from the `_protocol*` hooks. Mirrors `UniswapV3PoolsMetaBalanceAdapter._row`.
+    /// @dev The base {_leg} plus the NFT tokenId in `positionInstanceId`, which is what tells two positions sharing
+    ///      one pool (and so one positionId) apart. LP principal and unclaimed fees are always withdrawable, so
+    ///      `isLocked` stays false.
     function _row(
         INAVCalculator.Asset memory asset,
         uint256 amount,
         bytes memory positionId,
         PositionKind kind,
         bytes32 positionInstanceId
-    ) private view returns (INAVCalculator.PositionBalance memory) {
-        return INAVCalculator.PositionBalance({
-            balanceAsset: asset,
-            balanceAdapter: address(this),
-            amount: amount,
-            isDebt: false,
-            protocolBrand: _protocolBrand(),
-            protocolId: _protocolId(),
-            protocolSubId: _protocolSubId(),
-            positionId: positionId,
-            positionKind: kind,
-            isLocked: false, // LP liquidity + unclaimed fees are always withdrawable
-            positionInstanceId: positionInstanceId
-        });
+    ) private view returns (INAVCalculator.PositionBalance memory leg) {
+        leg = _leg(asset, amount, false, positionId, kind);
+        leg.positionInstanceId = positionInstanceId;
     }
 }

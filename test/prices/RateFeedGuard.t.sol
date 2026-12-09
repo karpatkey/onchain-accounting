@@ -251,6 +251,7 @@ contract RateFeedGuardTest is Test {
     uint256 constant SYNTH_TOPPARAM = 999_904;
     uint256 constant SYNTH_INITPARAM = 999_905;
     uint256 constant SYNTH_ROBINHOOD = 999_907;
+    uint256 constant SYNTH_ROBINHOOD_NOGUARD = 999_908;
     uint256 constant SYNTH_BANDONLY = 999_906;
     address constant SYNTH_FEED = 0x00000000000000000000000000000000DeaDBeef;
 
@@ -385,6 +386,30 @@ contract RateFeedGuardTest is Test {
             ret,
             abi.encodeWithSelector(
                 RateFeedGuard.RateFeedPairMismatch.selector, "RobinhoodEquity_SPY", SYNTH_FEED, "SPY / USD", "USD / ARS"
+            ),
+            "wrong revert"
+        );
+    }
+
+    /// @notice **A Robinhood-equity aggregator with NO `rateFeedGuard` block is rejected, not skipped.**
+    /// @dev Positive control for the fail-closed scan on the Robinhood shape: the test above proves the pair
+    ///      check bites once a guard is declared, but only this one proves an instance cannot opt out of it by
+    ///      omitting the block. It holds because the aggregator key `equityUsdChainlinkAddress` matches the
+    ///      scan's `…ChainlinkAddress` suffix; a key the scan does not recognise would pass silently.
+    function test_robinhoodEquityAggregatorWithoutGuard_isRejected() public {
+        _writeSynth(
+            SYNTH_ROBINHOOD_NOGUARD,
+            '{"RobinhoodEquity_SPY":{"enabled":true,'
+            '"constructor":{"equityUsdChainlinkAddress":"0x00000000000000000000000000000000DeaDBeeF"}}}'
+        );
+        (bool ok, bytes memory ret) =
+            address(this).staticcall(abi.encodeWithSelector(this.exposedCheckAll.selector, SYNTH_ROBINHOOD_NOGUARD));
+        _removeSynth(SYNTH_ROBINHOOD_NOGUARD);
+        assertFalse(ok, "an unguarded Robinhood-equity aggregator must be rejected");
+        assertEq(
+            ret,
+            abi.encodeWithSelector(
+                RateFeedGuard.RateFeedGuardMissing.selector, "RobinhoodEquity_SPY", "equityUsdChainlinkAddress"
             ),
             "wrong revert"
         );

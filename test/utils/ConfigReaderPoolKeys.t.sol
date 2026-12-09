@@ -30,4 +30,25 @@ contract ConfigReaderPoolKeysTest is Test {
             keccak256(abi.encode(PoolKey(address(3), address(4), 3000, -10, address(0xbB))))
         );
     }
+
+    /// @dev forge returns a one-element `[*]` projection as the bare value, so a count taken from it reverts.
+    function test_poolKeysDecodeSingleKey() public view {
+        string memory json = '{"poolKeys":[{"currency0":"0x0000000000000000000000000000000000000001",'
+            '"currency1":"0x0000000000000000000000000000000000000002","fee":500,"tickSpacing":-60,'
+            '"hooks":"0x00000000000000000000000000000000000000aA"}]}';
+
+        PoolKey[] memory keys = ConfigReader.decodePoolKeys(vm, json, ".poolKeys");
+
+        assertEq(keys.length, 1);
+        assertEq(
+            keccak256(abi.encode(keys[0])),
+            keccak256(abi.encode(PoolKey(address(1), address(2), 500, -60, address(0xaA))))
+        );
+    }
+
+    function test_poolKeysDecodeEmptyArray() public view {
+        PoolKey[] memory keys = ConfigReader.decodePoolKeys(vm, '{"poolKeys":[]}', ".poolKeys");
+
+        assertEq(keys.length, 0);
+    }
 }

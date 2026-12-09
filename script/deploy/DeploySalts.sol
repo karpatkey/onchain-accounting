@@ -181,11 +181,13 @@ library DeploySalts {
     // deployed from the separate `kpk-labs/APE-robinhood` build against a different base class, not by this
     // repo, so nothing deployed by this repo is being superseded.
     //
-    // These are NOT fleet-identical addresses and are not meant to be: every constructor takes per-chain
-    // protocol arguments (position manager, pool manager, Sickle factory, and for the two pooled venues the
-    // discovery index deployed alongside them), so the init code differs wherever those arguments do. The salt
-    // buys determinism WITHIN a chain — a redeploy from the same config lands on the same address — which is
-    // what makes a re-run of `04` idempotent.
+    // These are NOT fleet-identical addresses and are not meant to be — with one exception: every constructor
+    // but one takes per-chain protocol arguments (position manager, pool manager, Sickle factory, and for the two
+    // pooled venues the discovery index deployed alongside them), so the init code differs wherever those
+    // arguments do. The exception is `FablesRangeIndex`, which has no constructor and is deployed with empty
+    // constructor args, so its init code — and therefore its address — is the same on every chain. The salt buys
+    // determinism WITHIN a chain — a redeploy from the same config lands on the same address — which is what
+    // makes a re-run of `04` idempotent.
     uint256 internal constant UNISWAP_V3_SICKLE_POOLS_META = 1;
     uint256 internal constant UNISWAP_V4_SICKLE_POOLS_META = 1;
     uint256 internal constant FABLES_SICKLE_RANGES_META = 1;

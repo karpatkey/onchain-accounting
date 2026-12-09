@@ -638,10 +638,10 @@ contract DeployBalanceAdapters is BaseDeployScript {
     address internal constant CANONICAL_CREATE2_DEPLOYER = address(0x4e59b44847b379578588920cA78FbF26c0B4956C);
 
     /// @notice CREATE2-deploys an adapter whose ONLY constructor argument is the NAV proxy.
-    /// @dev **Why these are CREATE2 and most adapters are not.** The NAV proxy is CREATE2-identical on every
-    ///      chain, so for an adapter that takes nothing else the init-code hash is identical fleet-wide and one
-    ///      salt yields ONE address everywhere. Adapters that take a chain-specific protocol address cannot have
-    ///      that property — their init code genuinely differs per chain — so they stay on plain CREATE.
+    /// @dev **Why the NAV-only group gets this wrapper.** The NAV proxy is CREATE2-identical on every chain, so for
+    ///      an adapter that takes nothing else the init-code hash is identical fleet-wide and one salt yields ONE
+    ///      address everywhere. Adapters with chain-specific constructor arguments go through `_create2WithArgs`
+    ///      (see there for which) or stay on plain CREATE; either way their init code can differ per chain.
     ///
     ///      **Idempotent by address, not by record.** If the predicted address already has code this returns it
     ///      untouched rather than deploying a second instance, so a re-run is a no-op. It deliberately does NOT
@@ -660,13 +660,16 @@ contract DeployBalanceAdapters is BaseDeployScript {
     }
 
     /// @notice CREATE2-deploys an adapter with arbitrary already-encoded constructor arguments.
-    /// @dev The general form behind `_create2NavOnly`. Use it for adapters that take ONE chain-specific protocol
-    ///      address alongside the NAV (`UniswapV3PoolsMeta`, `MorphoMarketsMeta`): the resulting address is
-    ///      identical on every chain where that protocol address is identical, and legitimately different where
-    ///      it is not. That is deterministic and pre-computable either way — but it is NOT the fleet-wide
-    ///      guarantee the NAV-only group has, so do not describe it as one. See `DeploySalts` for which chains
-    ///      actually share an address today, and why identity must be checked by CALLING the protocol contract
-    ///      rather than by comparing codehashes.
+    /// @dev The general form behind `_create2NavOnly`. Used directly for contracts whose constructor takes
+    ///      chain-specific arguments alongside (or instead of) the NAV — `UniswapV3PoolsMeta`, `MorphoMarketsMeta`,
+    ///      `FluidVaultsMeta`, `MerklRewards` (distributor + NAV + admin), the vfat Sickle metas
+    ///      (`UniswapV3SicklePoolsMeta`, `UniswapV4SicklePoolsMeta`, `FablesSickleRangesMeta`) and the
+    ///      `V4PositionIndex` — and for the argument-less `FablesRangeIndex`. The resulting address is identical on
+    ///      every chain where ALL the encoded arguments are identical, and legitimately different where any is not
+    ///      (the argument-less index is therefore fleet-identical). That is deterministic and pre-computable either
+    ///      way — but for an argument-bearing contract it is NOT the fleet-wide guarantee the NAV-only group has, so
+    ///      do not describe it as one. See `DeploySalts` for which chains actually share an address today, and why
+    ///      identity must be checked by CALLING the protocol contract rather than by comparing codehashes.
     /// @param ctorArgs The full `abi.encode(...)` of the constructor arguments, in declaration order.
     function _create2WithArgs(bytes memory creationCode, bytes memory ctorArgs, string memory name, uint256 version)
         internal
@@ -1188,9 +1191,10 @@ contract DeployBalanceAdapters is BaseDeployScript {
 
     /// @notice Deploys the vfat Sickle-held Uniswap V3 pools meta-adapter (ADR 0026): the pools adapter above plus
     ///         holder resolution, so a portfolio whose NFTs are owned by its Sickle is priced.
-    /// @dev Same `positionManager` key as its base, plus `sickleFactory`. Deploying BOTH this and the plain
-    ///      `UniswapV3PoolsMeta` on one chain would double-count an account that holds V3 NFTs directly, since the
-    ///      Sickle variant already reports those: configure exactly one of the two per chain.
+    /// @dev Same `positionManager` key as its base, plus `sickleFactory`. Both this and the plain
+    ///      `UniswapV3PoolsMeta` may be deployed on one chain, but a given pool can be governed by only one of them:
+    ///      `NAVRegistryLib._claim` reverts `MetaInstanceClaimedByAnotherAdapter` when a pool already claimed by one
+    ///      meta-adapter is added to the other, so an overlapping instance set fails in `06`.
     function _deployUniswapV3SicklePoolsMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)
@@ -1212,10 +1216,11 @@ contract DeployBalanceAdapters is BaseDeployScript {
 
     /// @notice Deploys the vfat Sickle-held Uniswap V4 pools meta-adapter, and its {V4PositionIndex} first.
     /// @dev The index is a constructor argument, so unlike the ADR 0018 assistants (deployed AFTER their adapter)
-    ///      it must exist before the adapter's init code is assembled. It is deployed here rather than in a
-    ///      separate step so that one `04` run resolves the index and deploys the adapter, and recorded under its own
-    ///      name so operator tooling and monitoring read the same address the adapter was pinned to. A configured
-    ///      `positionIndex` wins, for a chain that already has one (chain 4663 does — see ADR 0027).
+    ///      it must exist before the adapter's init code is assembled. It is resolved in order: the configured
+    ///      `positionIndex` (a chain that already has one MUST set it — chain 4663 does, see ADR 0027), else the
+    ///      recorded `V4PositionIndex`, else a fresh CREATE2 deploy. Whichever wins must be bound to this
+    ///      `positionManager`, and is recorded under `V4PositionIndex` on every path so operator tooling and
+    ///      monitoring read the same address the adapter was pinned to.
     function _deployUniswapV4SicklePoolsMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)
@@ -1241,8 +1246,12 @@ contract DeployBalanceAdapters is BaseDeployScript {
                 "V4PositionIndex",
                 DeploySalts.V4_POSITION_INDEX
             );
-            saveDeployedAddress("V4PositionIndex", positionIndex);
         }
+        require(
+            address(V4PositionIndex(positionIndex).POSITION_MANAGER()) == positionManager,
+            "V4PositionIndex is bound to a different positionManager"
+        );
+        saveDeployedAddress("V4PositionIndex", positionIndex);
 
         return _create2WithArgs(
             type(UniswapV4SicklePoolsMetaBalanceAdapter).creationCode,
@@ -1253,8 +1262,10 @@ contract DeployBalanceAdapters is BaseDeployScript {
     }
 
     /// @notice Deploys the vfat Sickle-held Fables ranges meta-adapter, and its {FablesRangeIndex} first.
-    /// @dev Same index-before-adapter ordering as the V4 sibling, and for the same reason. A Fables range is an
-    ///      ERC-6909 balance with no on-chain count, so the adapter discovers ranges only through the index (ADR 0027).
+    /// @dev Same index-before-adapter ordering and resolution order (configured `rangeIndex`, then the recorded
+    ///      `FablesRangeIndex`, then a fresh CREATE2 deploy) as the V4 sibling, and for the same reason; the resolved
+    ///      index is recorded on every path. A Fables range is an ERC-6909 balance with no on-chain count, so the
+    ///      adapter discovers ranges only through the index (ADR 0027).
     function _deployFablesSickleRangesMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)
@@ -1274,8 +1285,8 @@ contract DeployBalanceAdapters is BaseDeployScript {
             rangeIndex = _create2WithArgs(
                 type(FablesRangeIndex).creationCode, "", "FablesRangeIndex", DeploySalts.FABLES_RANGE_INDEX
             );
-            saveDeployedAddress("FablesRangeIndex", rangeIndex);
         }
+        saveDeployedAddress("FablesRangeIndex", rangeIndex);
 
         return _create2WithArgs(
             type(FablesSickleRangesMetaBalanceAdapter).creationCode,

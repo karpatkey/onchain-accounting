@@ -65,9 +65,11 @@ An asset references a deployed custom feed by name via a `"type":"Custom","feed"
 
 ## contracts-deployment-config/balance-adapters/<chainId>.json + meta-balance-adapters/<chainId>.json — Balance adapters to deploy
 
-Balance adapter deploy intent, keyed by adapter name, each with `enabled` and `constructor`. **Plain** adapters go in `balance-adapters/<chainId>.json`; **meta** adapters go in `meta-balance-adapters/<chainId>.json` (same classification as `nav-config/`). Read by `04_DeployBalanceAdapters.s.sol`, which deploys every adapter where `enabled: true` across **both** files (plain `new …`, CREATE) and writes the address to `deployments/<chainId>.json .balanceAdapters.<name>`. A meta-adapter's instance set does NOT live here (that lives in `nav-config/meta-balance-adapters/<chainId>.json`).
+Balance adapter deploy intent, keyed by adapter name, each with `enabled` and `constructor`. **Plain** adapters go in `balance-adapters/<chainId>.json`; **meta** adapters go in `meta-balance-adapters/<chainId>.json` (same classification as `nav-config/`). Read by `04_DeployBalanceAdapters.s.sol`, which deploys every adapter where `enabled: true` across **both** files (CREATE2 or plain `new …` CREATE, per adapter — see `script/deploy/README.md` §04) and writes the address to `deployments/<chainId>.json .balanceAdapters.<name>`. A meta-adapter's instance set does NOT live here (that lives in `nav-config/meta-balance-adapters/<chainId>.json`).
 
 There is no `deployed` field here — deployed addresses are written to `deployments/<chainId>.json`.
+
+**Discovery indexes (`positionIndex`, `rangeIndex`).** `UniswapV4SicklePoolsMeta` takes an optional `positionIndex` and `FablesSickleRangesMeta` an optional `rangeIndex` constructor key: the address of the `V4PositionIndex` / `FablesRangeIndex` the adapter is pinned to. `04` resolves each in order — the configured key, else `deployments/<chainId>.json`'s `V4PositionIndex` / `FablesRangeIndex`, else a **fresh, empty** CREATE2-deployed index — and records the resolved address under that name on every path. A chain that already has an index (chain 4663 does, see ADR 0027) **MUST** set the key; otherwise `04` deploys a new empty index and the adapter discovers none of the positions the existing one has recorded. A `positionIndex` must be bound to the same `positionManager` as the adapter, or `04` reverts.
 
 ## nav-config/assets-and-price-feeds/<chainId>.json — Assets to register on NAV
 
@@ -155,7 +157,7 @@ The **plain** balance adapters to register on NAVCalculator, keyed by adapter na
 
 The **meta** balance adapters to register on NAVCalculator, keyed by adapter name, each with `enabled` plus an instance list (`instances` for address-coordinate instances, or `instancesRaw` for raw `bytes32` coordinates — e.g. Morpho marketIds / Balancer V2 poolIds; mutually exclusive). Read by `06_Configure.s.sol`, which calls `addMetaBalanceAdapter` then reconciles the instance set via `addMetaInstances`/`removeMetaInstances`.
 
-The `FablesSickleRangesMeta` entry additionally requires `poolKeys` whenever `instancesRaw` is non-empty. It is an array of `{ "currency0": "0x…", "currency1": "0x…", "fee": 3000, "tickSpacing": 60, "hooks": "0x…" }` PoolKey preimages; each key's `keccak256(abi.encode(key))` must equal exactly one configured pool id. `06_Configure` registers the preimages and checks `poolHook(poolId) == hooks != address(0)` before registering the adapter or reconciling its instances.
+The `FablesSickleRangesMeta` entry additionally requires `poolKeys` whenever `instancesRaw` is non-empty. It is an array of `{ "currency0": "0x…", "currency1": "0x…", "fee": 3000, "tickSpacing": 60, "hooks": "0x…" }` PoolKey preimages; each key's `keccak256(abi.encode(key))` must equal exactly one configured pool id, and every configured pool id must have a key. Because the ids and keys both come from config, `06_Configure` also checks each key against chain state — its `hooks` must be a nonzero address with code, and its pool must be initialised on the adapter's PoolManager (non-zero `sqrtPriceX96` in Slot0) — before it registers the preimages, the adapter, or its instances.
 
 ---
 

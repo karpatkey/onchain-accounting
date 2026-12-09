@@ -489,13 +489,18 @@ library ConfigReader {
     /// @dev Field by field, element by element, not by ABI-decoding the whole object: `vm.parseJson` encodes an
     ///      object's members in an order that is not the {PoolKey} field order (it was seen to differ between a
     ///      single-file and a whole-suite run), so a struct decode can swap `hooks` and `tickSpacing` silently.
+    ///      Entries are counted by probing `[n]` (as {assetFeedCount} does), not by decoding a `[*].hooks` projection
+    ///      as `address[]`: forge returns a one-element projection as the bare value, so that decode reverts for one
+    ///      key, and it reverts for `[]` too.
     function decodePoolKeys(Vm vm, string memory json, string memory path)
         internal
-        pure
+        view
         returns (PoolKey[] memory keys)
     {
-        keys = new PoolKey[](abi.decode(vm.parseJson(json, string.concat(path, "[*].hooks")), (address[])).length);
-        for (uint256 i; i < keys.length; ++i) {
+        uint256 n;
+        while (vm.keyExists(json, string.concat(path, "[", vm.toString(n), "]"))) ++n;
+        keys = new PoolKey[](n);
+        for (uint256 i; i < n; ++i) {
             string memory at = string.concat(path, "[", vm.toString(i), "].");
             // forge-lint: disable-next-line(unsafe-typecast)
             keys[i] = PoolKey({

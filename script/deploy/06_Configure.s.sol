@@ -3,7 +3,8 @@ pragma solidity ^0.8.28;
 
 import {BaseDeployScript} from "../utils/BaseDeployScript.sol";
 import {ConfigReader} from "../utils/ConfigReader.sol";
-import {PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
+import {IExtsload, PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
+import {V4StateLibrary} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/V4StateLibrary.sol";
 import {IBalances} from "../../src/balances/IBalances.sol";
 import {IBridgeEscrow} from "../../src/bridge/IBridgeEscrow.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
@@ -13,7 +14,7 @@ import {console2} from "forge-std/console2.sol";
 /// @dev The two members of `FablesSickleRangesMetaBalanceAdapter` this script calls.
 interface IFablesPoolKeyRegistry {
     function registerPoolKeys(PoolKey[] calldata keys) external;
-    function poolHook(bytes32 poolId) external view returns (address);
+    function POOL_MANAGER() external view returns (IExtsload);
 }
 
 /// @title Configure
@@ -426,6 +427,10 @@ contract Configure is BaseDeployScript {
 
     /// @dev Register exact PoolKey preimages for every governed Fables pool before NAV activation. A missing,
     ///      extra, or mismatched key is a configuration error; the adapter otherwise silently omits that instance.
+    ///      The governed ids and the keys both come from config, so their agreement says nothing about whether a key
+    ///      (e.g. its `hooks`) is real. Each key is therefore also checked against chain state: its hook must have
+    ///      code, and its pool must be initialised (non-zero `sqrtPriceX96` in Slot0) on the adapter's PoolManager,
+    ///      so a key that names no live pool is rejected before it is registered.
     function _registerAndAssertFablesPoolKeys(string memory adapterName, address deployed, bytes32[] memory desired)
         private
     {
@@ -459,11 +464,13 @@ contract Configure is BaseDeployScript {
         }
 
         IFablesPoolKeyRegistry registry = IFablesPoolKeyRegistry(deployed);
-        registry.registerPoolKeys(keys);
+        IExtsload poolManager = registry.POOL_MANAGER();
         for (uint256 i; i < keys.length; ++i) {
-            bytes32 poolId = keccak256(abi.encode(keys[i]));
-            require(registry.poolHook(poolId) == keys[i].hooks, "Fables pool hook does not match configured PoolKey");
+            require(keys[i].hooks.code.length > 0, "Fables PoolKey hook has no code");
+            bytes32 slot0 = poolManager.extsload(V4StateLibrary.poolStateSlot(keccak256(abi.encode(keys[i]))));
+            require(uint160(uint256(slot0)) != 0, "Fables PoolKey pool is not initialised on the PoolManager");
         }
+        registry.registerPoolKeys(keys);
     }
 
     /// @notice Helper to read a deployed adapter address (from the deployments state file).

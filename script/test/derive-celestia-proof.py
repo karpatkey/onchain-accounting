@@ -101,11 +101,15 @@ SETTLEMENT_SAMPLES = 1800
 # passed expiry's settlement item. FEED_ATTEMPTS bounds a valuation's fetch rounds, every refetch included.
 FEED_ATTEMPTS = 5
 FEED_RETRY_PAUSE = 3
-# s after an expiry, on Derive's clock (a response's spot item timestamp), that the builder keeps fetching for the
-# expiry's settlement item.
+# s after an expiry, on Derive's clock (a response's newest item), within which a response lacking the expiry's
+# settlement item may still be cured by a refetch. FEED_ATTEMPTS bounds the refetches; then build_feeds reports the
+# item, and the operator values again later.
 SETTLEMENT_GRACE = 60
-# s a submit may take to be included: a live item older than MAX_FEED_AGE - FEED_HEADROOM counts as stale.
+# s a submit may take to be included.
 FEED_HEADROOM = 60
+# s old a live item may be when valued, so it is at most MAX_FEED_AGE old at inclusion; older counts as stale. A
+# response already this old on arrival means Derive's feed is stuck, which no refetch cures.
+FEED_STALE_AGE = MAX_FEED_AGE - FEED_HEADROOM
 MAX_SUBACCOUNTS = 8  # DeriveCelestiaAttestedBalanceAdapter.MAX_SUBACCOUNTS
 MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
 MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
@@ -482,8 +486,7 @@ class FeedSpreadError(FeedError):
 
 
 class FeedStaleError(FeedError):
-    """Live items older than MAX_FEED_AGE - FEED_HEADROOM: a later fetch can cure them, unless they were stale on
-    arrival."""
+    """Live items older than FEED_STALE_AGE: a later fetch can cure them, unless they were stale on arrival."""
 
     def __init__(self, stale, now):
         super().__init__(", ".join(f"{cur}: item from {ts}" for cur, ts in sorted(stale.items()))
@@ -515,14 +518,13 @@ def fetch_signed_feeds(api, currency):
 
 
 def _signed(item, now, live, stale):
-    """The item as the pricer takes it; a live item older than MAX_FEED_AGE - FEED_HEADROOM is kept, and recorded in
-    `stale`."""
+    """The item as the pricer takes it; a live item older than FEED_STALE_AGE is kept, and recorded in `stale`."""
     signers = [s.lower() for s in item["signatures"]["signers"]]
     if sorted(signers) != sorted(FEED_SIGNERS):
         raise FeedError(f"{item['currency']}: signed by {signers}, the pricer takes {FEED_SIGNERS}")
     if item["deadline"] < now or item["timestamp"] > now:
         raise FeedError(f"{item['currency']}: item outside [timestamp, deadline] at {now}")
-    if live and now - item["timestamp"] > MAX_FEED_AGE - FEED_HEADROOM:
+    if live and now - item["timestamp"] > FEED_STALE_AGE:
         cur, ts = item["currency"], item["timestamp"]
         stale[cur] = min(ts, stale.get(cur, ts))
     return {"deadline": item["deadline"], "timestamp": item["timestamp"],
@@ -769,16 +771,23 @@ def _unsettled(fw, e):
     return fw["timestamp"] != e
 
 
-def _lacking(need, signed, now):
+def _snapshot(f, cur):
+    """Derive's snapshot time of response `f`: its newest item for `cur`, or None when it holds none."""
+    ts = [i["timestamp"] for kind in ("fwd_data", "rate_data", "vol_data") for i in f[kind].get(cur, {}).values()]
+    if cur in f["spot_data"]:
+        ts.append(f["spot_data"][cur]["timestamp"])
+    return max(ts, default=None)
+
+
+def _lacking(need, signed, arrived, now):
     """The needed currencies not in `signed`, and those whose response lacks the settlement item of a needed expiry
-    that has passed (its forward item is missing or _unsettled) while the response's snapshot, its spot item's
-    timestamp on Derive's clock, is less than SETTLEMENT_GRACE s past the expiry: the snapshot predates the expiry, or
-    Derive may still publish the item."""
+    that has passed (its forward item is missing or _unsettled) while its _snapshot is less than SETTLEMENT_GRACE s
+    past the expiry, and was at most FEED_STALE_AGE old on arrival: a stuck feed is valued, and build_feeds reports
+    it."""
     def lacks(cur, e):
-        f = signed[cur]
-        fw = f["fwd_data"][cur].get(str(e))
-        return (e <= now and f["spot_data"][cur]["timestamp"] < e + SETTLEMENT_GRACE
-                and (fw is None or _unsettled(fw, e)))
+        fw = signed[cur]["fwd_data"][cur].get(str(e))
+        return (e <= now and (fw is None or _unsettled(fw, e)) and (snap := _snapshot(signed[cur], cur)) is not None
+                and snap < e + SETTLEMENT_GRACE and arrived[cur] - snap <= FEED_STALE_AGE)
     return [cur for cur, expiries in sorted(need.items())
             if cur not in signed or any(lacks(cur, e) for e in expiries)]
 
@@ -789,8 +798,8 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
 
     An option inside the settlement window is refused before any fetch, as no fetch can cure it. Each round fetches
     the currencies _lacking names, then reads `now`, so the items are judged at the time they are valued. While
-    _lacking still names some, the round ends with a FEED_RETRY_PAUSE s pause; a missing or unpublished item past
-    SETTLEMENT_GRACE is valued, and build_feeds reports it. On FeedStaleError the currencies with a stale item are
+    _lacking still names some, the round ends with a FEED_RETRY_PAUSE s pause; any other missing or unpublished
+    settlement item is valued, and build_feeds reports it. On FeedStaleError the currencies with a stale item are
     fetched again, at once: an item ages in the cache, and while other currencies are fetched. Only those, as fetching
     a slow one again would age the others again. An item already stale when its response arrived is raised, as
     Derive's feed is stuck. On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later. Up to
@@ -801,21 +810,21 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
     for cur, expiries in sorted(need.items()):
         for e in sorted(expiries):
             _check_window(cur, e, now)
-    pending = _lacking(need, signed, now)
+    pending = _lacking(need, signed, arrived, now)
     for attempt in range(FEED_ATTEMPTS):
         last = attempt == FEED_ATTEMPTS - 1
         for cur in pending:
             signed[cur] = fetch(cur)
             arrived[cur] = int(clock())
         now = int(clock())
-        pending = _lacking(need, signed, now)
+        pending = _lacking(need, signed, arrived, now)
         if pending and not last:
             sleep(FEED_RETRY_PAUSE)
             continue
         try:
             return (*value_with_feeds(recs, signed, now), now)
         except FeedStaleError as e:
-            if last or any(arrived[cur] - ts > MAX_FEED_AGE - FEED_HEADROOM for cur, ts in e.stale.items()):
+            if last or any(arrived[cur] - ts > FEED_STALE_AGE for cur, ts in e.stale.items()):
                 raise
             pending = sorted(e.stale)
         except FeedSpreadError:

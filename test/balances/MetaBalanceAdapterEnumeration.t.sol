@@ -130,6 +130,7 @@ import {
 import {
     UniswapV3SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV3SicklePoolsMetaBalanceAdapter.sol";
+import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
 import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
@@ -625,7 +626,8 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         // Holder indirection must leave the coordinate alone: the Sickle subclass advertises the same pool-address
         // id as its base, because WHO holds the NFT is not part of a position's identity (ADR 0026).
         i += _assertAdvertisesCoordinate(
-            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, n, stub), "UniswapV3SicklePools"
+            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, address(0))), n, stub),
+            "UniswapV3SicklePools"
         );
 
         // --- Wallet-held yield tokens ------------------------------------------------------------------------
@@ -888,8 +890,13 @@ contract MetaBalanceAdapterEmittedJoinTest is PositionIdJoinAsserts {
             })
         );
 
+        V3PositionIndex idx = new V3PositionIndex(address(npm), address(factory));
+        uint256[] memory filed = new uint256[](1);
+        filed[0] = 1;
+        vm.prank(alice);
+        idx.file(address(sickle), filed);
         UniswapV3SicklePoolsMetaBalanceAdapter a =
-            new UniswapV3SicklePoolsMetaBalanceAdapter(address(npm), address(nav), address(factory));
+            new UniswapV3SicklePoolsMetaBalanceAdapter(address(npm), address(idx), address(nav), address(factory));
         bytes32 coord = bytes32(uint256(uint160(address(pool))));
         nav.setMetaInstances(address(a), _one(coord));
 

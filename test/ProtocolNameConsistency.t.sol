@@ -140,6 +140,7 @@ import {
 import {
     UniswapV3SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV3SicklePoolsMetaBalanceAdapter.sol";
+import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
 import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
@@ -497,7 +498,8 @@ contract ProtocolNameConsistencyTest is Test {
         // vfat Sickle-held family (ADR 0026): the V3 member subclasses the pools adapter and must keep reporting
         // the SAME name — a holder indirection is not a protocol. V4 and Fables carry the two new slugs.
         i += _expectName(
-            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, n, stub).protocolName(),
+            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, address(0))), n, stub)
+                .protocolName(),
             ProtocolNames.UNISWAP_V3,
             "UniswapV3SicklePools"
         );

@@ -282,6 +282,7 @@ list them.
   `unfile`, `dismiss`, `undismiss` and `setFiler` on `V3PositionIndex`, `V4PositionIndex` and
   `FablesRangeIndex`, plus `replace` on `FablesRangeIndex`. Either the Safe's Zodiac Roles policy grants
   those calls, or the Safe approves a filer bot once with `setFiler` and the bot files from then on.
-- Without one of the two, no new position is valued after a re-centre, and coverage shows the gap.
+- Without one of the two, no new position is valued after a re-centre. V3/V4 coverage shows the gap;
+  Fables coverage cannot (no per-holder count), so the off-chain plan reconciliation is the only signal.
 - Context item 1 above ("the holder cannot conveniently transact") still holds for the Sickle itself. The
   Sickle-owner and filer branches of consent are what route around it.

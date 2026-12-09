@@ -45,6 +45,11 @@ contract MockFablesHook {
     bool public claimFeeRecipientBurnsGas;
     /// @dev Gas `balanceOf` burns before answering, so a starved probe fails where a full one succeeds.
     uint256 public balanceOfGasBurn;
+    /// @dev `userPosition` answers only its first three words (staked, owed0, owed1): answered, but not with a
+    ///      `UserPosition`, so a typed decode reverts and a liveness read cannot call it empty.
+    bool public userPositionShort;
+    /// @dev Gas `userPosition` burns before answering — the second liveness read, starved separately.
+    uint256 public userPositionGasBurn;
 
     constructor(address claimFeeRecipient_) {
         _claimFeeRecipient = claimFeeRecipient_;
@@ -106,6 +111,14 @@ contract MockFablesHook {
         balanceOfGasBurn = gasToBurn;
     }
 
+    function setUserPositionShort(bool v) external {
+        userPositionShort = v;
+    }
+
+    function setUserPositionGasBurn(uint256 gasToBurn) external {
+        userPositionGasBurn = gasToBurn;
+    }
+
     /// @notice The raw word `pausedFor(poolId)` answers; 1 is a clean `true`, anything else is not.
     function setPausedForWord(bytes32 poolId, uint256 word) external {
         _pausedForWord[poolId] = word;
@@ -139,8 +152,25 @@ contract MockFablesHook {
         return _states[id];
     }
 
-    function userPosition(uint256 id, address owner) external view returns (FablesUserPosition memory) {
-        return _positions[id][owner];
+    function userPosition(uint256 id, address owner) external view returns (FablesUserPosition memory p) {
+        uint256 burn = userPositionGasBurn;
+        if (burn != 0) {
+            uint256 stop = gasleft() - burn;
+            while (gasleft() > stop) {}
+        }
+        p = _positions[id][owner];
+        if (userPositionShort) {
+            uint256 staked = p.staked;
+            uint256 owed0 = p.owed0;
+            uint256 owed1 = p.owed1;
+            assembly ("memory-safe") {
+                let out := mload(0x40)
+                mstore(out, staked)
+                mstore(add(out, 0x20), owed0)
+                mstore(add(out, 0x40), owed1)
+                return(out, 0x60)
+            }
+        }
     }
 
     function effectiveClaimFee(uint256 id) external view returns (uint256) {

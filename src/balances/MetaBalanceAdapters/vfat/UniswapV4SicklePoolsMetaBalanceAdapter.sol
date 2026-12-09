@@ -108,9 +108,6 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     ///         hook has any of them is not valued; see the contract note.
     uint160 public constant REMOVE_LIQUIDITY_HOOK_FLAGS = (1 << 9) | (1 << 8) | (1 << 0);
 
-    /// @notice The {V4PositionIndex} storage generation this adapter reads.
-    uint256 public constant SUPPORTED_INDEX_VERSION = 2;
-
     /// @notice Uniswap V4 PositionManager — the ownership authority and the source of every PoolKey.
     IV4PositionManager public immutable POSITION_MANAGER;
 
@@ -135,8 +132,6 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
 
     /// @notice A tokenId handed to {learnPoolKeys} does not resolve to a usable PoolKey.
     error UnknownPosition(uint256 tokenId);
-    /// @notice The index is not a v2 consented index.
-    error UnsupportedIndexVersion(uint256 version);
     /// @notice The index files ids from a different PositionManager than this adapter values.
     error IndexPositionManagerMismatch(address indexPositionManager, address positionManager);
 
@@ -157,10 +152,10 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         AddressCheckLib.requireContract(positionManager_, "PositionManager");
         AddressCheckLib.requireContract(poolManager_, "PoolManager");
         AddressCheckLib.requireContract(positionIndex_, "V4PositionIndex");
-        // An index of another generation or another PositionManager would hand this adapter ids it cannot verify
-        // against the right authority, or buckets it cannot read; both are deploy mistakes, refused here.
-        uint256 version = V4PositionIndex(positionIndex_).INDEX_VERSION();
-        if (version != SUPPORTED_INDEX_VERSION) revert UnsupportedIndexVersion(version);
+        // An index of another generation, another Sickle factory or another PositionManager would hand this adapter
+        // buckets it cannot read, refuse the Sickle owner's filings, or file ids it cannot verify against the right
+        // authority; all deploy mistakes, refused here.
+        _requireIndexBinding(positionIndex_);
         address indexPm = address(V4PositionIndex(positionIndex_).POSITION_MANAGER());
         if (indexPm != positionManager_) revert IndexPositionManagerMismatch(indexPm, positionManager_);
         POSITION_MANAGER = IV4PositionManager(positionManager_);
@@ -242,6 +237,10 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
                 if (!reg0 || !reg1) return (new INAVCalculator.PositionBalance[](0), walked, 0);
                 emit0 = assetFilter == address(0) || assetFilter == legs.currency0;
                 emit1 = assetFilter == address(0) || assetFilter == legs.currency1;
+                // Every later match shares this PoolKey, so a filter naming neither currency can only ever yield
+                // nothing: stop before paying for the rest of the walk. `valued` is not counted for a filtered read
+                // (coverage never filters).
+                if (!emit0 && !emit1) return (new INAVCalculator.PositionBalance[](0), walked, 0);
             }
             ++valued;
 
@@ -301,12 +300,13 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     ///      past the per-instance budget, in an ungoverned pool, in a pool with a remove-liquidity hook, or whose
     ///      currencies are not both registered — `valued` counts only what valuation actually values, so none of
     ///      those can read as covered. A gifted NFT also opens a gap, because it raises `balanceOf`; the holder clears
-    ///      it with one consented `V4PositionIndex.dismiss`, after which it counts in `dismissed`. A VIEW, not a
-    ///      revert: see the contract note on the NAV failing open.
+    ///      it with one consented `V4PositionIndex.dismiss`, after which it counts in `dismissed` for as long as the
+    ///      holder still holds it — a dismissal whose gift has left stops counting, so it cannot offset a later
+    ///      unfiled position. A VIEW, not a revert: see the contract note on the NAV failing open.
     /// @param account The account the NAV is asked about (the Safe); its Sickle is resolved here.
     /// @return valued Positions, summed over every governed instance and both holders, that valuation values.
     /// @return held Every V4 position NFT the account and its Sickle hold (`balanceOf`), filed or not.
-    /// @return dismissed Ids the two holders have dismissed in the index (held, deliberately not filed).
+    /// @return dismissed Dismissed ids the two holders still hold right now (`V4PositionIndex.heldDismissedCount`).
     function coverage(address account) external view returns (uint256 valued, uint256 held, uint256 dismissed) {
         bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
         for (uint256 i; i < instances.length; ++i) {
@@ -317,11 +317,11 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
             } catch {}
         }
         held = POSITION_MANAGER.balanceOf(account);
-        dismissed = POSITION_INDEX.dismissedCount(account);
+        dismissed = POSITION_INDEX.heldDismissedCount(account);
         address sickle = sickleOf(account);
         if (sickle != address(0)) {
             held += POSITION_MANAGER.balanceOf(sickle);
-            dismissed += POSITION_INDEX.dismissedCount(sickle);
+            dismissed += POSITION_INDEX.heldDismissedCount(sickle);
         }
     }
 

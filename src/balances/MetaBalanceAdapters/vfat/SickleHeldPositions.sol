@@ -4,6 +4,7 @@ pragma solidity ^0.8;
 import {MetaBalanceAdapter} from "src/balances/MetaBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
+import {HolderFilingConsent} from "./HolderFilingConsent.sol";
 import {ISickleFactory} from "./ISickleFactory.sol";
 import {SickleLib} from "./SickleLib.sol";
 
@@ -57,11 +58,18 @@ abstract contract SickleHeldPositions is MetaBalanceAdapter {
     /// @notice Most entries one instance walks, summed over the Sickle and the account.
     uint256 public constant INSTANCE_BUDGET = 64;
 
+    /// @notice The discovery-index generation this family reads ({HolderFilingConsent.INDEX_VERSION}).
+    uint256 public constant SUPPORTED_INDEX_VERSION = 2;
+
     /// @notice vfat's `SickleFactory` — the forward `owner → sickle` map. Immutable, per chain.
     ISickleFactory public immutable SICKLE_FACTORY;
 
     /// @notice A {_holderPositions} implementation reported walking more entries than its budget allowed.
     error InstanceBudgetOverrun(address holder, uint256 walked, uint256 budget);
+    /// @notice The index is not of the generation this adapter reads.
+    error UnsupportedIndexVersion(uint256 version);
+    /// @notice The index resolves Sickle owners through a different factory than this adapter admits Sickles by.
+    error IndexSickleFactoryMismatch(address indexSickleFactory, address sickleFactory);
 
     /// @param sickleFactory_ vfat SickleFactory for this chain. Must be a contract.
     constructor(address sickleFactory_) {
@@ -74,6 +82,19 @@ abstract contract SickleHeldPositions is MetaBalanceAdapter {
     ///      {SickleLib.sickleOf}). Nothing in this function reverts.
     function sickleOf(address account) public view returns (address) {
         return SickleLib.sickleOf(SICKLE_FACTORY, account);
+    }
+
+    /// @dev Called by each adapter's constructor on its index. An index of another generation has buckets this adapter
+    ///      cannot read; one whose consent rule resolves Sickle owners through another factory refuses every filing
+    ///      the Safe makes for its Sickle, so every Sickle-held position stays unfiled and unvalued. Both are deploy
+    ///      mistakes on an immutable contract, refused here rather than left to the deploy script alone.
+    function _requireIndexBinding(address index) internal view {
+        uint256 version = HolderFilingConsent(index).INDEX_VERSION();
+        if (version != SUPPORTED_INDEX_VERSION) revert UnsupportedIndexVersion(version);
+        address indexFactory = address(HolderFilingConsent(index).SICKLE_FACTORY());
+        if (indexFactory != address(SICKLE_FACTORY)) {
+            revert IndexSickleFactoryMismatch(indexFactory, address(SICKLE_FACTORY));
+        }
     }
 
     /// @inheritdoc MetaBalanceAdapter

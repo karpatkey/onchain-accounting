@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
@@ -32,6 +32,21 @@ import {
     MockForgedHook,
     MockV4PoolManager
 } from "test/balances/MetaBalanceAdapters/fables/FablesMocks.sol";
+import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
+
+/// @notice An index of the v1 generation: right factory, wrong version.
+contract MockRangeIndexV1 {
+    uint256 public constant INDEX_VERSION = 1;
+    address public immutable SICKLE_FACTORY;
+
+    constructor(address sickleFactory_) {
+        SICKLE_FACTORY = sickleFactory_;
+    }
+
+    function hookOf(bytes32) external pure returns (address) {
+        return address(0);
+    }
+}
 
 /// @title FablesSickleRangesMetaBalanceAdapter unit tests (no fork)
 /// @author KPK
@@ -320,6 +335,32 @@ contract FablesSickleRangesMetaBalanceAdapterTest is Test {
         );
         vm.expectRevert(abi.encodeWithSelector(NotAContract.selector, "SickleFactory"));
         new FablesSickleRangesMetaBalanceAdapter(address(poolManager), address(index), makeAddr("eoa"), address(nav));
+    }
+
+    /// @notice The constructor refuses an index this adapter cannot read or whose consent rule cannot admit the
+    ///         Safe's Sickle filings, and refuses an NFT index pinned as the range index.
+    function test_constructorRefusesAMisboundIndex() public {
+        address v1 = address(new MockRangeIndexV1(address(sickleFactory)));
+        vm.expectRevert(abi.encodeWithSelector(SickleHeldPositions.UnsupportedIndexVersion.selector, 1));
+        new FablesSickleRangesMetaBalanceAdapter(address(poolManager), v1, address(sickleFactory), address(nav));
+
+        MockSickleFactory otherFactory = new MockSickleFactory();
+        FablesRangeIndex foreign = new FablesRangeIndex(address(otherFactory));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                SickleHeldPositions.IndexSickleFactoryMismatch.selector, address(otherFactory), address(sickleFactory)
+            )
+        );
+        new FablesSickleRangesMetaBalanceAdapter(
+            address(poolManager), address(foreign), address(sickleFactory), address(nav)
+        );
+
+        // Same version, same factory, wrong kind of index.
+        V4PositionIndex nftIndex = new V4PositionIndex(address(poolManager), address(sickleFactory));
+        vm.expectRevert();
+        new FablesSickleRangesMetaBalanceAdapter(
+            address(poolManager), address(nftIndex), address(sickleFactory), address(nav)
+        );
     }
 
     function test_emptyAccountReportsNothing() public {
@@ -883,6 +924,136 @@ contract FablesSickleRangesMetaBalanceAdapterTest is Test {
         assertEq(filedLive, 2, "both still live");
     }
 
+    /// @notice One governed instance whose valuation reverts no longer reverts {coverage} for every instance: it
+    ///         counts zero in `valued` while its filed entry still counts in `filedLive`, so the gap shows.
+    function test_coverageSurvivesARevertingInstance() public {
+        MockFablesHook badHook = new MockFablesHook(feeRecipient);
+        PoolKey memory badKey = key;
+        badKey.hooks = address(badHook);
+        bytes32 badPool = keccak256(abi.encode(badKey));
+        uint256 badRange = uint256(keccak256("range/bad"));
+        badHook.setRange(badRange, badKey, TICK_LOWER, TICK_UPPER, true);
+        badHook.setBalance(holder, badRange, LIQUIDITY);
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = badRange;
+        vm.prank(holder);
+        index.file(holder, address(badHook), ids);
+
+        PoolKey[] memory keys = new PoolKey[](1);
+        keys[0] = badKey;
+        meta.registerPoolKeys(keys);
+        bytes32[] memory both = new bytes32[](2);
+        both[0] = meta.instanceOf(badPool);
+        both[1] = instance;
+        nav.setMetaInstances(address(meta), both);
+
+        badHook.setBalanceOfReverts(true);
+        vm.expectRevert();
+        meta.instanceValued(holder, both[0]);
+
+        (uint256 valued, uint256 filedLive, uint256 unkeyed) = meta.coverage(holder);
+        assertEq(valued, 1, "the healthy instance is still valued");
+        assertEq(filedLive, 2, "the reverting instance's entry is not proven empty, so it stays in the denominator");
+        assertEq(unkeyed, 0);
+    }
+
+    /// @notice A hook answering `userPosition` short is not proof of an empty range: the entry counts live in
+    ///         {coverage}, where the index (which may only prune what values at nothing) reads it as dead.
+    function test_shortUserPositionReplyCountsLive() public {
+        hook.setBalance(holder, RANGE_ID, 0);
+        hook.setUserPositionShort(true);
+
+        (uint256 valued, uint256 filedLive,) = meta.coverage(holder);
+        assertEq(valued, 0, "the walk cannot decode the reply, so nothing is valued");
+        assertEq(filedLive, 1, "an unanswered read keeps the entry in the denominator");
+
+        index.prune(holder, poolId, _oneId(RANGE_ID));
+        assertFalse(index.isFiled(holder, poolId, RANGE_ID), "the index's fail-open side prunes it");
+    }
+
+    /// @notice The revival grief end to end: with a full bucket of dead ranges revived by gifted shares, the fund's
+    ///         new range cannot be filed or reclaimed into, and is valued once {FablesRangeIndex.replace} swaps it in.
+    function test_replacedRangeIsValuedAfterTheRevivalGrief() public {
+        address fund = makeAddr("fund");
+        address keeper = makeAddr("keeper");
+        vm.prank(fund);
+        index.setFiler(keeper, true);
+
+        uint256[] memory old = _openRanges(key, fund, 64, 11);
+        _fileMany(fund, fund, old);
+        FablesUserPosition memory empty;
+        for (uint256 i; i < old.length; ++i) {
+            hook.setUserPosition(old[i], fund, empty);
+            hook.setBalance(fund, old[i], 1); // re-centred away, then one share gifted back
+        }
+
+        uint256 fresh = _openRanges(key, fund, 1, 12)[0];
+        vm.prank(keeper);
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.BucketFull.selector, fund, poolId));
+        index.file(fund, address(hook), _oneId(fresh));
+        assertFalse(_hasRange(_rows(fund), fresh), "the new range is not valued");
+
+        vm.prank(keeper);
+        index.replace(fund, address(hook), old[0], fresh);
+
+        INAVCalculator.PositionBalance[] memory rows = _rows(fund);
+        assertTrue(_hasRange(rows, fresh), "the new range is walked");
+        assertFalse(_hasRange(rows, old[0]), "the evicted range is not");
+        // `_openRanges(key, fund, 1, 12)` puts the fresh range on ticks [-12_010, 12_010].
+        (uint256 e0,) = LiquidityAmounts.getAmountsForLiquidity(
+            TickMath.getSqrtRatioAtTick(0),
+            TickMath.getSqrtRatioAtTick(-12_010),
+            TickMath.getSqrtRatioAtTick(12_010),
+            LIQUIDITY
+        );
+        uint256 principal0;
+        for (uint256 i; i < rows.length; ++i) {
+            if (rows[i].positionInstanceId == bytes32(fresh) && rows[i].positionKind == PositionKind.Supplied) {
+                if (rows[i].balanceAsset.asset == token0) principal0 += rows[i].amount;
+            }
+        }
+        assertEq(principal0, e0, "valued at its full principal");
+    }
+
+    function _oneId(uint256 id) internal pure returns (uint256[] memory a) {
+        a = new uint256[](1);
+        a[0] = id;
+    }
+
+    function _hasRange(INAVCalculator.PositionBalance[] memory rows, uint256 rangeId) internal pure returns (bool) {
+        for (uint256 i; i < rows.length; ++i) {
+            if (rows[i].positionInstanceId == bytes32(rangeId)) return true;
+        }
+        return false;
+    }
+
+    //
+    // the PoolKey registry marker
+    //
+
+    /// @notice A key with `currency1 == address(0)` is skipped: zero is the "no key" marker, so storing it would
+    ///         record nothing while claiming a registration.
+    function test_registerPoolKeysSkipsAZeroCurrency1Key() public {
+        PoolKey memory bad = PoolKey({
+            currency0: address(0), currency1: address(0), fee: DYNAMIC_FEE, tickSpacing: 10, hooks: address(hook)
+        });
+        bytes32 badInstance = meta.instanceOf(keccak256(abi.encode(bad)));
+        PoolKey[] memory keys = new PoolKey[](1);
+        keys[0] = bad;
+
+        vm.recordLogs();
+        meta.registerPoolKeys(keys);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            assertTrue(
+                logs[i].topics[0] != FablesSickleRangesMetaBalanceAdapter.PoolKeyRegistered.selector,
+                "no registration event"
+            );
+        }
+        (, bool registered) = meta.poolKeyOf(badInstance);
+        assertFalse(registered);
+    }
+
     //
     // gas
     //
@@ -916,6 +1087,6 @@ contract FablesSickleRangesMetaBalanceAdapterTest is Test {
         assertLt(used, GAS_PIN, "cold read of a full instance budget");
     }
 
-    /// @dev Measured cold: 11,260,685 gas (~176k per range on these mocks). Pinned with ~10% headroom.
+    /// @dev Measured cold: 11,281,908 gas (~176k per range on these mocks). Pinned with ~10% headroom.
     uint256 internal constant GAS_PIN = 12_400_000;
 }

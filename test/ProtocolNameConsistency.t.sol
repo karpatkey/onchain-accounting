@@ -145,6 +145,7 @@ import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
 import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
+import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
@@ -499,20 +500,19 @@ contract ProtocolNameConsistencyTest is Test {
         // vfat Sickle-held family (ADR 0026): the V3 member reports the SAME name as `UniswapV3PoolsMeta` — a holder
         // indirection is not a protocol. V4 and Fables carry the two new slugs.
         i += _expectName(
-            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, address(0))), n, stub)
+            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, stub)), n, stub)
                 .protocolName(),
             ProtocolNames.UNISWAP_V3,
             "UniswapV3SicklePools"
         );
         i += _expectName(
-            new UniswapV4SicklePoolsMetaBalanceAdapter(
-                    stub, stub, address(new V4PositionIndex(stub, address(0))), n, stub
-                ).protocolName(),
+            new UniswapV4SicklePoolsMetaBalanceAdapter(stub, stub, address(new V4PositionIndex(stub, stub)), n, stub)
+                .protocolName(),
             ProtocolNames.UNISWAP_V4,
             "UniswapV4SicklePools"
         );
         i += _expectName(
-            new FablesSickleRangesMetaBalanceAdapter(stub, stub, stub, n).protocolName(),
+            new FablesSickleRangesMetaBalanceAdapter(stub, address(new FablesRangeIndex(stub)), stub, n).protocolName(),
             ProtocolNames.FABLES,
             "FablesSickleRanges"
         );

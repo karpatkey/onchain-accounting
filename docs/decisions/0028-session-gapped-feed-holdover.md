@@ -92,16 +92,23 @@ the recommendation; adopting it means re-pointing the 4663 equity feeds' registe
 
 ### What is explicitly not held over
 
-Four conditions are **refusals** no matter how recent the timestamp: the wrapper returns price **0** with
-`stale = true` on a non-positive answer, `updatedAt == 0`, an effective multiplier of zero, and an active
-`oraclePaused()` on the token. Zero, not a flagged price: under ADR 0029 a Custom feed's positive price is used
-even when flagged stale, and 0 is the only answer that makes the NAV refuse it (the asset then contributes 0
-unless another registered feed prices it). The pause and the multiplier are checked before the holdover age, so
-an old print on a paused token is refused too, not carried. The pause matters most: a corporate action (split,
-ticker change, delisting, halt) is precisely the event that stops the last print from being a fair mark, and a
-split carried as a flagged price would over-report by the split ratio for up to 7 days. Robinhood's
-documentation is explicit that the flag is advisory and not enforced on-chain, so a paused oracle can still
-return a value; the wrapper refusing on it is the only thing that makes it bite anywhere in the NAV.
+Six conditions set `stale = true` no matter how recent the timestamp. Four mean there is **no usable mark** —
+an unreadable aggregator, a non-positive answer, `updatedAt == 0`, a `decimals()` that no longer matches the
+pinned one — and return price **0**. The other two — an effective multiplier of zero and an active
+`oraclePaused()` on the token — return the **print, flagged** (`(price, stale = true)`), and are checked before
+the holdover age, so a paused token's print is flagged even inside the holdover window and never reported
+fresh. The print is kept rather than zeroed because price 0 also erases equity **debt** legs, i.e. the NAV
+over-reports by the debt amount, and the trigger (a token administrator's pause) is not ours; a flagged-stale
+print is what ADR 0029 prescribes, and settlement must gate on the stale flag. **The accepted cost:** a paused
+credit position is valued at its last print, flagged, until `MAX_STALE_PRICE_AGE` (7 days) — for a split, an
+over-report by the split ratio for as long as the flag is ignored. Robinhood's documentation is explicit that
+the pause flag is advisory and not enforced on-chain, so a paused oracle can still return a value; the wrapper
+flagging on it is the only thing that makes it visible anywhere in the NAV.
+
+`MAX_HOLDOVER` must be below `MAX_STALE_PRICE_AGE` (7 days), and the wrapper's constructor enforces it: the NAV
+refuses to register a heartbeat at or above that cap and the rule above requires the registered heartbeat to
+equal `MAX_HOLDOVER`, so a larger value could never be registered consistently and would report a print older
+than 7 days as fresh.
 
 ## Consequences
 
@@ -149,6 +156,13 @@ unusable. Corrected on 2026-12-09 after the PR #353 review:
   print older than `MAX_HOLDOVER` keeps returning `(price, stale = true)` and is valued, flagged, until 7 days,
   like every feed (owner decision; no code change).
 - A pause or a zero effective multiplier previously returned `(price, stale = true)`, which ADR 0029 turned into
-  a value the NAV kept using. They now return `(0, stale = true)`, a refusal, and are checked before the age.
+  a value the NAV kept using. Round 1 of the review changed them to `(0, stale = true)`; that was reversed in
+  round 2 (below).
 - The wrapper's `latestRoundData()` now returns `answer = 0` whenever it reports stale, as `ICustomPriceFeed`
   specifies, while keeping the aggregator's real `updatedAt`.
+
+**2026-12-09, PR #353 round-2 review — owner reversed the round-1 pause choice.** A pause or a zero effective
+multiplier again returns `(price, stale = true)`, still checked before the holdover age. Price 0 also erases
+equity debt legs (a NAV over-report by the debt amount) on a trigger this system does not control; a
+flagged-stale print is what ADR 0029 prescribes and settlement gates on the flag. The same round bounded
+`MAX_HOLDOVER` below `MAX_STALE_PRICE_AGE` in the constructor.

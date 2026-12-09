@@ -317,39 +317,51 @@ contract RobinhoodEquity_CustomPriceFeedTest is Test {
     }
 
     /// @dev A corporate action is exactly the event that stops the last print from being a fair mark, and the flag is
-    ///      advisory on-chain — this wrapper is the only thing that makes it bite. It must REFUSE (price 0): under
-    ///      ADR 0029 a positive price flagged stale is still used by the NAV.
-    function test_oraclePaused_isRefusedWithZeroPrice() public {
+    ///      advisory on-chain — this wrapper is the only thing that makes it visible. It FLAGS and keeps the print:
+    ///      price 0 would also erase equity debt legs and over-report the NAV (docstring 5).
+    function test_oraclePaused_isFlaggedAndKeepsThePrint() public {
         (uint256 price, bool stale) = feed.getLatestPrice();
         assertFalse(stale);
         assertFalse(feed.oraclePaused());
 
         token.setPaused(true);
         (price, stale) = feed.getLatestPrice();
-        assertTrue(stale, "a corporate-action pause is never held over");
-        assertEq(price, 0, "a paused token is refused, not carried as a stale price the NAV would still use");
+        assertTrue(stale, "a corporate-action pause is never reported fresh");
+        assertEq(price, uint256(SPY_ANSWER), "the print is kept, flagged, not zeroed");
         assertTrue(feed.oraclePaused());
     }
 
-    /// @dev The pause is checked BEFORE the holdover age: past MAX_HOLDOVER the print would otherwise be returned
-    ///      flagged-but-positive, and the NAV would keep valuing a paused token for up to 7 days.
-    function test_oraclePaused_pastMaxHoldover_isRefusedNotCarried() public {
+    /// @dev The pause is checked BEFORE the holdover age: inside the `HEARTBEAT..MAX_HOLDOVER` window the print
+    ///      would otherwise be reported fresh.
+    function test_oraclePaused_insideHoldoverWindow_isStillFlagged() public {
+        vm.warp(_legUpdatedAt() + HEARTBEAT + 1 hours);
+        (, bool stale) = feed.getLatestPrice();
+        assertFalse(stale, "premise: an unpaused print is held over fresh here");
+
+        token.setPaused(true);
+        uint256 price;
+        (price, stale) = feed.getLatestPrice();
+        assertTrue(stale, "a paused token is flagged even inside the holdover window");
+        assertEq(price, uint256(SPY_ANSWER));
+    }
+
+    function test_oraclePaused_pastMaxHoldover_isFlaggedAndKeepsThePrint() public {
         vm.warp(_legUpdatedAt() + MAX_HOLDOVER + 1 days);
         token.setPaused(true);
         (uint256 price, bool stale) = feed.getLatestPrice();
         assertTrue(stale);
-        assertEq(price, 0, "an old print on a paused token is refused too");
+        assertEq(price, uint256(SPY_ANSWER), "flagged-stale print; the NAV's 7-day cap retires it");
     }
 
-    /// @dev A token asserting its own multiplier is zero contradicts the aggregator that is supposed to apply it.
-    ///      Refusing to price the contradiction under-reports, which is the direction this system errs in.
-    function test_zeroEffectiveMultiplier_isRefusedWithZeroPrice() public {
+    /// @dev A token asserting its own multiplier is zero contradicts the aggregator that is supposed to apply it:
+    ///      not a fresh mark, but flagged rather than zeroed for the same debt-leg reason as the pause.
+    function test_zeroEffectiveMultiplier_isFlaggedAndKeepsThePrint() public {
         token.setMultipliers(0, 0, 0);
         assertEq(feed.effectiveMultiplier(), 0);
 
         (uint256 price, bool stale) = feed.getLatestPrice();
-        assertTrue(stale, "a zero effective multiplier is a refusal");
-        assertEq(price, 0, "refused, not carried as a stale price the NAV would still use");
+        assertTrue(stale, "a zero effective multiplier is never reported fresh");
+        assertEq(price, uint256(SPY_ANSWER), "the print is kept, flagged, not zeroed");
     }
 
     /// @dev The over-report direction the pinned `decimals()` would otherwise hide: a proxy migrating 8 -> 10 keeps
@@ -422,9 +434,9 @@ contract RobinhoodEquity_CustomPriceFeedTest is Test {
     }
 
     /// @dev ADR 0029 end to end on a real NAVCalculator (no fork): past the holdover the NAV VALUES the mark and
-    ///      flags it; a pause makes the NAV refuse it. Also proves the zeroed `latestRoundData().answer` is invisible
-    ///      to the NAV, which reads only its `updatedAt`.
-    function test_nav_valuesAnOverAgedMarkFlaggedAndRefusesAPausedOne() public {
+    ///      flags it; a pause flags it inside the holdover window and the NAV still values it. Also proves the zeroed
+    ///      `latestRoundData().answer` is invisible to the NAV, which reads only its `updatedAt`.
+    function test_nav_valuesAnOverAgedOrPausedMarkFlagged() public {
         NAVCalculator nav = _deployNav();
         uint256 legUpdatedAt = _legUpdatedAt();
         uint256 registered = feed.requiredRegistrationHeartbeat(); // read first: it would consume the prank
@@ -445,7 +457,7 @@ contract RobinhoodEquity_CustomPriceFeedTest is Test {
         token.setPaused(true);
         pd = INAVCalculator(address(nav)).getPriceData(address(token));
         assertTrue(pd.stale, "paused: flagged");
-        assertEq(pd.price, 0, "and refused: the asset contributes nothing");
+        assertEq(uint256(pd.price), uint256(SPY_ANSWER), "and still valued: price 0 would erase debt legs");
     }
 
     function _deployNav() internal returns (NAVCalculator nav) {
@@ -608,6 +620,21 @@ contract RobinhoodEquity_CustomPriceFeedTest is Test {
     function test_constructor_rejectsAHoldoverBelowTheHeartbeat() public {
         vm.expectRevert(abi.encodeWithSelector(InvalidArgumentsWithContext.selector, "maxHoldover: below heartbeat"));
         new RobinhoodEquity_CustomPriceFeed(address(agg), address(token), HEARTBEAT, HEARTBEAT - 1);
+    }
+
+    /// @dev The NAV refuses a registered heartbeat >= MAX_STALE_PRICE_AGE and docstring 6 requires it to equal
+    ///      MAX_HOLDOVER, so a holdover at the cap could never be registered consistently.
+    function test_constructor_acceptsAHoldoverJustBelowTheStaleCap() public {
+        RobinhoodEquity_CustomPriceFeed widest =
+            new RobinhoodEquity_CustomPriceFeed(address(agg), address(token), HEARTBEAT, MAX_STALE_PRICE_AGE - 1);
+        assertEq(widest.MAX_HOLDOVER(), 6 days + 23 hours + 59 minutes + 59 seconds);
+    }
+
+    function test_constructor_rejectsAHoldoverAtTheStaleCap() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(InvalidArgumentsWithContext.selector, "maxHoldover: not below MAX_STALE_PRICE_AGE")
+        );
+        new RobinhoodEquity_CustomPriceFeed(address(agg), address(token), HEARTBEAT, 7 days);
     }
 
     function test_constructor_rejectsAnUnusableAggregatorAnswer() public {

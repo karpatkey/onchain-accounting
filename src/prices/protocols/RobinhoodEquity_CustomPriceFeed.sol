@@ -8,6 +8,7 @@ import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/Aggre
 import {OracleArgumentChecks} from "src/utils/OracleArgumentChecks.sol";
 import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 import {InvalidArgumentsWithContext} from "src/errors.sol";
+import {MAX_STALE_PRICE_AGE} from "src/constants.sol";
 
 /// @title Robinhood Tokenised-Equity Price Adapter
 /// @author KPK
@@ -39,7 +40,7 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///      and multiplied the answer by `uiMultiplier` again, so the NAV overvalued every token with a non-unit
 ///      multiplier — MEASURED on 2026-09-25: SGOV by 51 bp, SPY by 17.2 bp, NVDA by 7.8 bp. This build returns the
 ///      answer as published. {effectiveMultiplier} stays as information for monitoring and as the input to one
-///      refusal (docstring 5); no price is computed from it.
+///      stale flag (docstring 5); no price is computed from it.
 ///
 /// @dev **2. THE PENDING MULTIPLIER, INFORMATION ONLY.** A corporate action is staged on the token as
 ///      `newUIMultiplier()` together with `effectiveAt()`. The rule {effectiveMultiplier} reports: when
@@ -86,25 +87,30 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///      Operators who do not accept the holdover must gate flow on session times off-chain; the on-chain feed cannot
 ///      make that distinction and does not pretend to.
 ///
-/// @dev **5. WHAT IS REFUSED, NOT HELD OVER.** Four conditions return price 0 with `stale = true` no matter how
-///      recent the timestamp: a non-positive answer, a missing timestamp (`updatedAt == 0`), an effective multiplier
-///      of zero, and an active `oraclePaused()` (as do an unreadable aggregator and a `decimals()` that no longer
-///      matches the pinned one). Zero is the point: under ADR 0029 a Custom feed reporting `stale = true` with a
-///      POSITIVE price is still used by the NAV, and price 0 is the only answer that makes the NAV refuse it — the
-///      asset then contributes 0 unless another registered feed prices it. The pause is the important one — a
-///      corporate action (split, ticker change, delisting, halt) is exactly the event that stops the last print from
-///      being a fair mark, and a split carried as a flagged-stale price would over-report by the split ratio for up
-///      to 7 days. The pause and the multiplier are checked BEFORE the holdover age, so an old print on a paused
-///      token is refused too, never carried. `oraclePaused()` lives on the TOKEN, not on the feed: the call REVERTS
-///      on every aggregator and proxy on chain 4663, and read `false` on all 27 equity tokens (MEASURED,
-///      2026-09-10). Robinhood's documentation is explicit that the flag is ADVISORY and NOT enforced on-chain — a
-///      paused oracle can still return a value — so this wrapper refusing on it is the only thing that makes it bite
-///      anywhere in the NAV. The zero-multiplier condition survives the 2026-09-25 correction even though the
-///      multiplier no longer enters the price: a token asserting that its own multiplier is zero CONTRADICTS the
-///      aggregator that is supposed to apply it, and refusing to price a contradiction under-reports, which is the
-///      direction this system errs in. (Corrected after ADR 0029 and the PR #353 review: this build first returned
-///      the print with `stale = true` on these two conditions, which ADR 0029 turns into a value the NAV still
-///      uses, so neither refused anything. The 4663 build this port is taken from dropped the zero-multiplier check
+/// @dev **5. WHAT IS NEVER REPORTED FRESH.** Two classes of condition set `stale = true` no matter how recent the
+///      timestamp, and they differ in the price returned alongside the flag.
+///      (a) NO USABLE MARK => price 0: an unreadable aggregator, a non-positive answer, a missing timestamp
+///      (`updatedAt == 0`) and a `decimals()` that no longer matches the pinned one. There is no print, or no known
+///      scale for one, so there is nothing to carry.
+///      (b) A MARK THE TOKEN SAYS IS SUSPECT => the print, flagged: an active `oraclePaused()` and an effective
+///      multiplier of zero. Both are checked BEFORE the holdover age, so a paused token's print is ALWAYS flagged,
+///      never reported fresh inside the holdover window. The print is kept rather than zeroed because price 0 also
+///      erases equity DEBT legs: a borrowed tokenised equity valued at 0 drops out of the NAV, i.e. the NAV
+///      OVER-reports by the debt amount, and the trigger is a token administrator's pause that this system does not
+///      control. A flagged-stale print is what [ADR 0029](../../../docs/decisions/0029-staleness-flags-never-changes-value.md)
+///      prescribes for an input that is suspect but not absent, and settlement must gate on the stale flag, as
+///      {INAVCalculator} already requires. **The cost this accepts, stated plainly:** a paused CREDIT position is
+///      valued at its last print, flagged stale, until `MAX_STALE_PRICE_AGE` (7 days) retires it; if the pause
+///      covers a split, that is an over-report by the split ratio for as long as the flag is ignored.
+///      (Owner decision, PR #353 round-2 review, 2026-12-09: round 1 of that review had changed both conditions to
+///      return price 0; that was reversed for the debt-leg reason above. See ADR 0028.)
+///      `oraclePaused()` lives on the TOKEN, not on the feed: the call REVERTS on every aggregator and proxy on
+///      chain 4663, and read `false` on all 27 equity tokens (MEASURED, 2026-09-10). Robinhood's documentation is
+///      explicit that the flag is ADVISORY and NOT enforced on-chain — a paused oracle can still return a value — so
+///      this wrapper flagging on it is the only thing that makes it visible anywhere in the NAV. The zero-multiplier
+///      condition survives the 2026-09-25 correction even though the multiplier no longer enters the price: a token
+///      asserting that its own multiplier is zero CONTRADICTS the aggregator that is supposed to apply it, and a
+///      contradiction is not a fresh mark. (The 4663 build this port is taken from dropped the zero-multiplier check
 ///      from its code along with the double-multiply, while keeping it in its prose.)
 ///
 /// @dev **6. OPERATIONAL COUPLING THE DEPLOY PATH MUST HONOUR.** {latestRoundData} passes the aggregator's REAL round
@@ -119,9 +125,10 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///      the policy; the registered heartbeat is the second flag that must be wide enough to let the policy speak, and
 ///      ADR 0028 fixes it at exactly the policy value so the two flags flip on the same second rather than leaving an
 ///      unexplained margin. It must also stay below `MAX_STALE_PRICE_AGE` (7 days), or registration reverts
-///      `HeartbeatNotBelowStaleCap`. {requiredRegistrationHeartbeat} and {registrationHeartbeatSatisfiesPolicy} exist
-///      so a deploy script or a monitor can assert that from the wrapper itself instead of from a config file; see
-///      their docstrings for the ADR 0025 tension this resolves.
+///      `HeartbeatNotBelowStaleCap`; the constructor therefore rejects a {MAX_HOLDOVER} at or above that cap, which
+///      could never be registered consistently. {requiredRegistrationHeartbeat} and
+///      {registrationHeartbeatSatisfiesPolicy} exist so a deploy script or a monitor can assert that from the
+///      wrapper itself instead of from a config file; see their docstrings for the ADR 0025 tension this resolves.
 ///
 /// @dev **7. IMMUTABLE, NO ADMIN.** No setter, no owner, no pause. Changing the policy means deploying a new wrapper
 ///      and re-pointing the asset's feed through the NAV's own MANAGER path, where it is visible.
@@ -179,6 +186,9 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     ///         mark. An age at or past this is reported stale; the NAV keeps valuing the print, flagged, until
     ///         `MAX_STALE_PRICE_AGE` (ADR 0029).
     /// @dev Must be >= {HEARTBEAT}; equality means "no holdover at all", i.e. the age gate is a plain heartbeat gate.
+    ///      Must be < `MAX_STALE_PRICE_AGE`: the NAV refuses to register a heartbeat >= that cap and docstring 6
+    ///      requires the registered heartbeat to equal this value, so a larger one could only be registered
+    ///      inconsistently, and would report a print older than 7 days as fresh.
     ///      Named, immutable and measured-against per [ADR 0028](../../../docs/decisions/0028-session-gapped-feed-holdover.md);
     ///      432,000 s is the recommended value for `us_equities_24/5` (docstring 3).
     /// @dev **The comparison is `>=`, not `>`.** `PriceFeedLib._selectFeedCore` stops counting a feed fresh at
@@ -199,7 +209,8 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @param aggregator The Chainlink PRIMARY proxy for `underlyingAsset`/USD.
     /// @param underlyingAsset The tokenised-equity ERC20 on chain 4663 this feed prices.
     /// @param heartbeat The aggregator's declared publication cadence in seconds. Must be non-zero.
-    /// @param maxHoldover The off-hours holdover limit in seconds. Must be >= `heartbeat`; 432,000 recommended.
+    /// @param maxHoldover The off-hours holdover limit in seconds. Must be >= `heartbeat` and
+    ///        < `MAX_STALE_PRICE_AGE`; 432,000 recommended.
     /// @dev The constructor asserts the aggregator is WIRED CORRECTLY (callable, positive answer, real non-future
     ///      timestamp) — the same three conditions `PriceFeedLib` checks for a raw Chainlink feed at registration —
     ///      so a mistyped aggregator address fails at deploy time instead of silently pricing an equity off some
@@ -211,6 +222,9 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
         UNDERLYING_ASSET = OracleArgumentChecks.assertERC20Address(underlyingAsset);
         HEARTBEAT = OracleArgumentChecks.assertNotZeroNumber(heartbeat);
         if (maxHoldover < heartbeat) revert InvalidArgumentsWithContext("maxHoldover: below heartbeat");
+        if (maxHoldover >= MAX_STALE_PRICE_AGE) {
+            revert InvalidArgumentsWithContext("maxHoldover: not below MAX_STALE_PRICE_AGE");
+        }
         MAX_HOLDOVER = maxHoldover;
 
         (, int256 answer,, uint256 updatedAt,) = AggregatorV3Interface(aggregator).latestRoundData();
@@ -221,24 +235,25 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
         _decimals = AggregatorV3Interface(aggregator).decimals();
     }
 
-    /// @notice Reads the aggregator leg and applies the holdover policy plus the refusals of docstring 5.
+    /// @notice Reads the aggregator leg and applies the holdover policy plus the stale flags of docstring 5.
     /// @dev `price = aggregatorAnswer`, in the aggregator's own decimals: the aggregator already publishes the token
     ///      price, multiplier included (docstring 1). Policy, in order:
     ///      - aggregator unreadable, answer <= 0, `updatedAt == 0`, or its live `decimals()` no longer matches the
     ///        pinned one => `(0, true)`; there is no mark, or no known scale for one, to hold over.
-    ///      - {effectiveMultiplier} zero, or `oraclePaused()` true on the token => `(0, true)`; a refusal, checked
-    ///        BEFORE the age so that a paused token's old print is refused rather than carried.
+    ///      - {effectiveMultiplier} zero, or `oraclePaused()` true on the token => `(price, true)`; the print is
+    ///        kept (price 0 would erase equity debt legs and over-report the NAV) and flagged, checked BEFORE the
+    ///        age so that a paused token's print is never reported fresh inside the holdover window.
     ///      - age >= {MAX_HOLDOVER} => `(price, true)`; the print is too old to report as fresh.
     ///      - otherwise `(price, false)` — INCLUDING the `HEARTBEAT..MAX_HOLDOVER` holdover window, which is the
     ///        accepted risk documented in docstring 4.
     /// @dev A future `updatedAt` is clamped to age 0 rather than treated as an error: the NAV clamps the same way
     ///      (`effectiveTime = updatedAt > block.timestamp ? block.timestamp : updatedAt`), and disagreeing with it
     ///      would only add a second, different opinion about the same clock skew.
-    /// @dev **Past {MAX_HOLDOVER} the price is returned ALONGSIDE `stale = true`, not zeroed**, as {ICustomPriceFeed}
-    ///      requires of a merely stale input: the NAV keeps using it as a usable-stale price — it loses to any fresh
-    ///      redundant feed and stops being used at `MAX_STALE_PRICE_AGE` — and lists the asset in `stalePriceAssets`
-    ///      (ADR 0029). Zero is reserved for the cases where the print must not be used at all, because price 0 is
-    ///      the only answer that makes the NAV refuse a Custom feed.
+    /// @dev **A flagged print is returned ALONGSIDE `stale = true`, not zeroed** — past {MAX_HOLDOVER}, paused, or
+    ///      zero multiplier — as {ICustomPriceFeed} requires of a merely stale input: the NAV keeps using it as a
+    ///      usable-stale price — it loses to any fresh redundant feed and stops being used at `MAX_STALE_PRICE_AGE`
+    ///      — and lists the asset in `stalePriceAssets` (ADR 0029). Zero is reserved for the cases where there is
+    ///      no usable print at all.
     /// @dev **The pinned `decimals()` is re-asserted per read**, as {InvertedChainlinkCustomPriceFeed} does with its
     ///      cached feed unit. The 4663 build did not, on the reading that a shrinking `decimals()` under-reports.
     ///      That is only half the hazard: a Chainlink proxy migrating its aggregator from 8 to 10 decimals keeps
@@ -285,11 +300,10 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
         // forge-lint: disable-next-line(unsafe-typecast)
         price = uint256(answer);
 
-        // The two conditions refused however recent the print is (docstring 5). Checked BEFORE the age: past
-        // MAX_HOLDOVER the print is still returned (flagged, and still used by the NAV), so checking these after it
-        // would let a paused token's old print through.
+        // Flagged however recent the print is (docstring 5). Checked BEFORE the age so that a paused token's print
+        // is flagged even inside the holdover window. The print is kept: price 0 would also erase equity debt legs.
         if (effectiveMultiplier() == 0 || oraclePaused()) {
-            return (0, true, roundId, answer, startedAt, updatedAt, answeredInRound);
+            return (price, true, roundId, answer, startedAt, updatedAt, answeredInRound);
         }
 
         // Guard against an upstream clock ahead of ours before measuring age, as the NAV itself does.
@@ -399,7 +413,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @dev `newUIMultiplier()` once `effectiveAt()` has arrived (`effectiveAt != 0 && block.timestamp >=
     ///      effectiveAt`), otherwise `uiMultiplier()`. A token exposing none of these (a plain ERC20 such as WETH)
     ///      yields {MULTIPLIER_SCALE}. Information only since 2026-09-25: no price is computed from it (docstring 1);
-    ///      its one remaining load-bearing use is the zero-multiplier refusal (docstring 5).
+    ///      its one remaining load-bearing use is the zero-multiplier stale flag (docstring 5).
     /// @dev If the pending value is scheduled but unreadable, the CURRENT multiplier stands: the fallback is
     ///      `uiMultiplier()`, not `1e18`, so a missing or reverting `newUIMultiplier()` cannot silently erase a live
     ///      corporate-action adjustment.
@@ -417,7 +431,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @notice Whether a corporate-action pause is active on the tokenised-equity ERC20.
     /// @dev Probed on the TOKEN: the aggregators and proxies on chain 4663 do not implement `oraclePaused()` and
     ///      revert on the call (MEASURED, 2026-09-10). Absent, reverting or malformed replies read as NOT paused —
-    ///      the probe can only ever ADD a refusal, never remove one.
+    ///      the probe can only ever ADD a stale flag, never remove one.
     function oraclePaused() public view returns (bool) {
         (bool ok, uint256 value) = _readUint(UNDERLYING_ASSET, ORACLE_PAUSED_SELECTOR);
         return ok && value != 0;
@@ -437,7 +451,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @dev `hasWord` accepts a reply of 32 bytes OR MORE, where the 4663 build required exactly 32. That is
     ///      {StaticCallLib}'s repo-wide convention and the looser one: an oversized reply from an
     ///      over-ABI-encoding token now yields its first word instead of reading as absent. For `oraclePaused()`
-    ///      that can only add a refusal; for the multipliers the first word is the value either way.
+    ///      that can only add a stale flag; for the multipliers the first word is the value either way.
     function _readUint(address target, bytes4 selector) private view returns (bool ok, uint256 value) {
         bool hasWord;
         (, hasWord, value) = StaticCallLib.probeWord(target, abi.encodeWithSelector(selector));

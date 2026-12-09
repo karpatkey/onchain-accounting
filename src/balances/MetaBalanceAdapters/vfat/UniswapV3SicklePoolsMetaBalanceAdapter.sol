@@ -84,6 +84,7 @@ contract UniswapV3SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     {
         AddressCheckLib.requireContract(positionManager_, "PositionManager");
         AddressCheckLib.requireContract(positionIndex_, "V3PositionIndex");
+        _requireIndexBinding(positionIndex_);
         address indexPm = address(V3PositionIndex(positionIndex_).POSITION_MANAGER());
         if (indexPm != positionManager_) revert PositionIndexMismatch(indexPm, positionManager_);
         POSITION_MANAGER = INonfungiblePositionManager(positionManager_);
@@ -188,10 +189,11 @@ contract UniswapV3SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     ///      that is not governed, or whose tokens are not both registered, or past the shared budget), or a gift the
     ///      owner has not yet dismissed in {POSITION_INDEX}. A VIEW, not a revert: the NAV keeps reading.
     ///      Each governed instance is counted in its own frame through {instanceValued}; one that reverts counts as
-    ///      zero, which is what valuation does with it too.
+    ///      zero, which is what valuation does with it too. `dismissed` counts only dismissed ids the holder still
+    ///      holds at read time, so a dismissal whose gift has since left cannot offset a later unfiled position.
     /// @return valued Positions, over both holders and every governed pool, that valuation values.
     /// @return held `balanceOf` the account plus `balanceOf` its admitted Sickle on {POSITION_MANAGER}.
-    /// @return dismissed Both holders' {V3PositionIndex.dismissedCount}.
+    /// @return dismissed Both holders' {V3PositionIndex.heldDismissedCount}: dismissed ids each still holds.
     function coverage(address account) external view returns (uint256 valued, uint256 held, uint256 dismissed) {
         bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
         for (uint256 i; i < instances.length; ++i) {
@@ -200,11 +202,11 @@ contract UniswapV3SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
             } catch {}
         }
         held = POSITION_MANAGER.balanceOf(account);
-        dismissed = POSITION_INDEX.dismissedCount(account);
+        dismissed = POSITION_INDEX.heldDismissedCount(account);
         address sickle = sickleOf(account);
         if (sickle != address(0)) {
             held += POSITION_MANAGER.balanceOf(sickle);
-            dismissed += POSITION_INDEX.dismissedCount(sickle);
+            dismissed += POSITION_INDEX.heldDismissedCount(sickle);
         }
     }
 

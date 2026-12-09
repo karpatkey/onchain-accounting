@@ -41,9 +41,10 @@ not merely an operator convenience.
 
 ## Decision
 
-Ship the discovery index as a **standalone, permissionless, ownership-validated contract** next to the
-adapter that reads it — `V4PositionIndex` (`MetaBalanceAdapters/uniswap/v4/`) and `FablesRangeIndex`
-(`MetaBalanceAdapters/fables/`) — rather than as a member of the assisted family.
+Ship the discovery index as a **standalone, ownership-validated contract** next to the adapter that reads
+it — `V4PositionIndex` (`MetaBalanceAdapters/uniswap/v4/`) and `FablesRangeIndex`
+(`MetaBalanceAdapters/fables/`) — rather than as a member of the assisted family. *(Amended 2026-12-09:
+this originally read "permissionless"; writes now need the holder's consent — see the amendment.)*
 
 Rules, identical in both:
 
@@ -153,6 +154,13 @@ rewritten as **v2** (`INDEX_VERSION = 2`), and Uniswap V3 now has one too.
 - **Dead-slot reclaim:** `file` into a full bucket replaces the first entry the holder no longer holds (or,
   for Fables, with no shares and nothing owed) and emits `Pruned` for it. It reverts `BucketFull` only when
   all 64 are live. Every rebalance burns a filed id, so the filer does not need a separate `prune`.
+- **Fables `replace`.** A Fables entry's liveness is not the holder's to control. A rangeId is a fixed
+  (pool, ticks) coordinate and ERC-6909 shares are transferable, so a stranger can send one share of a
+  range the holder has left and make its filed entry live again. Reclaim then skips it, `prune` refuses it,
+  and a bucket of revived entries makes `file` revert `BucketFull`, leaving the new range unvalued.
+  `replace(holder, hook, evicted, rangeId)` (consented) files `rangeId` in `evicted`'s slot whatever
+  `evicted`'s liveness, so the fund can always name what to drop. V3/V4 have no equivalent because a
+  rebalance burns the NFT, and a burned id cannot come back. *(Added 2026-12-09, PR #353 round-2 review.)*
 - `prune` stays **permissionless** and still refuses a live entry (`EntryStillValid`). It removes only
   entries the read path already skips, so it cannot lower what is valued. Fables' `prune` refuses an entry
   with owed fees, and it refuses to run on a starved gas stipend (`ProbeGasTooLow`), so a caller cannot make a
@@ -160,12 +168,18 @@ rewritten as **v2** (`INDEX_VERSION = 2`), and Uniswap V3 now has one too.
 
 ### Dismissal (V3 and V4)
 
-- Gifts cannot be refused, so the holder records them instead. `dismiss(holder, ids)` (consented) marks
-  held ids as deliberately not filed, and `dismissedCount(holder)` lets coverage subtract them.
-- `dismiss` needs `ownerOf(id) == holder`, so the count cannot be padded. Filed and dismissed are
-  exclusive (`AlreadyFiled` / `AlreadyDismissed`).
+- Gifts cannot be refused, so the holder records them instead. `dismiss(holder, ids)` (consented) lists
+  held ids as deliberately not filed, at most `MAX_DISMISSED = 256` per holder.
+- Coverage subtracts `heldDismissedCount(holder)`: the listed ids the holder **still holds**, re-read at
+  coverage time. A dismissal whose gift has since left the holder stops counting by itself, so it cannot
+  cancel out a later, real unfiled position. *(Corrected 2026-12-09, PR #353 round-2 review: the first v2
+  build subtracted a stored `dismissedCount` and relied on someone calling `undismiss` once the gift left;
+  until they did, a stale dismissal could exactly mask a real gap.)*
+- `dismiss` needs `ownerOf(id) == holder`. Filed and dismissed are exclusive (`AlreadyFiled` /
+  `AlreadyDismissed`). A full list first reclaims a listed id the holder no longer holds. With all 256 still
+  held it reverts `DismissedFull`, and further gifts stay visible as a gap, which is the safe direction.
 - `undismiss` needs consent while the holder still holds the id, and is **permissionless** once the id has
-  left. A stale dismissal therefore cannot hide a later real gap.
+  left. That is storage cleanup only; coverage no longer depends on anyone calling it.
 
 ### Coverage
 
@@ -180,7 +194,7 @@ and gates as the NAV read, so it never counts a position valuation skips.
 | `FablesSickleRangesMeta` | `(valued, filedLive, unkeyed)` | `valued == filedLive && unkeyed == 0` |
 
 - V3/V4: `held` is `balanceOf(account) + balanceOf(sickle)` on the PositionManager; `dismissed` is both
-  holders' `dismissedCount`.
+  holders' `heldDismissedCount`.
   - A gap opens for a position nobody filed, one past the shared budget, one in an ungoverned pool, one
     whose tokens are not both registered, a gift not yet dismissed, and (V4) one in a pool whose hook has a
     remove-liquidity permission bit (bits 9, 8 or 0), which V4 does not value.
@@ -189,8 +203,10 @@ and gates as the NAV read, so it never counts a position valuation skips.
   `unkeyed` counts governed instances with no registered PoolKey, which value nothing.
   - There is still no on-chain denominator, because ERC-6909 has no per-holder count. A range nobody filed
     is invisible here; the off-chain gate (every rangeId in an executed plan is known) is what catches it.
-  - Unlike V3/V4, Fables' `coverage` does not catch a reverting instance: the whole call reverts, a loud
-    failure for the off-chain gate.
+  - An instance whose valuation reverts counts as zero in `valued`, as in V3/V4. `filedLive` is read
+    fail-closed: an entry counts live unless both liveness reads answer and prove it dead, so a hook that
+    will not answer shows as a gap instead of shrinking the denominator. *(Corrected 2026-12-09, PR #353
+    round-2 review: the first v2 build let one reverting instance revert the whole view.)*
 
 ### Why the V3/V4 jam cannot be closed on-chain
 
@@ -198,8 +214,10 @@ A denominator tied to an independent count of what the holder holds (`balanceOf`
 gifting. A denominator not tied to such a count cannot see an unfiled real position, which is the measured
 incident class (17–20 Sep and 29–31 Oct 2026). So a gift still opens a gap. One consented `dismiss` closes
 it, so the gap is transient and owner-clearable, never permanent. By design-time estimate (not measured),
-clearing costs less than gifting: ~25–30k gas per dismissed id against ~250k+ for one V4 mint. Fables has
-no denominator to jam.
+clearing costs less than gifting: ~45–50k gas per dismissed id (two fresh slots: the list entry and the
+id's record) against ~250k+ for one V4 mint. Past
+`MAX_DISMISSED` still-held gifts, the gap stays open until the holder moves gifts out. Fables has no
+denominator to jam.
 
 ### Uniswap V3 is indexed too
 
@@ -218,7 +236,9 @@ on-chain.
 - Each instance walks at most `INSTANCE_BUDGET = 64` entries across both holders, Sickle first
   (ADR 0026 amendment). A bucket is at most 64, so the walk is bounded however the entries are split.
 - Third parties cannot write buckets, so the walk holds only what the fund filed. The old dust-flood
-  rationale for the cap no longer applies.
+  rationale for the cap no longer applies. One Fables caveat: a stranger can revive filed dead ranges (see
+  `replace`), turning each cheap dead-entry read into a full valuation read until the holder removes them
+  with `unfile` or `replace`.
 - Cold pins on mocks (`vm.cool`, distinct ticks and pools, per instance):
 
 | Adapter | Shape | Gas |
@@ -226,7 +246,7 @@ on-chain.
 | V3 | 64 Sickle positions | 6.94M |
 | V4 | 64 Sickle positions | 7.52M |
 | V4 | 32 Sickle + 32 account | 8.18M |
-| Fables | 32 Sickle + 32 account | 11.26M |
+| Fables | 32 Sickle + 32 account | 11.28M |
 
 ### Pool-key registry
 
@@ -246,7 +266,10 @@ The indexes already deployed on chain 4663 (`V4PositionIndex` at `0x025e980A…D
 `FablesRangeIndex`) are open-filing v1 contracts with one unbounded list per holder. This source cannot read
 them:
 
-- The V4 adapter refuses any index whose `INDEX_VERSION()` is not 2 (`UnsupportedIndexVersion`).
+- All three adapters' constructors refuse an index whose `INDEX_VERSION()` is not 2
+  (`UnsupportedIndexVersion`) or whose `SICKLE_FACTORY()` is not their own (`IndexSickleFactoryMismatch`).
+  The NFT adapters also check `POSITION_MANAGER()`, and the Fables adapter refuses an index without the
+  Fables-only `hookOf` getter. *(Round-2 review: only V4 checked, and only version and PositionManager.)*
 - The deploy script resolves indexes only from the deployments JSON or a fresh deploy, and requires
   `INDEX_VERSION() == 2` and the expected `POSITION_MANAGER()` / `SICKLE_FACTORY()`.
 
@@ -257,8 +280,8 @@ list them.
 
 - The Safe (the verified owner of the Sickle that holds the positions) must be able to call `file`,
   `unfile`, `dismiss`, `undismiss` and `setFiler` on `V3PositionIndex`, `V4PositionIndex` and
-  `FablesRangeIndex`. Either the Safe's Zodiac Roles policy grants those calls, or the Safe approves a filer
-  bot once with `setFiler` and the bot files from then on.
+  `FablesRangeIndex`, plus `replace` on `FablesRangeIndex`. Either the Safe's Zodiac Roles policy grants
+  those calls, or the Safe approves a filer bot once with `setFiler` and the bot files from then on.
 - Without one of the two, no new position is valued after a re-centre, and coverage shows the gap.
 - Context item 1 above ("the holder cannot conveniently transact") still holds for the Sickle itself. The
   Sickle-owner and filer branches of consent are what route around it.

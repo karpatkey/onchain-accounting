@@ -32,7 +32,8 @@ contract TestNftIndex is ConsentedNftPositionIndex {
 /// @title ConsentedNftPositionIndex unit tests (no fork)
 /// @notice Pins the v2 index semantics every NFT discovery index inherits: consented writes, per-(holder, pool)
 ///         buckets capped at {MAX_BUCKET} with dead-slot reclaim, permissionless pruning of dead entries only, and
-///         dismissal that cannot be padded and cannot outlive the id it covers.
+///         dismissal that cannot be padded, stops counting once its id leaves the holder, and is capped at
+///         {MAX_DISMISSED} with dead-slot reclaim.
 contract ConsentedNftPositionIndexTest is Test {
     MockSickleFactory factory;
     MockPositionNft nft;
@@ -79,6 +80,7 @@ contract ConsentedNftPositionIndexTest is Test {
     function test_constants() public view {
         assertEq(index.INDEX_VERSION(), 2);
         assertEq(index.MAX_BUCKET(), 64);
+        assertEq(index.MAX_DISMISSED(), 256);
     }
 
     //
@@ -258,7 +260,8 @@ contract ConsentedNftPositionIndexTest is Test {
         index.dismiss(sickle, _ids(1));
         vm.prank(safe);
         index.dismiss(sickle, _ids(1));
-        assertEq(index.dismissedCount(sickle), 1, "idempotent: counted once");
+        assertEq(index.dismissedIds(sickle).length, 1, "idempotent: listed once");
+        assertEq(index.heldDismissedCount(sickle), 1);
         (, bool filed, bool dismissed) = index.entryOf(sickle, 1);
         assertFalse(filed);
         assertTrue(dismissed);
@@ -277,14 +280,16 @@ contract ConsentedNftPositionIndexTest is Test {
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, sickle));
         index.undismiss(sickle, _ids(1));
-        assertEq(index.dismissedCount(sickle), 1);
+        assertEq(index.heldDismissedCount(sickle), 1);
 
         nft.transfer(1, stranger);
+        assertEq(index.heldDismissedCount(sickle), 0, "a dismissal stops counting once its id leaves, unaided");
+        assertEq(index.dismissedIds(sickle).length, 1, "still listed until someone clears it");
         vm.expectEmit(true, true, false, false, address(index));
         emit ConsentedNftPositionIndex.Undismissed(sickle, 1);
         vm.prank(stranger);
         index.undismiss(sickle, _ids(1));
-        assertEq(index.dismissedCount(sickle), 0);
+        assertEq(index.dismissedIds(sickle).length, 0);
 
         vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.NotDismissed.selector, sickle, 1));
         index.undismiss(sickle, _ids(1));
@@ -297,20 +302,113 @@ contract ConsentedNftPositionIndexTest is Test {
         index.dismiss(sickle, _ids(1));
         vm.prank(safe);
         index.undismiss(sickle, _ids(1));
-        assertEq(index.dismissedCount(sickle), 0);
+        assertEq(index.dismissedIds(sickle).length, 0);
+        assertEq(index.heldDismissedCount(sickle), 0);
         _file(safe, sickle, _ids(1));
         assertEq(index.bucketLength(sickle, POOL_A), 1);
     }
 
-    /// @notice {dismissedCount} is per holder.
-    function test_dismissedCount_perHolder() public {
+    /// @notice Dismissals are per holder.
+    function test_heldDismissedCount_perHolder() public {
         nft.mint(sickle, 1, POOL_A);
         nft.mint(safe, 2, POOL_A);
         vm.prank(safe);
         index.dismiss(sickle, _ids(1));
         vm.prank(safe);
         index.dismiss(safe, _ids(2));
-        assertEq(index.dismissedCount(sickle), 1);
-        assertEq(index.dismissedCount(safe), 1);
+        assertEq(index.heldDismissedCount(sickle), 1);
+        assertEq(index.heldDismissedCount(safe), 1);
+        assertEq(index.dismissedIds(sickle)[0], 1);
+        assertEq(index.dismissedIds(safe)[0], 2);
+    }
+
+    /// @notice Only listed ids the holder still holds count: a burned or transferred one stops counting without any
+    ///         write, so a stale dismissal can never offset a later, real coverage gap.
+    function test_heldDismissedCount_countsOnlyIdsStillHeld() public {
+        uint256[] memory ids = _mintRange(sickle, 1, 3, POOL_A);
+        vm.prank(safe);
+        index.dismiss(sickle, ids);
+        assertEq(index.heldDismissedCount(sickle), 3);
+
+        nft.burn(2);
+        assertEq(index.heldDismissedCount(sickle), 2, "burned");
+        nft.transfer(3, stranger);
+        assertEq(index.heldDismissedCount(sickle), 1, "transferred away");
+        assertEq(index.dismissedIds(sickle).length, 3, "the list is untouched; only the count is live");
+
+        nft.transfer(3, sickle);
+        assertEq(index.heldDismissedCount(sickle), 2, "the same gift returned counts again");
+    }
+
+    /// @notice {MAX_DISMISSED} live dismissals fill the list and the next one is refused; once a listed id leaves
+    ///         the holder, dismissing reclaims its slot in place (emitting {Undismissed} for it).
+    function test_dismiss_listFull_thenReclaimsDeadSlot() public {
+        uint256 cap = index.MAX_DISMISSED();
+        uint256[] memory gifts = _mintRange(sickle, 1, cap, POOL_A);
+        vm.prank(safe);
+        index.dismiss(sickle, gifts);
+        assertEq(index.dismissedIds(sickle).length, cap);
+        assertEq(index.heldDismissedCount(sickle), cap);
+
+        nft.mint(sickle, 1000, POOL_A);
+        vm.prank(safe);
+        vm.expectRevert(abi.encodeWithSelector(ConsentedNftPositionIndex.DismissedFull.selector, sickle));
+        index.dismiss(sickle, _ids(1000));
+        (,, bool refused) = index.entryOf(sickle, 1000);
+        assertFalse(refused, "past the cap the gift stays undismissed: the gap stays visible");
+
+        nft.burn(10); // the 10th dismissed id leaves the holder
+        vm.expectEmit(true, true, false, false, address(index));
+        emit ConsentedNftPositionIndex.Undismissed(sickle, 10);
+        vm.expectEmit(true, true, false, false, address(index));
+        emit ConsentedNftPositionIndex.Dismissed(sickle, 1000);
+        vm.prank(safe);
+        index.dismiss(sickle, _ids(1000));
+
+        uint256[] memory listed = index.dismissedIds(sickle);
+        assertEq(listed.length, cap, "replaced in place, not grown");
+        assertEq(listed[9], 1000, "the dead slot was reused");
+        for (uint256 i; i < listed.length; ++i) {
+            assertTrue(listed[i] != 10, "the reclaimed id is no longer listed");
+        }
+        (,, bool deadDismissed) = index.entryOf(sickle, 10);
+        assertFalse(deadDismissed, "the reclaimed id's entry is gone");
+        assertEq(index.heldDismissedCount(sickle), cap);
+
+        // The new id's slot bookkeeping is right: undismissing it removes exactly it.
+        vm.prank(safe);
+        index.undismiss(sickle, _ids(1000));
+        listed = index.dismissedIds(sickle);
+        assertEq(listed.length, cap - 1);
+        assertEq(listed[9], cap, "the last id moved into the freed slot");
+    }
+
+    /// @notice Undismissing a middle element swaps the last one into its slot and keeps that one's bookkeeping, so
+    ///         it can still be undismissed itself.
+    function test_undismiss_swapAndPopKeepsListAndEntriesConsistent() public {
+        uint256[] memory gifts = _mintRange(sickle, 1, 3, POOL_A);
+        vm.prank(safe);
+        index.dismiss(sickle, gifts);
+
+        vm.prank(safe);
+        index.undismiss(sickle, _ids(2));
+        uint256[] memory listed = index.dismissedIds(sickle);
+        assertEq(listed.length, 2);
+        assertEq(listed[0], 1);
+        assertEq(listed[1], 3, "the last id moved into the freed slot");
+        (,, bool d2) = index.entryOf(sickle, 2);
+        (,, bool d3) = index.entryOf(sickle, 3);
+        assertFalse(d2);
+        assertTrue(d3);
+
+        vm.prank(safe);
+        index.undismiss(sickle, _ids(3));
+        listed = index.dismissedIds(sickle);
+        assertEq(listed.length, 1);
+        assertEq(listed[0], 1);
+        assertEq(index.heldDismissedCount(sickle), 1);
+
+        _file(safe, sickle, _ids(2));
+        assertEq(index.bucketLength(sickle, POOL_A), 1, "an undismissed id can be filed");
     }
 }

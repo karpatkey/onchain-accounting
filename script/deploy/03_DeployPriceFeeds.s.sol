@@ -897,11 +897,16 @@ contract DeployPriceFeeds is BaseDeployScript {
         }
     }
 
-    /// @notice Asserts, for every given entry, that its aggregator and its token are the equity its key names.
+    /// @notice Asserts, for every given entry, that its aggregator and its token are the equity its key names, and
+    ///         that an already-deployed wrapper is the one its config entry describes.
     /// @dev {RateFeedGuard} checks the aggregator's `description()` against a string from the SAME entry, so it cannot
     ///      see a block cloned from another ticker with only `underlyingAsset` changed; {RobinhoodEquityBinding} ties
-    ///      both addresses to the ticker in the key instead. Covers already-deployed entries too: it is read-only, and
-    ///      a deployed entry that fails it is a live mis-pricing to stop on.
+    ///      both addresses to the ticker in the key instead (the token to a measured pinned address). Covers
+    ///      already-deployed entries too: {_deployRobinhoodEquityFeed} skips them, so their deployed wrapper's
+    ///      `AGGREGATOR()`, `UNDERLYING_ASSET()`, `HEARTBEAT()` and `MAX_HOLDOVER()` are read back and must equal the
+    ///      config before the config is vetted — otherwise a wrapper deployed from an older entry would be reported
+    ///      verified on the strength of a config it was not built from. It is read-only, and a deployed entry that
+    ///      fails is a live mis-pricing to stop on.
     function _assertRobinhoodEquityBindings(string[] memory equityFeeds) internal view {
         uint256 prefixLength = bytes(ROBINHOOD_EQUITY_PREFIX).length;
         for (uint256 i; i < equityFeeds.length; ++i) {
@@ -911,11 +916,22 @@ contract DeployPriceFeeds is BaseDeployScript {
             for (uint256 j; j < ticker.length; ++j) {
                 ticker[j] = key[prefixLength + j];
             }
-            RobinhoodEquityBinding.check(
-                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "equityUsdChainlinkAddress")),
-                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "underlyingAsset")),
-                string(ticker)
-            );
+            address aggregator =
+                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "equityUsdChainlinkAddress"));
+            address underlying =
+                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "underlyingAsset"));
+
+            address deployed = _readAdapterDeployed("priceFeeds", name);
+            if (deployed != address(0)) {
+                RobinhoodEquityBinding.checkDeployed(
+                    deployed,
+                    aggregator,
+                    underlying,
+                    vm.parseUint(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "heartbeat")),
+                    vm.parseUint(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "maxHoldover"))
+                );
+            }
+            RobinhoodEquityBinding.check(aggregator, underlying, string(ticker));
         }
         console2.log("Robinhood equity aggregator/token bindings verified:", equityFeeds.length);
     }
@@ -924,9 +940,11 @@ contract DeployPriceFeeds is BaseDeployScript {
     /// @dev Config keys of a `RobinhoodEquity_<TICKER>` entry in `custom-price-feeds/<chainId>.json`:
     ///      - `equityUsdChainlinkAddress`: the Chainlink PRIMARY proxy, whose `description()` is one of
     ///        `"RH<TICKER> / USD"`, `"Robinhood <TICKER> / USD"`, `"Robinhood <TICKER>-USD"` ({RobinhoodEquityBinding});
-    ///      - `underlyingAsset`: the tokenised-equity ERC20, whose `symbol()` is exactly `<TICKER>`;
+    ///      - `underlyingAsset`: the tokenised-equity ERC20 pinned for `<TICKER>` in
+    ///        {RobinhoodEquityBinding-pinnedToken}, whose `symbol()` is exactly `<TICKER>`;
     ///      - `heartbeat`: the provider's DECLARED cadence, 86,400 s for `us_equities_24/5`;
-    ///      - `maxHoldover`: the ADR 0028 policy, recommended 432,000 s;
+    ///      - `maxHoldover`: the ADR 0028 policy, recommended 432,000 s; at least `heartbeat` and below
+    ///        `MAX_STALE_PRICE_AGE` (7 days), else the constructor reverts;
     ///      - `rateFeedGuard`: `{param: "equityUsdChainlinkAddress", description: <the aggregator's exact
     ///        description()>, minRate1e18, maxRate1e18}`, required by {RateFeedGuard}'s fail-closed scan;
     ///      - `baseAsset`: `"0x0000000000000000000000000000000000000000"` plus a `$noNavDependencyReason` string,

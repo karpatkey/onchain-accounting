@@ -18,10 +18,16 @@ import {HolderFilingConsent} from "./HolderFilingConsent.sol";
 ///
 /// @dev **DISMISSAL EXISTS BECAUSE GIFTS CANNOT BE REFUSED.** Anyone can transfer a position NFT to a holder, and a
 ///      coverage check that compares what is valued against `balanceOf` then shows a gap the holder never opened.
-///      {dismiss} records, with consent, that a held id is deliberately not filed, and {dismissedCount} lets the
+///      {dismiss} records, with consent, that a held id is deliberately not filed, and {heldDismissedCount} lets the
 ///      coverage check subtract it. A dismissal can only be recorded for an id the holder holds right now, so it
-///      cannot be used to pad the count; once the id leaves the holder anyone may {undismiss} it, so a stale
-///      dismissal cannot hide a later, real gap. A live dismissal comes off only with consent.
+///      cannot pad the count, and {heldDismissedCount} counts only listed ids the holder STILL holds at read time,
+///      so a dismissal whose id has since left the holder stops counting by itself: it cannot hide a later, real gap
+///      whether or not anyone calls {undismiss}. A live dismissal comes off only with consent.
+///
+/// @dev **THE DISMISSED LIST IS CAPPED AT {MAX_DISMISSED}.** {heldDismissedCount} re-reads the owner of every listed
+///      id, so the list must be bounded. A full list reclaims the first id the holder no longer holds (emitting
+///      {Undismissed}) before refusing with {DismissedFull}; past the cap a gift simply stays undismissed, which
+///      leaves the coverage gap visible rather than hiding one.
 ///
 /// @dev **FILED AND DISMISSED ARE EXCLUSIVE.** {file} refuses a dismissed id and {dismiss} refuses a filed one, so an
 ///      id either counts towards valuation or towards the dismissed total, never both.
@@ -29,26 +35,23 @@ import {HolderFilingConsent} from "./HolderFilingConsent.sol";
 /// @dev **WHAT A THIRD PARTY CAN STILL DO.** Only {prune} (and {undismiss} of an id that left the holder) is open, and
 ///      both remove only entries the read path already treats as dead. Neither can lower what is valued.
 abstract contract ConsentedNftPositionIndex is HolderFilingConsent {
-    /// @notice Storage/semantics generation. The v1 indexes (open filing, one unbounded list per holder) are not
-    ///         readable through this interface; a consumer checks this before trusting an index address.
-    uint256 public constant INDEX_VERSION = 2;
-
     /// @notice Most ids one (holder, bucket) can hold — the bound on the consumer's per-pool walk.
     uint256 public constant MAX_BUCKET = 64;
 
+    /// @notice Most ids one holder can have dismissed — the bound on {heldDismissedCount}'s ownership reads.
+    uint256 public constant MAX_DISMISSED = 256;
+
     /// @dev `slot` is the 1-based position in `_buckets[holder][bucket]`; 0 means not filed. `bucket` is meaningful
-    ///      only while filed.
+    ///      only while filed. `dismissedSlot` is the 1-based position in `_dismissed[holder]`; 0 means not dismissed.
     struct Entry {
         bytes32 bucket;
         uint64 slot;
-        bool dismissed;
+        uint64 dismissedSlot;
     }
 
     mapping(address holder => mapping(uint256 id => Entry)) private _entries;
     mapping(address holder => mapping(bytes32 bucket => uint256[])) private _buckets;
-
-    /// @notice Ids `holder` has dismissed (held, deliberately not filed). The coverage check subtracts this.
-    mapping(address holder => uint256) public dismissedCount;
+    mapping(address holder => uint256[]) private _dismissed;
 
     event Filed(address indexed holder, bytes32 indexed bucket, uint256 indexed id);
     event Unfiled(address indexed holder, bytes32 indexed bucket, uint256 indexed id);
@@ -60,6 +63,8 @@ abstract contract ConsentedNftPositionIndex is HolderFilingConsent {
     error NotHeld(address holder, uint256 id, address owner);
     /// @notice The bucket is at {MAX_BUCKET} and every entry in it is still held.
     error BucketFull(address holder, bytes32 bucket);
+    /// @notice `holder`'s dismissed list is at {MAX_DISMISSED} and every id in it is still held.
+    error DismissedFull(address holder);
     /// @notice The id's pool could not be read, so it has no bucket to go in.
     error BucketUnresolved(uint256 id);
     error NotFiled(address holder, uint256 id);
@@ -79,7 +84,7 @@ abstract contract ConsentedNftPositionIndex is HolderFilingConsent {
             uint256 id = ids[i];
             Entry storage e = _entries[holder][id];
             if (e.slot != 0) continue;
-            if (e.dismissed) revert AlreadyDismissed(holder, id);
+            if (e.dismissedSlot != 0) revert AlreadyDismissed(holder, id);
 
             address owner = _holderOf(id);
             if (owner != holder) revert NotHeld(holder, id, owner);
@@ -136,33 +141,53 @@ abstract contract ConsentedNftPositionIndex is HolderFilingConsent {
 
     /// @notice Record held ids as deliberately not filed, so coverage stops counting them as missing.
     /// @dev Consent-gated; idempotent for an id already dismissed. Refuses a filed id ({unfile} it first) and an id
-    ///      `holder` does not hold right now, which is what keeps {dismissedCount} from being padded.
+    ///      `holder` does not hold right now, which is what keeps {heldDismissedCount} from being padded. When the
+    ///      list is full, the first id `holder` no longer holds is replaced (emitting {Undismissed} for it).
     function dismiss(address holder, uint256[] calldata ids) external {
         _requireConsent(holder);
+        uint256[] storage list = _dismissed[holder];
         uint256 n = ids.length;
         for (uint256 i; i < n; ++i) {
             uint256 id = ids[i];
             Entry storage e = _entries[holder][id];
             if (e.slot != 0) revert AlreadyFiled(holder, id);
-            if (e.dismissed) continue;
+            if (e.dismissedSlot != 0) continue;
             address owner = _holderOf(id);
             if (owner != holder) revert NotHeld(holder, id, owner);
-            e.dismissed = true;
-            ++dismissedCount[holder];
+
+            uint256 len = list.length;
+            uint256 slot;
+            if (len < MAX_DISMISSED) {
+                list.push(id);
+                slot = len + 1;
+            } else {
+                uint256 j = _firstDead(holder, list);
+                if (j == type(uint256).max) revert DismissedFull(holder);
+                uint256 dead = list[j];
+                delete _entries[holder][dead];
+                emit Undismissed(holder, dead);
+                list[j] = id;
+                slot = j + 1;
+            }
+            // casting to 'uint64' is safe because a slot never exceeds MAX_DISMISSED
+            // forge-lint: disable-next-line(unsafe-typecast)
+            e.dismissedSlot = uint64(slot);
             emit Dismissed(holder, id);
         }
     }
 
     /// @notice Clear dismissals. Consent-gated for an id `holder` still holds; permissionless once it has left.
-    /// @dev The open branch exists so a dismissal cannot outlive the gift it covered: if the holder later gives a
-    ///      dismissed id away, the stale count would otherwise mask a real, unfiled position in coverage.
+    /// @dev A dismissal whose id has left the holder already stops counting in {heldDismissedCount}; the open branch
+    ///      lets anyone free its slot in the capped list.
     function undismiss(address holder, uint256[] calldata ids) external {
+        uint256[] storage list = _dismissed[holder];
         uint256 n = ids.length;
         bool consented;
         bool consentRead;
         for (uint256 i; i < n; ++i) {
             uint256 id = ids[i];
-            if (!_entries[holder][id].dismissed) revert NotDismissed(holder, id);
+            uint64 slot = _entries[holder][id].dismissedSlot;
+            if (slot == 0) revert NotDismissed(holder, id);
             if (_holderOf(id) == holder) {
                 if (!consentRead) {
                     consented = canFile(msg.sender, holder);
@@ -170,8 +195,14 @@ abstract contract ConsentedNftPositionIndex is HolderFilingConsent {
                 }
                 if (!consented) revert NotAuthorised(msg.sender, holder);
             }
+            uint256 last = list.length;
+            if (slot != last) {
+                uint256 moved = list[last - 1];
+                list[slot - 1] = moved;
+                _entries[holder][moved].dismissedSlot = slot;
+            }
+            list.pop();
             delete _entries[holder][id];
-            --dismissedCount[holder];
             emit Undismissed(holder, id);
         }
     }
@@ -186,15 +217,31 @@ abstract contract ConsentedNftPositionIndex is HolderFilingConsent {
         return _buckets[holder][bucket].length;
     }
 
+    /// @notice Every id `holder` has dismissed, at most {MAX_DISMISSED}. Includes ids no longer held.
+    function dismissedIds(address holder) external view returns (uint256[] memory) {
+        return _dismissed[holder];
+    }
+
+    /// @notice How many of `holder`'s dismissed ids it still holds right now — what coverage subtracts.
+    /// @dev An unreadable owner counts as not held, which can only widen the gap coverage reports.
+    function heldDismissedCount(address holder) external view returns (uint256 count) {
+        uint256[] storage list = _dismissed[holder];
+        uint256 len = list.length;
+        for (uint256 j; j < len; ++j) {
+            if (_holderOf(list[j]) == holder) ++count;
+        }
+    }
+
     /// @notice The bucket an id is filed under (zero when not filed), and its filed/dismissed state.
     function entryOf(address holder, uint256 id) external view returns (bytes32 bucket, bool filed, bool dismissed) {
         Entry storage e = _entries[holder][id];
-        return (e.bucket, e.slot != 0, e.dismissed);
+        return (e.bucket, e.slot != 0, e.dismissedSlot != 0);
     }
 
     /// @notice The current owner of `id`, or `address(0)` when it is burned, unminted or unreadable.
     /// @dev MUST be fail-open (a bounded staticcall that never reverts and never copies unbounded returndata): it is
-    ///      called once per bucket entry while reclaiming, so a reverting read would let one bad id block filing.
+    ///      called once per listed id while reclaiming and counting, so a reverting read would let one bad id block
+    ///      filing, dismissal or coverage.
     function _holderOf(uint256 id) internal view virtual returns (address);
 
     /// @notice The bucket (pool) `id` belongs to; `ok == false` when it cannot be read.

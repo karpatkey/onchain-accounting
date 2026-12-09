@@ -90,6 +90,13 @@ STATICCALL_ALLOWLIST = {
     "src/balances/MetaBalanceAdapters/WalletTokenMetaBalanceAdapterBase.sol": 1,
     "src/balances/MetaBalanceAdapters/curve/CurvePoolLib.sol": 14,
     "src/balances/MetaBalanceAdapters/curve/CurvePoolsMetaBalanceAdapter.sol": 1,
+    # PR #353: the discovery indexes' liveness/ownership reads. Each forwards the fixed StaticCallLib.PROBE_GAS
+    # stipend (never the frame) into a fixed multi-word output window, which `probeWord` (one word) cannot express.
+    # They are fail-open by contract; where a failed read could evict a live entry permissionlessly, a gas floor
+    # (FablesRangeIndex.PROBE_FLOOR) or the 1/64 left for the removal SSTOREs makes starvation revert instead.
+    "src/balances/MetaBalanceAdapters/fables/FablesLiveness.sol": 1,
+    "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol": 1,
+    "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol": 1,
     "src/prices/PriceFeedLib.sol": 2,
     "src/prices/protocols/ezETH_CustomPriceFeed.sol": 1,
     "src/utils/StaticCallLib.sol": 2,

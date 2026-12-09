@@ -187,7 +187,14 @@ contract SwapMetaAdapter is BaseDeployScript {
     /// @dev ERC-165 probe that reads a revert or a missing `supportsInterface` as "not a registry", so a non-V4
     ///      adapter takes the unchanged path.
     function _isPoolKeyRegistry(address adapter) internal view returns (bool) {
-        try IPinnedToNav(adapter).supportsInterface(type(IPoolKeyRegistry).interfaceId) returns (bool ok) {
+        return _supportsInterface(adapter, type(IPoolKeyRegistry).interfaceId);
+    }
+
+    /// @dev The `code.length` guard is required, not defensive: against a code-less address the call "succeeds"
+    ///      empty and the decode then reverts in this frame, where `catch` cannot catch it.
+    function _supportsInterface(address adapter, bytes4 interfaceId) internal view returns (bool) {
+        if (adapter.code.length == 0) return false;
+        try IPinnedToNav(adapter).supportsInterface(interfaceId) returns (bool ok) {
             return ok;
         } catch {
             return false;
@@ -331,12 +338,7 @@ contract SwapMetaAdapter is BaseDeployScript {
     /// @dev Fail-closed `IMetaBalanceAdapter` probe. A revert, a missing function, or a `false` all mean
     ///      "cannot prove it is a meta adapter", which is the answer that stops the script.
     function _isMetaAdapter(address adapter) internal view returns (bool) {
-        if (adapter.code.length == 0) return false;
-        try IPinnedToNav(adapter).supportsInterface(type(IMetaBalanceAdapter).interfaceId) returns (bool ok) {
-            return ok;
-        } catch {
-            return false;
-        }
+        return _supportsInterface(adapter, type(IMetaBalanceAdapter).interfaceId);
     }
 
     function verify() public {

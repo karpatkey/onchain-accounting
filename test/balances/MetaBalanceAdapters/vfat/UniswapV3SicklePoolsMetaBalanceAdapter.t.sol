@@ -7,6 +7,7 @@ import {
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV3SicklePoolsMetaBalanceAdapter.sol";
 import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
 import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
+import {SickleHeldPositions} from "src/balances/MetaBalanceAdapters/vfat/SickleHeldPositions.sol";
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
 import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedPoint128.sol";
 import {IBalanceAdapter} from "src/balances/IBalanceAdapter.sol";
@@ -30,6 +31,19 @@ import {
     MockSickle,
     MockRevertingOwnerSickle
 } from "test/balances/MetaBalanceAdapters/vfat/SickleMocks.sol";
+
+/// @notice An index-shaped contract reporting a chosen storage generation, for the constructor's binding check.
+contract V3IndexBindingStub {
+    address public immutable POSITION_MANAGER;
+    address public immutable SICKLE_FACTORY;
+    uint256 public immutable INDEX_VERSION;
+
+    constructor(address positionManager, address sickleFactory, uint256 version) {
+        POSITION_MANAGER = positionManager;
+        SICKLE_FACTORY = sickleFactory;
+        INDEX_VERSION = version;
+    }
+}
 
 /// @title UniswapV3SicklePoolsMetaBalanceAdapter unit tests (no fork)
 /// @notice Pins that the adapter values exactly the NFTs filed for the account and its admitted Sickle — never a
@@ -179,6 +193,22 @@ contract UniswapV3SicklePoolsMetaBalanceAdapterTest is Test {
             )
         );
         new UniswapV3SicklePoolsMetaBalanceAdapter(address(npm), address(foreign), address(nav), address(factory));
+    }
+
+    /// @notice A v1 (open-filing) index, or one consenting through another Sickle factory, is refused at deploy.
+    function test_constructor_rejectsAnIndexOfAnotherGenerationOrFactory() public {
+        address v1 = address(new V3IndexBindingStub(address(npm), address(factory), 1));
+        vm.expectRevert(abi.encodeWithSelector(SickleHeldPositions.UnsupportedIndexVersion.selector, 1));
+        new UniswapV3SicklePoolsMetaBalanceAdapter(address(npm), v1, address(nav), address(factory));
+
+        MockSickleFactory otherFactory = new MockSickleFactory();
+        V3PositionIndex otherBinding = new V3PositionIndex(address(npm), address(otherFactory));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                SickleHeldPositions.IndexSickleFactoryMismatch.selector, address(otherFactory), address(factory)
+            )
+        );
+        new UniswapV3SicklePoolsMetaBalanceAdapter(address(npm), address(otherBinding), address(nav), address(factory));
     }
 
     function test_constructor_rejectsNonContractNavCalculator() public {
@@ -415,6 +445,25 @@ contract UniswapV3SicklePoolsMetaBalanceAdapterTest is Test {
         index.dismiss(sickle, dust);
         _assertCoverage(1, 101, 100, "dismissed: valued + dismissed == held");
         assertEq(_read(avatar, address(0)).length, before.length, "dismissal values nothing either");
+    }
+
+    /// @notice The round-2 coverage bug: a dismissed gift later leaves the Sickle, nobody calls `undismiss`, and a
+    ///         re-centre mints a position nobody files. Only dismissed ids still held count, so the unfiled position
+    ///         shows as a gap instead of the stale dismissal offsetting it.
+    function test_staleDismissalCannotHideALaterUnfiledPosition() public {
+        _mintAndFile(sickle, 1, 1_000_000, 42, 1337); // R
+        _mint(sickle, 2, 1, 0, 0); // G, a gift
+        vm.prank(avatar);
+        index.dismiss(sickle, _ids(2));
+        _assertCoverage(1, 2, 1, "R filed, G dismissed");
+
+        npm.transfer(2, stranger); // G leaves; nobody undismisses it
+        _mint(sickle, 3, 1_000_000, 0, 0); // R2, a re-centre nobody filed
+
+        assertEq(index.dismissedIds(sickle).length, 1, "the stale dismissal is still listed");
+        _assertCoverage(1, 2, 0, "the stale dismissal no longer counts");
+        (uint256 v, uint256 h, uint256 d) = meta.coverage(avatar);
+        assertLt(v + d, h, "the unfiled re-centre reads as a gap");
     }
 
     //

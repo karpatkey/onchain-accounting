@@ -27,6 +27,10 @@ import {SickleLib} from "./SickleLib.sol";
 ///      approves a keeper once, and the keeper files from then on. An approval is keyed by the approving principal,
 ///      so the holder's filers and the Sickle owner's filers are independent; revoking is one {setFiler} call.
 abstract contract HolderFilingConsent {
+    /// @notice Storage/semantics generation. The v1 indexes (open filing, one unbounded list per holder) are not
+    ///         readable through the v2 interfaces; a consumer checks this before trusting an index address.
+    uint256 public constant INDEX_VERSION = 2;
+
     /// @notice vfat's `SickleFactory`, used to verify a Sickle's owner. `address(0)` on a chain without vfat, in which
     ///         case only a holder and its own approved filers can consent.
     ISickleFactory public immutable SICKLE_FACTORY;

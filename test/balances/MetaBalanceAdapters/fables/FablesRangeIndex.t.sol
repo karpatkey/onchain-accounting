@@ -288,6 +288,142 @@ contract FablesRangeIndexTest is Test {
         _fileAs(holder, holder, address(hookOne), extra);
     }
 
+    /// @notice Re-filing an entry that has since emptied is a no-op, not a {FablesRangeIndex.NothingHeld} revert.
+    /// @dev A keeper re-submits its whole plan; one range that went dead between filing and now must not sink the batch.
+    function test_refilingAnEmptiedEntryIsANoOp() public {
+        _fileAs(holder, holder, address(hookOne), RANGE_A);
+        hookOne.setBalance(holder, RANGE_A, 0);
+        _fileAs(holder, holder, address(hookOne), RANGE_A);
+        assertTrue(index.isFiled(holder, poolA, RANGE_A));
+        assertEq(index.bucketLength(holder, poolA), 1);
+    }
+
+    //
+    // replace
+    //
+
+    function _replaceAs(address caller, address who, uint256 evicted, uint256 rangeId) internal {
+        vm.prank(caller);
+        index.replace(who, address(hookOne), evicted, rangeId);
+    }
+
+    /// @notice The revival grief: a stranger sends one share into every dead range the fund still has filed. Every
+    ///         entry then reads live, so the reclaim and {FablesRangeIndex.prune} are both closed, and only
+    ///         {FablesRangeIndex.replace} still gets the fund's new range into the walk.
+    function test_revivedDeadEntriesAreReplacedByTheFund() public {
+        address keeper = makeAddr("keeper");
+        vm.prank(holder);
+        index.setFiler(keeper, true);
+
+        uint256[] memory ids = _fillPoolA(64);
+        for (uint256 i; i < ids.length; ++i) {
+            hookOne.setBalance(holder, ids[i], 0); // every range re-centred away
+        }
+        for (uint256 i; i < ids.length; ++i) {
+            hookOne.setBalance(holder, ids[i], 1); // and one share of each gifted back by a non-consenting address
+        }
+
+        uint256 extra = uint256(keccak256("extra"));
+        _open(hookOne, keyA, extra, holder, 100);
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.BucketFull.selector, holder, poolA));
+        _fileAs(keeper, holder, address(hookOne), extra);
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.EntryStillValid.selector, holder, poolA, ids[9]));
+        index.prune(holder, poolA, _ids(ids[9]));
+
+        vm.expectEmit(address(index));
+        emit FablesRangeIndex.Unfiled(holder, poolA, ids[9]);
+        vm.expectEmit(address(index));
+        emit FablesRangeIndex.Filed(holder, poolA, extra);
+        _replaceAs(keeper, holder, ids[9], extra);
+
+        assertTrue(index.isFiled(holder, poolA, extra), "new range filed");
+        assertFalse(index.isFiled(holder, poolA, ids[9]), "evicted range unfiled, live or not");
+        assertEq(index.bucketLength(holder, poolA), 64);
+        assertEq(index.filedRanges(holder, poolA)[9], extra, "into the evicted slot");
+
+        // The slot map follows: the new entry unfiles cleanly and the bucket stays consistent.
+        vm.prank(holder);
+        index.unfile(holder, poolA, _ids(extra));
+        assertEq(index.bucketLength(holder, poolA), 63);
+        assertEq(index.filedRanges(holder, poolA)[9], ids[63], "last moved into the hole");
+    }
+
+    /// @notice A bucket with room works the same: the new range takes the evicted one's slot.
+    function test_replaceInABucketWithRoom() public {
+        uint256[] memory ids = _fillPoolA(3);
+        uint256 extra = uint256(keccak256("extra"));
+        _open(hookOne, keyA, extra, holder, 1);
+        _replaceAs(holder, holder, ids[1], extra);
+
+        uint256[] memory filed = index.filedRanges(holder, poolA);
+        assertEq(filed.length, 3);
+        assertEq(filed[0], ids[0]);
+        assertEq(filed[1], extra);
+        assertEq(filed[2], ids[2]);
+        assertFalse(index.isFiled(holder, poolA, ids[1]));
+    }
+
+    /// @notice The new range passes the same preimage, hook and holdings checks {file} applies.
+    function test_replaceValidatesTheNewRangeAsFileDoes() public {
+        _fileAs(holder, holder, address(hookOne), RANGE_A);
+
+        uint256 ghost = uint256(keccak256("never deposited into"));
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.UnknownRange.selector, address(hookOne), ghost));
+        _replaceAs(holder, holder, RANGE_A, ghost);
+
+        MockForgedHook forged = new MockForgedHook(keyA, type(uint128).max, -100, 100);
+        vm.prank(holder);
+        vm.expectRevert(
+            abi.encodeWithSelector(FablesRangeIndex.HookMismatch.selector, address(forged), RANGE_B, address(hookOne))
+        );
+        index.replace(holder, address(forged), RANGE_A, RANGE_B);
+
+        uint256 unheld = uint256(keccak256("unheld"));
+        _open(hookOne, keyA, unheld, makeAddr("someone else"), 5);
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.NothingHeld.selector, holder, address(hookOne), unheld));
+        _replaceAs(holder, holder, RANGE_A, unheld);
+
+        // An owed-only range is held, exactly as {file} reads it.
+        uint256 owedOnly = uint256(keccak256("owed only"));
+        hookOne.setRange(owedOnly, keyA, -300, 300, true);
+        _owe(hookOne, owedOnly, holder, 1, 0);
+        _replaceAs(holder, holder, RANGE_A, owedOnly);
+        assertTrue(index.isFiled(holder, poolA, owedOnly));
+    }
+
+    function test_replaceNeedsConsent() public {
+        _fileAs(holder, holder, address(hookOne), RANGE_A);
+        uint256 extra = uint256(keccak256("extra"));
+        _open(hookOne, keyA, extra, holder, 1);
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, holder));
+        _replaceAs(stranger, holder, RANGE_A, extra);
+        assertTrue(index.isFiled(holder, poolA, RANGE_A));
+    }
+
+    /// @notice The evicted range must be filed in the new range's own (holder, pool) bucket.
+    function test_replaceRefusesAnEvictedRangeOutsideTheBucket() public {
+        _fileAs(holder, holder, address(hookOne), RANGE_A);
+        _fileAs(holder, holder, address(hookOne), RANGE_B); // pool B's bucket
+        uint256 extra = uint256(keccak256("extra"));
+        _open(hookOne, keyA, extra, holder, 1);
+
+        uint256 never = uint256(keccak256("never filed"));
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.NotFiled.selector, holder, poolA, never));
+        _replaceAs(holder, holder, never, extra);
+
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.NotFiled.selector, holder, poolA, RANGE_B));
+        _replaceAs(holder, holder, RANGE_B, extra);
+        assertTrue(index.isFiled(holder, poolB, RANGE_B), "the other pool's entry is untouched");
+    }
+
+    function test_replaceRefusesARangeAlreadyFiled() public {
+        uint256[] memory ids = _fillPoolA(2);
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.AlreadyFiled.selector, holder, poolA, ids[1]));
+        _replaceAs(holder, holder, ids[0], ids[1]);
+        vm.expectRevert(abi.encodeWithSelector(FablesRangeIndex.AlreadyFiled.selector, holder, poolA, ids[0]));
+        _replaceAs(holder, holder, ids[0], ids[0]);
+    }
+
     //
     // hookOf
     //
@@ -381,7 +517,25 @@ contract FablesRangeIndexTest is Test {
         _fileAs(holder, holder, address(hookOne), RANGE_A);
         hookOne.setBalanceOfGasBurn(60_000);
         bytes memory call = abi.encodeCall(FablesRangeIndex.prune, (holder, poolA, _ids(RANGE_A)));
-        for (uint256 g = 20_000; g <= 260_000; g += 1_000) {
+        for (uint256 g = 20_000; g <= 400_000; g += 1_000) {
+            (bool ok,) = address(index).call{gas: g}(call);
+            assertFalse(ok, "a prune of a live entry succeeded");
+            assertTrue(index.isFiled(holder, poolA, RANGE_A), "live entry evicted by a gas-starved probe");
+        }
+    }
+
+    /// @notice The same holds for the second read: an owed-only entry, where `balanceOf` answers zero only after
+    ///         spending most of its stipend and `userPosition` is the read that proves it live.
+    /// @dev {FablesRangeIndex.PROBE_FLOOR} is checked once, before both reads, so it must fund both: sized for one,
+    ///      the first read eats the margin and a band of limits starves the second into "dead".
+    function test_pruneCannotStarveTheOwedFeesRead() public {
+        hookOne.setBalance(holder, RANGE_A, 0);
+        _owe(hookOne, RANGE_A, holder, 1, 0);
+        _fileAs(holder, holder, address(hookOne), RANGE_A);
+        hookOne.setBalanceOfGasBurn(60_000);
+        hookOne.setUserPositionGasBurn(70_000);
+        bytes memory call = abi.encodeCall(FablesRangeIndex.prune, (holder, poolA, _ids(RANGE_A)));
+        for (uint256 g = 20_000; g <= 400_000; g += 1_000) {
             (bool ok,) = address(index).call{gas: g}(call);
             assertFalse(ok, "a prune of a live entry succeeded");
             assertTrue(index.isFiled(holder, poolA, RANGE_A), "live entry evicted by a gas-starved probe");

@@ -11,6 +11,7 @@ import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4Pos
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {IPoolKeyRegistry} from "src/balances/MetaBalanceAdapters/uniswap/v4/IPoolKeyRegistry.sol";
 import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
+import {SickleHeldPositions} from "src/balances/MetaBalanceAdapters/vfat/SickleHeldPositions.sol";
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
 import {LiquidityAmounts} from "src/balances/MetaBalanceAdapters/uniswap/lib/LiquidityAmounts.sol";
 import {FixedPoint128} from "src/balances/MetaBalanceAdapters/uniswap/lib/FixedPoint128.sol";
@@ -36,10 +37,12 @@ import {MockSickle, MockSickleFactory} from "test/balances/MetaBalanceAdapters/v
 /// @notice An index-shaped contract reporting a chosen storage generation, for the constructor's version check.
 contract IndexVersionStub {
     address public immutable POSITION_MANAGER;
+    address public immutable SICKLE_FACTORY;
     uint256 public immutable INDEX_VERSION;
 
-    constructor(address positionManager, uint256 version) {
+    constructor(address positionManager, address sickleFactory, uint256 version) {
         POSITION_MANAGER = positionManager;
+        SICKLE_FACTORY = sickleFactory;
         INDEX_VERSION = version;
     }
 }
@@ -374,6 +377,28 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
         assertEq(_sum(_positions(fund, poolA, address(0))), _sum(before), "dismissal does not touch valuation");
     }
 
+    /// @notice The round-2 coverage bug: a dismissed gift later leaves the Sickle, nobody calls `undismiss`, and a
+    ///         re-centre mints a position nobody files. A stored dismissal count would still offset the gift and read
+    ///         complete; counting only dismissed ids still held shows the unfiled position as the gap it is.
+    function test_staleDismissalCannotHideALaterUnfiledPosition() public {
+        (address fund, address fundSickle) = _fund("stale dismissal");
+        _govern(poolA);
+        _mintAndSeed(fundSickle, 9000, keyA, LIQ_A); // R, the fund's position
+        _file(fund, fundSickle, _ids1(9000));
+        _mintAndSeed(fundSickle, 9001, keyA, 1); // G, a gift
+        vm.prank(fund);
+        index.dismiss(fundSickle, _ids1(9001));
+        _assertCoverage(fund, 1, 2, 1);
+
+        posm.transfer(fundSickle, stranger, 9001); // G leaves; nobody undismisses it
+        _mintAndSeed(fundSickle, 9002, keyA, LIQ_A); // R2, a re-centre nobody filed
+
+        assertEq(index.dismissedIds(fundSickle).length, 1, "the stale dismissal is still listed");
+        _assertCoverage(fund, 1, 2, 0);
+        (uint256 v, uint256 h, uint256 d) = meta.coverage(fund);
+        assertLt(v + d, h, "the unfiled re-centre reads as a gap");
+    }
+
     //
     // Hook gate
     //
@@ -598,6 +623,26 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
         assertEq(none.length, 0, "a filter matching neither currency yields nothing");
     }
 
+    /// @notice A filter naming neither currency returns before the per-position work: every matched position shares
+    ///         the first one's PoolKey, so the rest of the walk could only ever emit nothing. Measured on these
+    ///         mocks, slots cold, 16 filed positions: 1,165,503 with a matching filter against 177,308 with a
+    ///         missing one. A walk that continued past the first match would cost about as much as the match.
+    function test_filterMatchingNeitherCurrencyStopsTheWalk() public {
+        (address fund, address fundSickle) = _fund("filter fast path");
+        PoolKey memory key = PoolKey(address(usdg), address(metaToken), 100, 1, address(0));
+        bytes32 poolId = keccak256(abi.encode(key));
+        _fileSpread(fund, fundSickle, key, 7500, 16, 0);
+
+        (uint256 matchGas, uint256 matchRows) = _coldReadFiltered(fund, fundSickle, poolId, address(usdg));
+        (uint256 missGas, uint256 missRows) = _coldReadFiltered(fund, fundSickle, poolId, address(unregistered));
+        emit log_named_uint("cold gas, 16 positions, filter matching currency0", matchGas);
+        emit log_named_uint("cold gas, 16 positions, filter matching neither", missGas);
+        assertEq(matchRows, 16 * 2, "principal + fees in currency0 per position");
+        assertEq(missRows, 0);
+        assertLt(missGas * 4, matchGas, "the miss stops after the first matched position");
+        assertLt(missGas, 250_000, "about one position's work, not sixteen");
+    }
+
     /// @notice Both currencies registered or the position is dropped whole: a half-priced LP understates the NAV.
     function test_unregisteredCurrencyDropsThePosition() public view {
         assertEq(_positions(safe, poolC, address(0)).length, 0, "currency1 is not registered");
@@ -678,6 +723,13 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
     ///      (forge 1.7.1; see `test/nav/AdapterLabelOverrides.t.sol`), so the figure omits ~2,500 per cold account
     ///      (eight here) and is a floor by about 20k.
     function _coldRead(address fund, address fundSickle, bytes32 poolId) internal returns (uint256 used, uint256 rows) {
+        return _coldReadFiltered(fund, fundSickle, poolId, address(0));
+    }
+
+    function _coldReadFiltered(address fund, address fundSickle, bytes32 poolId, address assetFilter)
+        internal
+        returns (uint256 used, uint256 rows)
+    {
         bytes32[] memory ins = _one(poolId);
         vm.cool(address(meta));
         vm.cool(address(posm));
@@ -687,7 +739,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
         vm.cool(address(factory));
         vm.cool(fundSickle);
         uint256 start = gasleft();
-        INAVCalculator.PositionBalance[] memory p = meta.getAdapterPositionsForInstances(fund, ins, address(0));
+        INAVCalculator.PositionBalance[] memory p = meta.getAdapterPositionsForInstances(fund, ins, assetFilter);
         used = start - gasleft();
         rows = p.length;
     }
@@ -823,14 +875,24 @@ contract UniswapV4SicklePoolsMetaBalanceAdapterTest is Test {
         );
     }
 
-    /// @notice A v1 (open-filing) index, or one bound to another PositionManager, is refused at deploy.
+    /// @notice A v1 (open-filing) index, one consenting through another Sickle factory, or one bound to another
+    ///         PositionManager is refused at deploy.
     function test_constructorRejectsAnIncompatibleIndex() public {
-        address v1 = address(new IndexVersionStub(address(posm), 1));
-        vm.expectRevert(
-            abi.encodeWithSelector(UniswapV4SicklePoolsMetaBalanceAdapter.UnsupportedIndexVersion.selector, 1)
-        );
+        address v1 = address(new IndexVersionStub(address(posm), address(factory), 1));
+        vm.expectRevert(abi.encodeWithSelector(SickleHeldPositions.UnsupportedIndexVersion.selector, 1));
         new UniswapV4SicklePoolsMetaBalanceAdapter(
             address(posm), address(poolManager), v1, address(nav), address(factory)
+        );
+
+        MockSickleFactory otherFactory = new MockSickleFactory();
+        address otherBinding = address(new V4PositionIndex(address(posm), address(otherFactory)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                SickleHeldPositions.IndexSickleFactoryMismatch.selector, address(otherFactory), address(factory)
+            )
+        );
+        new UniswapV4SicklePoolsMetaBalanceAdapter(
+            address(posm), address(poolManager), otherBinding, address(nav), address(factory)
         );
 
         MockV4PositionManager otherPosm = new MockV4PositionManager();

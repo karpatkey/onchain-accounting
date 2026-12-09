@@ -135,6 +135,7 @@ import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
 import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
+import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
@@ -574,9 +575,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         // bits — which every pool id has by construction.
         i += _assertAdvertisedId(
             nav,
-            new UniswapV4SicklePoolsMetaBalanceAdapter(
-                stub, stub, address(new V4PositionIndex(stub, address(0))), n, stub
-            ),
+            new UniswapV4SicklePoolsMetaBalanceAdapter(stub, stub, address(new V4PositionIndex(stub, stub)), n, stub),
             RAW_COORD,
             abi.encode(RAW_COORD),
             "UniswapV4SicklePools"
@@ -585,7 +584,8 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         // the V4 adapter on one NAV — but its positionId is still the raw pool id, recovered from the registered
         // PoolKey. Advertising the coordinate here would name an id no row ever carries.
         {
-            FablesSickleRangesMetaBalanceAdapter fables = new FablesSickleRangesMetaBalanceAdapter(stub, stub, stub, n);
+            FablesSickleRangesMetaBalanceAdapter fables =
+                new FablesSickleRangesMetaBalanceAdapter(stub, address(new FablesRangeIndex(stub)), stub, n);
             PoolKey[] memory keys = new PoolKey[](1);
             keys[0] =
                 PoolKey({currency0: address(0), currency1: coordStub, fee: 8_388_608, tickSpacing: 10, hooks: stub});
@@ -629,7 +629,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         // as `UniswapV3PoolsMetaBalanceAdapter`, because WHO holds the NFT is not part of a position's identity
         // (ADR 0026).
         i += _assertAdvertisesCoordinate(
-            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, address(0))), n, stub),
+            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, stub)), n, stub),
             "UniswapV3SicklePools"
         );
 

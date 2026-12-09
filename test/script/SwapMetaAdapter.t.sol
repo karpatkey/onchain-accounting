@@ -11,7 +11,7 @@ import {IPoolKeyRegistry} from "src/balances/MetaBalanceAdapters/uniswap/v4/IPoo
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 
 /// @dev The slice of NAVCalculator `SwapMetaAdapter` drives: registration flags and per-adapter instance sets.
-contract MockSwapNav {
+contract MockSwapNAV {
     mapping(address => bool) public isAdapterRegistered;
     mapping(address => bytes32[]) internal _sets;
 
@@ -134,7 +134,7 @@ contract SwapMetaAdapterTest is Test {
     address internal constant USDG = address(0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168);
     address internal constant WETH = address(0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2);
 
-    MockSwapNav internal nav;
+    MockSwapNAV internal nav;
     SwapMetaAdapterHarness internal script;
     PoolKey internal keyA;
     PoolKey internal keyB;
@@ -142,8 +142,8 @@ contract SwapMetaAdapterTest is Test {
     function setUp() public {
         vm.chainId(1);
         address navAddr = ConfigReader.readDeployedAddress(vm, 1, "NAVCalculatorProxy");
-        deployCodeTo("SwapMetaAdapter.t.sol:MockSwapNav", navAddr);
-        nav = MockSwapNav(navAddr);
+        deployCodeTo("SwapMetaAdapter.t.sol:MockSwapNAV", navAddr);
+        nav = MockSwapNAV(navAddr);
         script = new SwapMetaAdapterHarness();
 
         keyA = PoolKey({currency0: address(0), currency1: USDG, fee: 500, tickSpacing: 10, hooks: address(0)});

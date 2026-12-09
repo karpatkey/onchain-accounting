@@ -280,7 +280,7 @@ contract V4PositionIndexTest is Test {
     //
 
     /// @notice A gifted id is dismissed by the Safe, cannot be dismissed or undismissed by a stranger while the Sickle
-    ///         holds it, and its dismissal becomes permissionlessly removable once it has left.
+    ///         holds it, stops counting once it has left, and its dismissal becomes permissionlessly removable then.
     function test_dismissAGift() public {
         posm.mint(sickle, 77, keyA, -60, 60, 1); // the gift
 
@@ -290,7 +290,7 @@ contract V4PositionIndexTest is Test {
 
         vm.prank(safe);
         index.dismiss(sickle, _ids(77));
-        assertEq(index.dismissedCount(sickle), 1);
+        assertEq(index.heldDismissedCount(sickle), 1);
         (, bool filed, bool dismissed) = index.entryOf(sickle, 77);
         assertFalse(filed);
         assertTrue(dismissed);
@@ -300,8 +300,9 @@ contract V4PositionIndexTest is Test {
         index.undismiss(sickle, _ids(77));
 
         posm.transfer(sickle, stranger, 77);
+        assertEq(index.heldDismissedCount(sickle), 0, "a stale dismissal cannot mask a later real gap");
         vm.prank(stranger);
         index.undismiss(sickle, _ids(77));
-        assertEq(index.dismissedCount(sickle), 0, "a stale dismissal cannot mask a later real gap");
+        assertEq(index.dismissedIds(sickle).length, 0);
     }
 }

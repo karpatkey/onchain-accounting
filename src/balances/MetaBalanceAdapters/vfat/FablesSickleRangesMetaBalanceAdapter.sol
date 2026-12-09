@@ -24,6 +24,7 @@ import {
     FablesUserPosition
 } from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
 import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
+import {FablesLiveness} from "src/balances/MetaBalanceAdapters/fables/FablesLiveness.sol";
 
 /// @title Fables Sickle Ranges Meta Balance Adapter
 /// @author KPK
@@ -169,6 +170,10 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     {
         AddressCheckLib.requireContract(poolManager_, "PoolManager");
         AddressCheckLib.requireContract(rangeIndex_, "FablesRangeIndex");
+        _requireIndexBinding(rangeIndex_);
+        // The NFT indexes share the version and the factory; this Fables-only getter reverts on them (no fallback),
+        // so an NFT index recorded under the Fables name cannot be pinned here.
+        FablesRangeIndex(rangeIndex_).hookOf(bytes32(0));
         POOL_MANAGER = IExtsload(poolManager_);
         RANGE_INDEX = FablesRangeIndex(rangeIndex_);
     }
@@ -216,8 +221,14 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ///      What this DOES catch is everything between filing and valuation: an unregistered currency, the shared
     ///      {INSTANCE_BUDGET} cutting a bucket short, an unregistered PoolKey, a read that fails.
     ///
-    /// @return valued Positions that passed every valuation gate ({instanceValued}, summed).
-    /// @return filedLive Filed entries, over both holders' whole buckets, still holding shares or owed fees.
+    ///      A VIEW that never reverts on one bad instance: an instance whose valuation reverts (a misbehaving hook,
+    ///      {ClaimFeeReadGasExhausted}, `InstanceBudgetOverrun`) counts as zero in `valued`, exactly as the NAV read
+    ///      drops it, while its filed entries still count in `filedLive`, so it shows as a gap rather than taking
+    ///      the answer for every other instance down with it.
+    ///
+    /// @return valued Positions that passed every valuation gate ({instanceValued}, summed); an instance whose
+    ///         valuation reverts counts as zero.
+    /// @return filedLive Filed entries, over both holders' whole buckets, not proven empty (see {_liveCount}).
     /// @return unkeyed Governed instances with no registered PoolKey; each values nothing.
     function coverage(address account) external view returns (uint256 valued, uint256 filedLive, uint256 unkeyed) {
         bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
@@ -228,8 +239,11 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
                 ++unkeyed;
                 continue;
             }
-            // A fresh frame per instance, so memory does not accumulate across the fan-out.
-            valued += this.instanceValued(account, instances[i]);
+            // A fresh frame per instance keeps memory linear in the instance count, and an instance the valuation
+            // drops (its frame reverts) counts as unvalued here exactly as it is there.
+            try this.instanceValued(account, instances[i]) returns (uint256 v) {
+                valued += v;
+            } catch {}
             bytes32 poolId = keccak256(abi.encode(key));
             filedLive += _liveCount(account, key.hooks, poolId);
             if (sickle != address(0)) filedLive += _liveCount(sickle, key.hooks, poolId);
@@ -659,17 +673,15 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         return word == 1;
     }
 
-    /// @dev Entries in (`holder`, `poolId`)'s whole bucket (at most `RANGE_INDEX.MAX_BUCKET`) that still hold shares
-    ///      or owed fees — the liveness rule {FablesRangeIndex.prune} applies.
+    /// @dev Entries in (`holder`, `poolId`)'s whole bucket (at most `RANGE_INDEX.MAX_BUCKET`) not proven empty: the
+    ///      index's own liveness rule ({FablesLiveness}), counted FAIL-CLOSED. An entry whose reads do not answer
+    ///      counts as live, because a read failure that shrank this denominator would hide the very gap {coverage}
+    ///      exists to show. Bounded fail-open probes, so a hostile reply cannot revert the view.
     function _liveCount(address holder, address hook, bytes32 poolId) private view returns (uint256 live) {
         uint256[] memory ids = RANGE_INDEX.filedRanges(holder, poolId);
         for (uint256 i; i < ids.length; ++i) {
-            if (IFablesHook(hook).balanceOf(holder, ids[i]) != 0) {
-                ++live;
-                continue;
-            }
-            FablesUserPosition memory pos = IFablesHook(hook).userPosition(ids[i], holder);
-            if (pos.owed0 != 0 || pos.owed1 != 0) ++live;
+            (bool answered, bool isLive) = FablesLiveness.read(hook, holder, ids[i]);
+            if (isLive || !answered) ++live;
         }
     }
 
@@ -726,8 +738,10 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         return k + 1;
     }
 
-    /// @dev Stores the RAW key under the instance its own hash maps to; write-once.
+    /// @dev Stores the RAW key under the instance its own hash maps to; write-once. A key with `currency1 == 0` cannot
+    ///      name a real pool (and would read as unregistered anyway), so it is skipped rather than recorded.
     function _record(PoolKey memory key) private {
+        if (key.currency1 == address(0)) return;
         bytes32 poolId = keccak256(abi.encode(key));
         bytes32 instance = instanceOf(poolId);
         if (_keys[instance].currency1 != address(0)) return;

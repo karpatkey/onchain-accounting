@@ -176,13 +176,13 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
         assertEq(price, expected, "the NAV's 7-day cap, not this wrapper, retires the mark");
     }
 
-    /// @dev A corporate-action pause on the live token is a REFUSAL (price 0), not a flagged price the NAV would keep
-    ///      using. The flag is mocked because it reads `false` at this block.
-    function test_oraclePaused_isRefusedOnTheLiveToken() public {
+    /// @dev A corporate-action pause on the live token FLAGS the print and keeps it: price 0 would also erase equity
+    ///      debt legs (docstring 5). The flag is mocked because it reads `false` at this block.
+    function test_oraclePaused_isFlaggedOnTheLiveToken() public {
         vm.mockCall(SPY_TOKEN, abi.encodeWithSignature("oraclePaused()"), abi.encode(true));
         (uint256 price, bool stale) = feed.getLatestPrice();
         assertTrue(stale, "paused");
-        assertEq(price, 0, "refused");
+        assertEq(price, 78_005_783_409, "the print is kept, flagged");
 
         (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
         assertEq(answer, 0, "latestRoundData zeroes the answer while stale");

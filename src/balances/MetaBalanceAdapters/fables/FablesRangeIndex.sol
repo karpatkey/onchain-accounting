@@ -4,6 +4,7 @@ pragma solidity ^0.8;
 import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {IFablesHook, FablesUserPosition} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
+import {FablesLiveness} from "src/balances/MetaBalanceAdapters/fables/FablesLiveness.sol";
 import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
 
 /// @title FablesRangeIndex
@@ -25,8 +26,11 @@ import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderF
 ///
 /// @dev **BUCKETS ARE PER (HOLDER, POOL) AND CAPPED AT {MAX_BUCKET}.** The adapter walks one bucket per governed
 ///      pool, so the cap bounds the walk and a busy pool cannot crowd out another on the same hook. A full bucket is
-///      not a dead end: {file} reclaims the first dead entry (no shares and nothing owed) before refusing with
-///      {BucketFull}, because every vfat re-centre leaves one behind.
+///      not a dead end. {file} reclaims the first dead entry (no shares and nothing owed) before refusing with
+///      {BucketFull}, because every vfat re-centre leaves one behind. That reclaim cannot be relied on: a rangeId is
+///      a fixed (pool, ticks) coordinate and ERC-6909 shares are transferable, so anyone can send one share into each
+///      dead range the holder still has filed and make every one of them read live again. {replace} is the path
+///      that always works, because the fund names what to drop instead of the index inferring it from liveness.
 ///
 /// @dev **AN ENTRY IS LIVE WHILE THE HOLDER HAS SHARES OR FEES OWED.** A full withdraw zeroes the balance but can
 ///      leave `owed0/owed1` behind until `claimFees`; those fees are the holder's money, so {file} accepts such a
@@ -40,17 +44,15 @@ import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderF
 ///      The v1 index (one list per holder, open filing) is not readable through this interface; {INDEX_VERSION} lets
 ///      a deploy script refuse it.
 contract FablesRangeIndex is HolderFilingConsent {
-    /// @notice Storage/semantics generation; v1 had open filing and one unbounded list per holder.
-    uint256 public constant INDEX_VERSION = 2;
-
     /// @notice Most ranges one (holder, pool) bucket holds — the bound on the adapter's per-pool walk.
     uint256 public constant MAX_BUCKET = 64;
 
-    /// @notice Gas a fail-open liveness read must be able to forward in full.
+    /// @notice Gas both fail-open liveness reads must be able to forward in full, checked once before them.
     /// @dev A permissionless {prune} reads a failed probe as "dead". If the caller could pick a gas limit that starves
-    ///      the probe, an out-of-gas would read as dead and evict a live entry, so the probe refuses to run unless the
-    ///      whole {StaticCallLib.PROBE_GAS} stipend can be forwarded (63/64 rule, plus the cold-account surcharge).
-    uint256 internal constant PROBE_FLOOR = StaticCallLib.PROBE_GAS + StaticCallLib.PROBE_GAS / 63 + 5000;
+    ///      a probe, an out-of-gas would read as dead and evict a live entry, so the reads refuse to run unless both
+    ///      whole {StaticCallLib.PROBE_GAS} stipends can be forwarded (63/64 rule, plus the cold-account surcharge
+    ///      and calldata encoding, per read).
+    uint256 internal constant PROBE_FLOOR = 2 * (StaticCallLib.PROBE_GAS + StaticCallLib.PROBE_GAS / 63 + 5000);
 
     /// @notice Pool id → the hook that pool's PoolKey names. Written once, by the first {file} into that pool.
     mapping(bytes32 poolId => address) public hookOf;
@@ -74,6 +76,8 @@ contract FablesRangeIndex is HolderFilingConsent {
     /// @notice The bucket is at {MAX_BUCKET} and every entry in it is still live.
     error BucketFull(address holder, bytes32 poolId);
     error NotFiled(address holder, bytes32 poolId, uint256 rangeId);
+    /// @notice {replace} named a range already filed in the bucket.
+    error AlreadyFiled(address holder, bytes32 poolId, uint256 rangeId);
     /// @notice The holder still has shares or owed fees in the range; pruning only removes dead entries.
     error EntryStillValid(address holder, bytes32 poolId, uint256 rangeId);
     /// @notice Too little gas left to forward a full liveness probe; retry with more.
@@ -95,22 +99,8 @@ contract FablesRangeIndex is HolderFilingConsent {
         uint256 n = rangeIds.length;
         for (uint256 i; i < n; ++i) {
             uint256 id = rangeIds[i];
-            (PoolKey memory key,,, bool set) = IFablesHook(hook).rangeKey(id);
-            if (!set) revert UnknownRange(hook, id);
-            if (key.hooks != hook) revert HookMismatch(hook, id, key.hooks);
-            bytes32 poolId = keccak256(abi.encode(key));
-            if (_slotOf[holder][poolId][id] != 0) continue;
-
-            if (IFablesHook(hook).balanceOf(holder, id) == 0) {
-                FablesUserPosition memory pos = IFablesHook(hook).userPosition(id, holder);
-                if (pos.owed0 == 0 && pos.owed1 == 0) revert NothingHeld(holder, hook, id);
-            }
-
-            // `poolId` commits to `key.hooks == hook`, so a recorded hook can only ever equal this one.
-            if (hookOf[poolId] == address(0)) {
-                hookOf[poolId] = hook;
-                emit HookRecorded(poolId, hook);
-            }
+            (bytes32 poolId, bool filed) = _attest(holder, hook, id);
+            if (filed) continue;
 
             uint256[] storage list = _buckets[holder][poolId];
             uint256 len = list.length;
@@ -128,6 +118,32 @@ contract FablesRangeIndex is HolderFilingConsent {
             }
             emit Filed(holder, poolId, id);
         }
+    }
+
+    /// @notice Swap filed range `evicted` for `rangeId` in its slot, whatever `evicted`'s liveness. Consent-gated.
+    /// @dev Exists because liveness is not the holder's to control for ERC-6909: a stranger can send one share into
+    ///      each dead range still filed, after which {prune} refuses them and {file}'s reclaim skips them, and a full
+    ///      bucket then refuses the fund's new range with {BucketFull}. The fund can always name what to drop, so
+    ///      this works on a full bucket or not. {file}'s dead-entry reclaim stays as the convenience path.
+    ///
+    ///      `rangeId` is validated exactly as {file} validates it. `evicted` must be filed in the SAME
+    ///      (`holder`, pool) bucket as `rangeId` ({NotFiled} otherwise), and `rangeId` must not be ({AlreadyFiled}).
+    /// @param holder The address holding the shares — for a deployed portfolio, the Sickle.
+    /// @param hook The Fables hook `rangeId` lives on.
+    /// @param evicted The filed range to drop.
+    /// @param rangeId The range to file in its place.
+    function replace(address holder, address hook, uint256 evicted, uint256 rangeId) external {
+        _requireConsent(holder);
+        (bytes32 poolId, bool filed) = _attest(holder, hook, rangeId);
+        if (filed) revert AlreadyFiled(holder, poolId, rangeId);
+        uint256 slot = _slotOf[holder][poolId][evicted];
+        if (slot == 0) revert NotFiled(holder, poolId, evicted);
+
+        delete _slotOf[holder][poolId][evicted];
+        _buckets[holder][poolId][slot - 1] = rangeId;
+        _slotOf[holder][poolId][rangeId] = slot;
+        emit Unfiled(holder, poolId, evicted);
+        emit Filed(holder, poolId, rangeId);
     }
 
     /// @notice Remove filed ranges from `holder`'s `poolId` bucket, live or not. Consent-gated.
@@ -196,35 +212,34 @@ contract FablesRangeIndex is HolderFilingConsent {
         delete _slotOf[holder][poolId][rangeId];
     }
 
-    /// @dev True while `holder` has shares or owed fees in the range. Fail-open: a read that fails or answers short
-    ///      counts as zero. Each read is a bounded staticcall into a fixed output window, so a hostile reply can
-    ///      neither burn more than {StaticCallLib.PROBE_GAS} nor make this frame copy its returndata.
-    function _isLive(address hook, address holder, uint256 rangeId) private view returns (bool) {
-        _requireProbeGas();
-        (,, uint256 balance) = StaticCallLib.probeWord(hook, abi.encodeCall(IFablesHook.balanceOf, (holder, rangeId)));
-        if (balance != 0) return true;
+    /// @dev The bucket `rangeId` belongs in, attested by the hook's own preimage, and whether it is already filed
+    ///      there. A range not yet filed must also be held (shares or owed fees) by `holder`, and records {hookOf} on
+    ///      the pool's first sight; an already-filed one skips both, so re-filing an entry that has since emptied is
+    ///      a no-op rather than a revert.
+    function _attest(address holder, address hook, uint256 rangeId) private returns (bytes32 poolId, bool filed) {
+        (PoolKey memory key,,, bool set) = IFablesHook(hook).rangeKey(rangeId);
+        if (!set) revert UnknownRange(hook, rangeId);
+        if (key.hooks != hook) revert HookMismatch(hook, rangeId, key.hooks);
+        poolId = keccak256(abi.encode(key));
+        if (_slotOf[holder][poolId][rangeId] != 0) return (poolId, true);
 
-        _requireProbeGas();
-        bytes memory data = abi.encodeCall(IFablesHook.userPosition, (rangeId, holder));
-        uint256 gasStipend = StaticCallLib.PROBE_GAS;
-        bool ok;
-        uint256 size;
-        uint256 owed0;
-        uint256 owed1;
-        assembly ("memory-safe") {
-            // Scratch past the free-memory pointer: the reply's first three words (staked, owed0, owed1) only.
-            let out := mload(0x40)
-            ok := staticcall(gasStipend, hook, add(data, 0x20), mload(data), out, 0x60)
-            size := returndatasize()
-            owed0 := mload(add(out, 0x20))
-            owed1 := mload(add(out, 0x40))
+        if (IFablesHook(hook).balanceOf(holder, rangeId) == 0) {
+            FablesUserPosition memory pos = IFablesHook(hook).userPosition(rangeId, holder);
+            if (pos.owed0 == 0 && pos.owed1 == 0) revert NothingHeld(holder, hook, rangeId);
         }
-        // `UserPosition` is nine static words; anything shorter is not one.
-        if (!ok || size < 0x120) return false;
-        return owed0 != 0 || owed1 != 0;
+
+        // `poolId` commits to `key.hooks == hook`, so a recorded hook can only ever equal this one.
+        if (hookOf[poolId] == address(0)) {
+            hookOf[poolId] = hook;
+            emit HookRecorded(poolId, hook);
+        }
     }
 
-    function _requireProbeGas() private view {
+    /// @dev True while `holder` has shares or owed fees in the range ({FablesLiveness}). A read that does not answer
+    ///      counts as dead: prune may only remove what the read path values at nothing, and an unanswering hook is
+    ///      valued at nothing. {PROBE_FLOOR} keeps a caller-chosen gas limit from manufacturing that failure.
+    function _isLive(address hook, address holder, uint256 rangeId) private view returns (bool live) {
         if (gasleft() < PROBE_FLOOR) revert ProbeGasTooLow(gasleft());
+        (, live) = FablesLiveness.read(hook, holder, rangeId);
     }
 }

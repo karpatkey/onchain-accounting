@@ -16,7 +16,7 @@ Identity is the tuple `(chainId, protocolSubId, positionId, balanceAsset.asset, 
 
 ## The matrix — one row per emitted leg
 
-`isLocked` is `false` for every leg except the withdrawal-queue / cooldown legs and the staking-with-cooldown locked-stake legs (Aave SM, Umbrella) called out below; it is omitted from the rows where it is always `false`. Uniform rule: `isLocked = non-withdrawable` (active stake = locked).
+`isLocked` is `false` for every leg except the withdrawal-queue / cooldown legs, the staking-with-cooldown locked-stake legs (Aave SM, Umbrella) and the Fables `Fees` legs while the hook is paused (`claimFees` carries a pause check), all called out below; it is omitted from the rows where it is always `false`. Uniform rule: `isLocked = non-withdrawable` (active stake = locked).
 
 | Adapter | `protocolSubId` slug | `positionId` schema | Leg | `PositionKind` | `isDebt` | `balanceAsset` |
 |---|---|---|---|---|---|---|

@@ -11,6 +11,7 @@ import {NAVCalculator} from "src/nav/NAVCalculator.sol";
 import {IPrices} from "src/prices/IPrices.sol";
 import {UnsafeUpgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
 import {LibraryPins} from "script/utils/LibraryPins.sol";
+import {RobinhoodEquityBinding} from "script/utils/RobinhoodEquityBinding.sol";
 
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/constants.sol";
@@ -24,8 +25,9 @@ import "src/constants.sol";
 /// @dev MEASURED at that block: the `RHSPY / USD` aggregator's last round was pushed at 1,791,570,259 = Friday
 ///      2026-10-09 14:24:19 ET (inside that day's regular session), so the mark is **164,141 s old — 45 h 35 m**.
 ///      That is 1.9x the aggregator's declared 86,400 s cadence and 38 % of the 432,000 s holdover: a raw
-///      `PriceType.Chainlink` registration would already have dropped SPY, and the wrapper still prices it. The whole
-///      contract is that one sentence, so the suite asserts both halves of it against the live chain.
+///      `PriceType.Chainlink` registration would already flag SPY stale (ADR 0029: still valued, but flagged), and the
+///      wrapper still reports it fresh. The whole contract is that one sentence, so the suite asserts both halves of
+///      it against the live chain.
 /// @dev MEASURED at the same block: SPY's token reads `uiMultiplier() == 1001717991187472003`, i.e. **+17.18 bp**.
 ///      That is the number the first build of this wrapper overvalued SPY by when it applied the multiplier a second
 ///      time on top of an answer that already carried it (MEASURED, 2026-09-25: SPY 17.2 bp, SGOV 51 bp, NVDA
@@ -40,6 +42,14 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
     address internal constant SPY_FEED = 0x319724394D3A0e3669269846abE664Cd621f9f6A;
     /// @dev Robinhood's tokenised SPY ERC20 on 4663, 18 decimals.
     address internal constant SPY_TOKEN = 0x117cc2133c37B721F49dE2A7a74833232B3B4C0C;
+
+    /// @dev Robinhood's tokenised META ERC20 on 4663, and its Chainlink aggregator — a `Robinhood META / USD`
+    ///      description, the second of the three measured formats. MEASURED 2026-12-09 at chain head via the public
+    ///      RPC: NAV proxy `0x54EaD2A1…6214` `getPriceFeedAt(META, 0).priceFeed` = `0x70AC1F4d…DeeB`, whose
+    ///      `AGGREGATOR()` is this address. Its existence at {FORK_BLOCK} is INFERRED (META was priced on 4663 by
+    ///      2026-09-25); the public RPC serves no historical state.
+    address internal constant META_TOKEN = 0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35;
+    address internal constant META_FEED = 0x7C38C00C30BEe9378381E7B6135d7283356D71b1;
 
     /// @dev A plain ERC20 carrying NONE of the Robinhood getters, priced by a 24/7 `ETH / USD` feed: the control
     ///      that shows the wrapper degenerates to a passthrough and that the off-hours behaviour above is a property
@@ -157,12 +167,26 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
 
         vm.warp(legUpdatedAt + MAX_HOLDOVER);
         (price, stale) = feed.getLatestPrice();
-        assertTrue(stale, "age == MAX_HOLDOVER is refused: the bound is inclusive");
-        assertEq(price, expected, "and the refused mark is still visible to an operator");
+        assertTrue(stale, "age == MAX_HOLDOVER is stale: the bound is inclusive");
+        assertEq(price, expected, "and the print is kept, flagged: the NAV still values it (ADR 0029)");
 
         vm.warp(legUpdatedAt + 7 days);
-        (, stale) = feed.getLatestPrice();
+        (price, stale) = feed.getLatestPrice();
         assertTrue(stale, "never silently recovers");
+        assertEq(price, expected, "the NAV's 7-day cap, not this wrapper, retires the mark");
+    }
+
+    /// @dev A corporate-action pause on the live token is a REFUSAL (price 0), not a flagged price the NAV would keep
+    ///      using. The flag is mocked because it reads `false` at this block.
+    function test_oraclePaused_isRefusedOnTheLiveToken() public {
+        vm.mockCall(SPY_TOKEN, abi.encodeWithSignature("oraclePaused()"), abi.encode(true));
+        (uint256 price, bool stale) = feed.getLatestPrice();
+        assertTrue(stale, "paused");
+        assertEq(price, 0, "refused");
+
+        (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
+        assertEq(answer, 0, "latestRoundData zeroes the answer while stale");
+        assertEq(updatedAt, 1_791_570_259, "and keeps the real Friday push timestamp");
     }
 
     /// @dev The control: a 24/7 `ETH / USD` feed on the same chain, at the same Sunday block, on a token that
@@ -187,7 +211,8 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
     // latestRoundData / governingFeedFreshness
     // -----------------------------------------------------------------------------------------------------------
 
-    function test_latestRoundData_isTheAggregatorTupleVerbatim() public view {
+    /// @dev At this block the feed is fresh (inside the holdover), so the answer passes through too.
+    function test_latestRoundData_isTheAggregatorTupleVerbatimWhileFresh() public view {
         (uint80 aRound, int256 aAnswer, uint256 aStarted, uint256 aUpdated, uint80 aAnsweredIn) =
             AggregatorV3Interface(SPY_FEED).latestRoundData();
         (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound) =
@@ -198,6 +223,41 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
         assertEq(startedAt, aStarted, "startedAt");
         assertEq(updatedAt, aUpdated, "updatedAt: the NAV's selection input must be the real one");
         assertEq(answeredInRound, aAnsweredIn, "answeredInRound");
+    }
+
+    /// @dev Past the holdover the answer is zeroed ({ICustomPriceFeed}) while `updatedAt` stays the real one.
+    function test_latestRoundData_zeroesTheAnswerPastTheHoldover() public {
+        (,,, uint256 legUpdatedAt,) = AggregatorV3Interface(SPY_FEED).latestRoundData();
+        vm.warp(legUpdatedAt + MAX_HOLDOVER);
+        (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();
+        assertEq(answer, 0, "stale: answer zeroed");
+        assertEq(updatedAt, legUpdatedAt, "the real timestamp");
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // Aggregator <-> token binding (RobinhoodEquityBinding), against live state
+    // -----------------------------------------------------------------------------------------------------------
+
+    /// @dev Validates the measured description and symbol formats against chain: SPY (`RHSPY / USD`) and META
+    ///      (`Robinhood META / USD`), each against its own token's bare-ticker symbol.
+    function test_binding_liveSpyAndMetaPass() public view {
+        RobinhoodEquityBinding.check(SPY_FEED, SPY_TOKEN, "SPY");
+        RobinhoodEquityBinding.check(META_FEED, META_TOKEN, "META");
+    }
+
+    /// @dev A SPY block with META's token: RateFeedGuard passes it (the aggregator is SPY's), this does not.
+    function test_binding_spyAggregatorWithMetaToken_reverts() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                RobinhoodEquityBinding.EquityUnderlyingSymbolMismatch.selector, META_TOKEN, "SPY", "META"
+            )
+        );
+        this.exposedBindingCheck(SPY_FEED, META_TOKEN, "SPY");
+    }
+
+    /// @dev External so `vm.expectRevert` observes the revert of the internal library function.
+    function exposedBindingCheck(address aggregator, address underlying, string memory ticker) external view {
+        RobinhoodEquityBinding.check(aggregator, underlying, ticker);
     }
 
     /// @dev ADR 0020 for a single-leg feed, plus the direction that ADR does not enumerate: across the weekend the
@@ -220,12 +280,12 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
     // Registration on a real NAVCalculator — the ADR 0025 / ADR 0028 coupling, end to end
     // -----------------------------------------------------------------------------------------------------------
 
-    /// @dev The reason the registered heartbeat cannot be the declared 86,400 s, demonstrated rather than argued.
-    ///      Both registrations use the same wrapper, the same asset, the same block; only the NAV-side heartbeat
-    ///      differs. At the declared cadence `_selectFeedCore`'s `block.timestamp - updatedAt >= heartbeat` discards
-    ///      the feed and SPY is unpriceable all weekend; at `requiredRegistrationHeartbeat()` the wrapper's own
-    ///      policy is the binding gate and the book prices.
-    function test_registration_declaredCadenceKillsItAndThePolicyValueDoesNot() public {
+    /// @dev Why the registered heartbeat cannot be the declared 86,400 s, demonstrated rather than argued. Both
+    ///      registrations use the same wrapper, the same asset, the same block; only the NAV-side heartbeat differs.
+    ///      At the declared cadence `_selectFeedCore` stops counting the feed fresh, so the NAV flags SPY stale all
+    ///      weekend — it still VALUES it at the Friday print (ADR 0029), but the holdover policy never reaches the
+    ///      flags; at `requiredRegistrationHeartbeat()` the wrapper's own policy decides when `stale` flips.
+    function test_registration_declaredCadenceFlagsItStaleAndThePolicyValueDoesNot() public {
         NAVCalculator nav = _deployNav();
         address manager = makeAddr("manager");
 
@@ -234,8 +294,9 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
         nav.registerAsset(SPY_TOKEN, address(feed), IPrices.PriceType.Custom, HEARTBEAT);
 
         INAVCalculator.PriceFeedData memory pd = INAVCalculator(address(nav)).getPriceData(SPY_TOKEN);
-        assertTrue(pd.stale, "at the declared cadence the NAV drops SPY every weekend");
-        assertEq(pd.healthyFeedCount, 0, "no feed survives the outer gate");
+        assertTrue(pd.stale, "at the declared cadence the NAV flags SPY stale every weekend");
+        assertEq(pd.healthyFeedCount, 0, "no feed counts as fresh");
+        assertEq(uint256(pd.price), 78_005_783_409, "but SPY is still valued at the Friday print (ADR 0029)");
 
         // (2) ADR 0028's rule: register the holdover the wrapper declares, read off the wrapper itself.
         uint256 required = feed.requiredRegistrationHeartbeat();
@@ -247,7 +308,7 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
         nav.addOrModifyPriceFeed(SPY_TOKEN, address(feed), IPrices.PriceType.Custom, required);
 
         pd = INAVCalculator(address(nav)).getPriceData(SPY_TOKEN);
-        assertFalse(pd.stale, "the holdover policy now reaches the NAV");
+        assertFalse(pd.stale, "the holdover policy now reaches the NAV's flag");
         assertEq(pd.healthyFeedCount, 1);
         assertEq(uint256(pd.price), 78_005_783_409, "SPY prices at Friday's close, as the policy intends");
         assertEq(pd.decimals, 8);

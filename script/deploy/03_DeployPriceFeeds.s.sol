@@ -52,6 +52,7 @@ import {RobinhoodEquity_CustomPriceFeed} from "src/prices/protocols/RobinhoodEqu
 import {ankrETH_CustomPriceFeed} from "../../src/prices/protocols/ankrETH_CustomPriceFeed.sol";
 import {NXM_CustomPriceFeed} from "../../src/prices/protocols/NXM_CustomPriceFeed.sol";
 import {RateFeedGuard} from "../utils/RateFeedGuard.sol";
+import {RobinhoodEquityBinding} from "../utils/RobinhoodEquityBinding.sol";
 
 /// @title DeployPriceFeeds
 /// @notice Deploys custom price feed adapters for NAVCalculator
@@ -70,6 +71,9 @@ contract DeployPriceFeeds is BaseDeployScript {
     /// @dev Raised instead of letting `vm.parseAddress` revert with an opaque cheatcode message, which
     ///      would hide which feed and which key were at fault.
     error InvertedFeedBaseAssetMalformed(string feed, string declared);
+
+    /// @notice Config-key prefix of a Robinhood tokenised-equity feed; the rest of the key is the ticker.
+    string internal constant ROBINHOOD_EQUITY_PREFIX = "RobinhoodEquity_";
 
     function run() public override {
         setUp();
@@ -122,9 +126,15 @@ contract DeployPriceFeeds is BaseDeployScript {
             // wstETH/sUSDe/etc. are onboarded with their custom adapters.
             console2.log("No custom price feeds to deploy on Polygon (Chainlink-only).");
         } else if (currentChainId == 4663) {
-            // Robinhood Chain tokenised-equity price feeds.
+            // Robinhood Chain tokenised-equity price feeds. Every enabled entry's aggregator <-> token binding is
+            // checked BEFORE the broadcast opens, so one bad entry stops the run before anything is constructed or
+            // written to `deployments/4663.json`, instead of after the entries ahead of it have deployed.
+            string[] memory equityFeeds = _enabledRobinhoodEquityFeeds();
+            _assertRobinhoodEquityBindings(equityFeeds);
             vm.startBroadcast();
-            _deployRobinhoodEquityFeeds();
+            for (uint256 i; i < equityFeeds.length; ++i) {
+                _deployRobinhoodEquityFeed(equityFeeds[i]);
+            }
             vm.stopBroadcast();
         } else {
             console2.log("No price feeds configured for chain:", currentChainId);
@@ -868,26 +878,63 @@ contract DeployPriceFeeds is BaseDeployScript {
         }
     }
 
-    /// @notice Deploys every enabled `RobinhoodEquity_<TICKER>` wrapper on this chain.
+    /// @notice Every enabled `RobinhoodEquity_<TICKER>` feed key on this chain.
     /// @dev Enumerated rather than listed one `if` per ticker: there is one wrapper INSTANCE per tokenised equity
     ///      (26 on chain 4663 as of 2026-10-16) and the universe grows with every ticker Robinhood lists, so a
     ///      hand-maintained call list here would be a second place for that set to drift from the config that
     ///      already enumerates it. The key prefix is the dispatch: `RobinhoodEquity_SPY`, `RobinhoodEquity_META`.
-    function _deployRobinhoodEquityFeeds() internal {
+    function _enabledRobinhoodEquityFeeds() internal view returns (string[] memory equityFeeds) {
         string[] memory names = ConfigReader.getEnabledAdapters(vm, currentChainId, "deployPriceFeeds");
+        equityFeeds = new string[](names.length);
+        uint256 n;
         for (uint256 i; i < names.length; ++i) {
-            if (!_startsWithPrefix(names[i], "RobinhoodEquity_")) continue;
+            if (!_startsWithPrefix(names[i], ROBINHOOD_EQUITY_PREFIX)) continue;
             if (!ConfigReader.isPriceFeedEnabled(vm, currentChainId, names[i])) continue;
-            _deployRobinhoodEquityFeed(names[i]);
+            equityFeeds[n++] = names[i];
+        }
+        assembly ("memory-safe") {
+            mstore(equityFeeds, n)
         }
     }
 
+    /// @notice Asserts, for every given entry, that its aggregator and its token are the equity its key names.
+    /// @dev {RateFeedGuard} checks the aggregator's `description()` against a string from the SAME entry, so it cannot
+    ///      see a block cloned from another ticker with only `underlyingAsset` changed; {RobinhoodEquityBinding} ties
+    ///      both addresses to the ticker in the key instead. Covers already-deployed entries too: it is read-only, and
+    ///      a deployed entry that fails it is a live mis-pricing to stop on.
+    function _assertRobinhoodEquityBindings(string[] memory equityFeeds) internal view {
+        uint256 prefixLength = bytes(ROBINHOOD_EQUITY_PREFIX).length;
+        for (uint256 i; i < equityFeeds.length; ++i) {
+            string memory name = equityFeeds[i];
+            bytes memory key = bytes(name);
+            bytes memory ticker = new bytes(key.length - prefixLength);
+            for (uint256 j; j < ticker.length; ++j) {
+                ticker[j] = key[prefixLength + j];
+            }
+            RobinhoodEquityBinding.check(
+                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "equityUsdChainlinkAddress")),
+                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "underlyingAsset")),
+                string(ticker)
+            );
+        }
+        console2.log("Robinhood equity aggregator/token bindings verified:", equityFeeds.length);
+    }
+
     /// @notice Deploys one {RobinhoodEquity_CustomPriceFeed} from its config entry, by feed key.
-    /// @dev Config keys: `equityUsdChainlinkAddress`, `underlyingAsset`, `heartbeat` (the provider's DECLARED cadence, 86,400 s
-    ///      for `us_equities_24/5`) and `maxHoldover` (the ADR 0028 policy, recommended 432,000 s). The NAV-side
-    ///      registered heartbeat must then EQUAL `maxHoldover` — the deployed wrapper reports the value to use as
-    ///      `requiredRegistrationHeartbeat()`, which is what `nav-config` must carry and what a registration guard
-    ///      should compare against.
+    /// @dev Config keys of a `RobinhoodEquity_<TICKER>` entry in `custom-price-feeds/<chainId>.json`:
+    ///      - `equityUsdChainlinkAddress`: the Chainlink PRIMARY proxy, whose `description()` is one of
+    ///        `"RH<TICKER> / USD"`, `"Robinhood <TICKER> / USD"`, `"Robinhood <TICKER>-USD"` ({RobinhoodEquityBinding});
+    ///      - `underlyingAsset`: the tokenised-equity ERC20, whose `symbol()` is exactly `<TICKER>`;
+    ///      - `heartbeat`: the provider's DECLARED cadence, 86,400 s for `us_equities_24/5`;
+    ///      - `maxHoldover`: the ADR 0028 policy, recommended 432,000 s;
+    ///      - `rateFeedGuard`: `{param: "equityUsdChainlinkAddress", description: <the aggregator's exact
+    ///        description()>, minRate1e18, maxRate1e18}`, required by {RateFeedGuard}'s fail-closed scan;
+    ///      - `baseAsset`: `"0x0000000000000000000000000000000000000000"` plus a `$noNavDependencyReason` string,
+    ///        required by preflight (`preflight_config.py` `base_allowlist_findings`) because the contract's
+    ///        `BASE_ASSET` is `address(0)`. Not passed to the constructor.
+    ///      The NAV-side registered heartbeat must then EQUAL `maxHoldover` — the deployed wrapper reports the value to
+    ///      use as `requiredRegistrationHeartbeat()`, which is what `nav-config` must carry and what a registration
+    ///      guard should compare against.
     function _deployRobinhoodEquityFeed(string memory name) internal {
         address deployed = _readAdapterDeployed("priceFeeds", name);
         if (deployed != address(0)) {
@@ -908,7 +955,7 @@ contract DeployPriceFeeds is BaseDeployScript {
     }
 
     /// @dev `bytes`-level prefix test (Solidity has no built-in `startsWith`), so the config key itself carries
-    ///      the dispatch instead of a hand-written call list, which is the thing {_deployRobinhoodEquityFeeds}
+    ///      the dispatch instead of a hand-written call list, which is the thing {_enabledRobinhoodEquityFeeds}
     ///      exists to avoid.
     function _startsWithPrefix(string memory value, string memory prefix) internal pure returns (bool) {
         bytes memory v = bytes(value);

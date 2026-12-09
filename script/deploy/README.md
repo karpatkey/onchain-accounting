@@ -59,7 +59,14 @@ forge script script/deploy/02_DeployProxies.s.sol --chain-id 1 --broadcast --acc
 
 Deploys the custom price-feed adapter contracts only (chain-branched, enabled per `contracts-deployment-config/custom-price-feeds/<chainId>.json`). It does **not** register assets/feeds on `NAVCalculator` — that is a separate EOA step run by the deployer-as-MANAGER via `script/manage/RegisterAssets.s.sol` (first feed per asset through **`AssetKindRegistry.registerAsset`**, which forwards to the NAV and carries the asset's kind and labels; any additional feeds through `addOrModifyPriceFeed` on the NAV directly, so the batch is mixed-target by design).
 
-On chain 4663, each enabled `RobinhoodEquity_<TICKER>` entry is deployed in its own broadcast block. Its oracle field is `equityUsdChainlinkAddress` and must have a matching `rateFeedGuard` block (`param`, exact pair `description`, and plausible `minRate1e18`/`maxRate1e18`); the preflight guard checks pair identity and rate before any broadcast.
+On chain 4663, `03` first checks every enabled `RobinhoodEquity_<TICKER>` entry, then deploys all of them inside **one** broadcast block. Before that block opens, `RobinhoodEquityBinding` requires each entry's token `symbol()` to equal `<TICKER>` (the key suffix) and its aggregator `description()` to be one of `RH<TICKER> / USD`, `Robinhood <TICKER> / USD` or `Robinhood <TICKER>-USD`, so one bad entry stops the run with nothing deployed or written. Each entry in `contracts-deployment-config/custom-price-feeds/4663.json` carries:
+
+- `equityUsdChainlinkAddress` — the Chainlink **primary** proxy for the equity;
+- `underlyingAsset` — the tokenised-equity ERC20;
+- `heartbeat` — the aggregator's declared cadence (86400 for `us_equities_24/5`);
+- `maxHoldover` — the ADR 0028 holdover (432000 recommended); the NAV-side registered heartbeat must equal it;
+- `rateFeedGuard` — `param: "equityUsdChainlinkAddress"`, the aggregator's exact `description`, and plausible `minRate1e18`/`maxRate1e18` (the preflight guard checks pair identity and rate before any broadcast);
+- `"baseAsset": "0x0000000000000000000000000000000000000000"` plus a `$noNavDependencyReason` string — required by preflight (`preflight_config.py`, `base_allowlist_findings`) because the contract's `BASE_ASSET` is `address(0)`; not passed to the constructor.
 
 ## 04_DeployBalanceAdapters.s.sol
 

@@ -39,7 +39,7 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///      and multiplied the answer by `uiMultiplier` again, so the NAV overvalued every token with a non-unit
 ///      multiplier — MEASURED on 2026-09-25: SGOV by 51 bp, SPY by 17.2 bp, NVDA by 7.8 bp. This build returns the
 ///      answer as published. {effectiveMultiplier} stays as information for monitoring and as the input to one
-///      staleness gate (docstring 5); no price is computed from it.
+///      refusal (docstring 5); no price is computed from it.
 ///
 /// @dev **2. THE PENDING MULTIPLIER, INFORMATION ONLY.** A corporate action is staged on the token as
 ///      `newUIMultiplier()` together with `effectiveAt()`. The rule {effectiveMultiplier} reports: when
@@ -50,10 +50,15 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///
 /// @dev **3. WHY THE OFF-HOURS HOLDOVER EXISTS.** The equity aggregators are `us_equities_24/5` feeds with a 24 h
 ///      (86,400 s) publication cadence. They go quiet because the US tape is shut, not because they are broken.
-///      Register such an aggregator RAW (`PriceType.Chainlink`) with the honest heartbeat and the NAV's staleness
-///      gate (`PriceFeedLib._selectFeedCore`: `if (block.timestamp - effectiveTime >= heartbeat) continue;`) drops
-///      the feed for a large part of every night, every weekend and every US holiday — the fund becomes unpriceable
-///      exactly when 25-67 % of these pools' fee income arrives. This is MEASURED, not assumed: walking
+///      Register such an aggregator RAW (`PriceType.Chainlink`) with the honest heartbeat and the NAV stops counting
+///      it FRESH (`PriceFeedLib._selectFeedCore`: fresh only while `age < heartbeat`) for a large part of every
+///      night, every weekend and every US holiday. Under
+///      [ADR 0029](../../../docs/decisions/0029-staleness-flags-never-changes-value.md) the NAV keeps VALUING the
+///      last print — usable-stale until `MAX_STALE_PRICE_AGE` (7 days) — but lists the asset in `stalePriceAssets`
+///      with `healthyFeedCount == 0`, so the stale alarm fires every week, exactly when 25-67 % of these pools' fee
+///      income arrives, and an alarm that fires every weekend is one nobody acts on. (This contract was first
+///      written before ADR 0029, when the same registration DROPPED the feed and valued the asset at 0; corrected
+///      after the PR #353 review.) This is MEASURED, not assumed: walking
 ///      `getRoundData` on the SPY feed shows a legitimate 290,892 s (3.4 day) weekend gap, while the longest
 ///      INTRA-WEEK gap is 86,417 s, i.e. the heartbeat tick itself (MEASURED, before 2026-09-10). A flat 86,400 s
 ///      staleness bound therefore false-positives EVERY weekend. Widening the raw heartbeat instead would work, but
@@ -67,40 +72,56 @@ import {InvalidArgumentsWithContext} from "src/errors.sol";
 ///
 /// @dev **4. THE RISK THIS DESIGN ACCEPTS, STATED PLAINLY.** Between {HEARTBEAT} and {MAX_HOLDOVER} this feed reports
 ///      `stale = false` while returning an answer that is, in the ordinary Chainlink sense, STALE. It is a
-///      STALE-BUT-ACCEPTED mark, and {MAX_HOLDOVER} is the knob that sizes the exposure. The consequence is not
-///      theoretical: **a subscription or a redemption settled off-hours transacts at the last regular- or
-///      extended-hours close, not at a live price.** If the equity gaps overnight — an earnings print, a guidance
-///      cut, an index event — the NAV used for that flow is wrong by the size of the gap and the counterparty
-///      captures the difference. The alternative (refuse to price off-hours) is not neutral either: it blocks the
-///      fund's NAV for most of the week and makes fee accrual unobservable. Neither branch is free. THIS CONTRACT
-///      CHOOSES TO PRICE, and exists so that the choice is a reviewable line of code with a number attached rather
-///      than an emergent property of a heartbeat someone widened once. Operators who do not accept the holdover must
-///      gate flow on session times off-chain; the on-chain feed cannot make that distinction and does not pretend to.
+///      STALE-BUT-UNFLAGGED mark, and {MAX_HOLDOVER} is the knob that sizes how long the mark goes unflagged. It does
+///      NOT bound how long the mark is USED: past {MAX_HOLDOVER} this feed returns the same print with
+///      `stale = true`, and the NAV keeps valuing it, flagged, until `MAX_STALE_PRICE_AGE` (7 days), as it does for
+///      every feed (ADR 0029). The consequence is not theoretical: **a subscription or a redemption settled
+///      off-hours transacts at the last regular- or extended-hours close, not at a live price.** If the equity gaps
+///      overnight — an earnings print, a guidance cut, an index event — the NAV used for that flow is wrong by the
+///      size of the gap and the counterparty captures the difference. The alternative (flag every off-hours mark
+///      stale) is not neutral either: a consumer gating flow on `stale`, as {INAVCalculator} says it must, could not
+///      settle for most of the week, and a flag that fires every weekend buries the one that matters. Neither branch
+///      is free. THIS CONTRACT CHOOSES TO REPORT THE MARK FRESH, and exists so that the choice is a reviewable line
+///      of code with a number attached rather than an emergent property of a heartbeat someone widened once.
+///      Operators who do not accept the holdover must gate flow on session times off-chain; the on-chain feed cannot
+///      make that distinction and does not pretend to.
 ///
-/// @dev **5. WHAT IS NOT HELD OVER.** Four conditions are hard staleness no matter how recent the timestamp: a
-///      non-positive answer, a missing timestamp (`updatedAt == 0`), an effective multiplier of zero, and an active
-///      `oraclePaused()`. The last is the important one — a corporate action (split, ticker change, delisting, halt)
-///      is exactly the event that stops the last print from being a fair mark. `oraclePaused()` lives on the TOKEN,
-///      not on the feed: the call REVERTS on every aggregator and proxy on chain 4663, and read `false` on all 27
-///      equity tokens (MEASURED, 2026-09-10). Robinhood's documentation is explicit that the flag is ADVISORY and NOT
-///      enforced on-chain — a paused oracle can still return a value — so this wrapper honouring it is the only thing
-///      that makes it bite anywhere in the NAV. The zero-multiplier condition survives the 2026-09-25 correction even
-///      though the multiplier no longer enters the price: a token asserting that its own multiplier is zero
-///      CONTRADICTS the aggregator that is supposed to apply it, and refusing to price a contradiction under-reports,
-///      which is the direction this system errs in. (The 4663 build that this port is taken from dropped the check
-///      from its code along with the double-multiply, while keeping it in its prose; the prose was right.)
+/// @dev **5. WHAT IS REFUSED, NOT HELD OVER.** Four conditions return price 0 with `stale = true` no matter how
+///      recent the timestamp: a non-positive answer, a missing timestamp (`updatedAt == 0`), an effective multiplier
+///      of zero, and an active `oraclePaused()` (as do an unreadable aggregator and a `decimals()` that no longer
+///      matches the pinned one). Zero is the point: under ADR 0029 a Custom feed reporting `stale = true` with a
+///      POSITIVE price is still used by the NAV, and price 0 is the only answer that makes the NAV refuse it — the
+///      asset then contributes 0 unless another registered feed prices it. The pause is the important one — a
+///      corporate action (split, ticker change, delisting, halt) is exactly the event that stops the last print from
+///      being a fair mark, and a split carried as a flagged-stale price would over-report by the split ratio for up
+///      to 7 days. The pause and the multiplier are checked BEFORE the holdover age, so an old print on a paused
+///      token is refused too, never carried. `oraclePaused()` lives on the TOKEN, not on the feed: the call REVERTS
+///      on every aggregator and proxy on chain 4663, and read `false` on all 27 equity tokens (MEASURED,
+///      2026-09-10). Robinhood's documentation is explicit that the flag is ADVISORY and NOT enforced on-chain — a
+///      paused oracle can still return a value — so this wrapper refusing on it is the only thing that makes it bite
+///      anywhere in the NAV. The zero-multiplier condition survives the 2026-09-25 correction even though the
+///      multiplier no longer enters the price: a token asserting that its own multiplier is zero CONTRADICTS the
+///      aggregator that is supposed to apply it, and refusing to price a contradiction under-reports, which is the
+///      direction this system errs in. (Corrected after ADR 0029 and the PR #353 review: this build first returned
+///      the print with `stale = true` on these two conditions, which ADR 0029 turns into a value the NAV still
+///      uses, so neither refused anything. The 4663 build this port is taken from dropped the zero-multiplier check
+///      from its code along with the double-multiply, while keeping it in its prose.)
 ///
-/// @dev **6. OPERATIONAL COUPLING THE DEPLOY PATH MUST HONOUR.** {latestRoundData} here is a straight pass-through of
-///      the aggregator's tuple, as {ICustomPriceFeed} requires, because `PriceFeedLib.selectFeed` uses that
-///      `updatedAt` both for the per-feed heartbeat gate and to rank redundant feeds — and `_selectFeedCore` applies
-///      `block.timestamp - updatedAt >= chainlinkHeartbeat` to Custom feeds too. **The heartbeat this feed is
-///      REGISTERED with on the NAV must therefore be {MAX_HOLDOVER}**, or the NAV discards the feed off-hours
-///      regardless of `stale = false` and the holdover policy is dead on arrival. {MAX_HOLDOVER} is the policy; the
-///      registered heartbeat is only the gate that must be wide enough to let the policy speak, and ADR 0028 fixes it
-///      at exactly the policy value so the two gates fire on the same second rather than leaving an unexplained
-///      margin. {requiredRegistrationHeartbeat} and {registrationHeartbeatSatisfiesPolicy} exist so a deploy script
-///      or a monitor can assert that from the wrapper itself instead of from a config file; see their docstrings for
-///      the ADR 0025 tension this resolves.
+/// @dev **6. OPERATIONAL COUPLING THE DEPLOY PATH MUST HONOUR.** {latestRoundData} passes the aggregator's REAL round
+///      and `updatedAt` through (its `answer` is zeroed while this feed reports stale, as {ICustomPriceFeed}
+///      requires), because `PriceFeedLib._readPrimaryFeed` takes that `updatedAt` for the registered-heartbeat test
+///      and to rank redundant feeds, and `_selectFeedCore` counts a Custom feed FRESH only while
+///      `block.timestamp - updatedAt < chainlinkHeartbeat`, whatever the feed's own `stale` says. The registered
+///      heartbeat therefore decides when the NAV's `stale` flips for this asset, not whether the feed is used:
+///      registered at the declared 86,400 s, the NAV still values the held-over mark (ADR 0029) but flags the asset
+///      stale every weekend regardless of `stale = false`, and the holdover policy never reaches the NAV's flags.
+///      **The heartbeat this feed is REGISTERED with on the NAV must therefore be {MAX_HOLDOVER}.** {MAX_HOLDOVER} is
+///      the policy; the registered heartbeat is the second flag that must be wide enough to let the policy speak, and
+///      ADR 0028 fixes it at exactly the policy value so the two flags flip on the same second rather than leaving an
+///      unexplained margin. It must also stay below `MAX_STALE_PRICE_AGE` (7 days), or registration reverts
+///      `HeartbeatNotBelowStaleCap`. {requiredRegistrationHeartbeat} and {registrationHeartbeatSatisfiesPolicy} exist
+///      so a deploy script or a monitor can assert that from the wrapper itself instead of from a config file; see
+///      their docstrings for the ADR 0025 tension this resolves.
 ///
 /// @dev **7. IMMUTABLE, NO ADMIN.** No setter, no owner, no pause. Changing the policy means deploying a new wrapper
 ///      and re-pointing the asset's feed through the NAV's own MANAGER path, where it is visible.
@@ -154,17 +175,18 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     ///      register on the NAV; see docstring 6.
     uint256 public immutable HEARTBEAT;
 
-    /// @notice THE POLICY CONSTANT: the longest age, in seconds, at which the last print is still accepted as the
-    ///         mark. An age at or past this is stale.
+    /// @notice THE POLICY CONSTANT: the longest age, in seconds, at which the last print is still reported as a FRESH
+    ///         mark. An age at or past this is reported stale; the NAV keeps valuing the print, flagged, until
+    ///         `MAX_STALE_PRICE_AGE` (ADR 0029).
     /// @dev Must be >= {HEARTBEAT}; equality means "no holdover at all", i.e. the age gate is a plain heartbeat gate.
     ///      Named, immutable and measured-against per [ADR 0028](../../../docs/decisions/0028-session-gapped-feed-holdover.md);
     ///      432,000 s is the recommended value for `us_equities_24/5` (docstring 3).
-    /// @dev **The comparison is `>=`, not `>`.** `PriceFeedLib._selectFeedCore` refuses a feed at
+    /// @dev **The comparison is `>=`, not `>`.** `PriceFeedLib._selectFeedCore` stops counting a feed fresh at
     ///      `block.timestamp - effectiveTime >= heartbeat`, and every upstream Chainlink wrapper
     ///      ({InvertedChainlinkCustomPriceFeed}, {TwoFeedChainlinkPriceFeed}) uses the same inclusive bound. Matching
-    ///      it is what lets ADR 0028 register the NAV-side heartbeat at exactly {MAX_HOLDOVER} and have both gates
-    ///      fire on the same second; the 4663 build used `>` and would have needed `MAX_HOLDOVER + 1` registered,
-    ///      which is the unexplained one-second margin ADR 0025 exists to abolish.
+    ///      it is what lets ADR 0028 register the NAV-side heartbeat at exactly {MAX_HOLDOVER} and have both stale
+    ///      flags flip on the same second; the 4663 build used `>` and would have needed `MAX_HOLDOVER + 1`
+    ///      registered, which is the unexplained one-second margin ADR 0025 exists to abolish.
     uint256 public immutable MAX_HOLDOVER;
 
     /// @dev Pinned at deployment from `AGGREGATOR.decimals()`. Pinning rather than forwarding is deliberate: the NAV
@@ -199,22 +221,24 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
         _decimals = AggregatorV3Interface(aggregator).decimals();
     }
 
-    /// @notice Reads the aggregator leg and applies the holdover policy plus the four hard-staleness conditions.
+    /// @notice Reads the aggregator leg and applies the holdover policy plus the refusals of docstring 5.
     /// @dev `price = aggregatorAnswer`, in the aggregator's own decimals: the aggregator already publishes the token
     ///      price, multiplier included (docstring 1). Policy, in order:
     ///      - aggregator unreadable, answer <= 0, `updatedAt == 0`, or its live `decimals()` no longer matches the
     ///        pinned one => `(0, true)`; there is no mark, or no known scale for one, to hold over.
-    ///      - age >= {MAX_HOLDOVER} => `(price, true)`; the print is too old to stand in for a live quote.
-    ///      - {effectiveMultiplier} zero, or `oraclePaused()` true on the token => `(price, true)`.
+    ///      - {effectiveMultiplier} zero, or `oraclePaused()` true on the token => `(0, true)`; a refusal, checked
+    ///        BEFORE the age so that a paused token's old print is refused rather than carried.
+    ///      - age >= {MAX_HOLDOVER} => `(price, true)`; the print is too old to report as fresh.
     ///      - otherwise `(price, false)` — INCLUDING the `HEARTBEAT..MAX_HOLDOVER` holdover window, which is the
     ///        accepted risk documented in docstring 4.
     /// @dev A future `updatedAt` is clamped to age 0 rather than treated as an error: the NAV clamps the same way
     ///      (`effectiveTime = updatedAt > block.timestamp ? block.timestamp : updatedAt`), and disagreeing with it
     ///      would only add a second, different opinion about the same clock skew.
-    /// @dev The price is returned ALONGSIDE `stale = true` instead of being zeroed, in every case where a print
-    ///      exists and is merely refused. The NAV ignores the price whenever `stale` is set — `_selectFeedCore` skips
-    ///      the feed — so this costs nothing on the read path and lets an operator see WHAT was rejected, not merely
-    ///      that something was. Only the no-usable-print branches return zero.
+    /// @dev **Past {MAX_HOLDOVER} the price is returned ALONGSIDE `stale = true`, not zeroed**, as {ICustomPriceFeed}
+    ///      requires of a merely stale input: the NAV keeps using it as a usable-stale price — it loses to any fresh
+    ///      redundant feed and stops being used at `MAX_STALE_PRICE_AGE` — and lists the asset in `stalePriceAssets`
+    ///      (ADR 0029). Zero is reserved for the cases where the print must not be used at all, because price 0 is
+    ///      the only answer that makes the NAV refuse a Custom feed.
     /// @dev **The pinned `decimals()` is re-asserted per read**, as {InvertedChainlinkCustomPriceFeed} does with its
     ///      cached feed unit. The 4663 build did not, on the reading that a shrinking `decimals()` under-reports.
     ///      That is only half the hazard: a Chainlink proxy migrating its aggregator from 8 to 10 decimals keeps
@@ -261,14 +285,17 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
         // forge-lint: disable-next-line(unsafe-typecast)
         price = uint256(answer);
 
+        // The two conditions refused however recent the print is (docstring 5). Checked BEFORE the age: past
+        // MAX_HOLDOVER the print is still returned (flagged, and still used by the NAV), so checking these after it
+        // would let a paused token's old print through.
+        if (effectiveMultiplier() == 0 || oraclePaused()) {
+            return (0, true, roundId, answer, startedAt, updatedAt, answeredInRound);
+        }
+
         // Guard against an upstream clock ahead of ours before measuring age, as the NAV itself does.
         uint256 eff = updatedAt > block.timestamp ? block.timestamp : updatedAt;
         if (block.timestamp - eff >= MAX_HOLDOVER) {
-            return (price, true, roundId, answer, startedAt, updatedAt, answeredInRound);
-        }
-
-        // The two conditions that are never held over however recent the print is (docstring 5).
-        if (effectiveMultiplier() == 0 || oraclePaused()) {
+            // Merely old: keep the print and flag it (docstring 4, ADR 0029).
             return (price, true, roundId, answer, startedAt, updatedAt, answeredInRound);
         }
     }
@@ -293,25 +320,27 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     }
 
     /// @inheritdoc ICustomPriceFeed
-    /// @dev Straight pass-through of the single underlying leg, as the interface requires for a one-oracle feed. The
-    ///      NAV uses this `updatedAt` for the registered-heartbeat gate and for freshness ranking among redundant
-    ///      feeds, so it must be the aggregator's REAL timestamp — reporting `block.timestamp` here to slip past the
-    ///      gate during the holdover window would be a lie to the selection logic and would also let this feed
-    ///      outrank a genuinely fresh redundant feed. The gate is instead cleared by registering {MAX_HOLDOVER} as
-    ///      the heartbeat; see docstring 6.
-    /// @dev NOTE the `answer` is the aggregator's own and is passed through UNCHANGED, including when this feed
-    ///      reports stale — unlike {InvertedChainlinkCustomPriceFeed}, which zeroes a stale answer because its answer
-    ///      is DERIVED and a stale derivation is not a round. Here the tuple is the oracle's round, which
-    ///      {ICustomPriceFeed} says to "return directly"; `getLatestPrice()` returns the same number with this
-    ///      contract's staleness policy applied. An unreadable aggregator yields `(0, 0, 0, 0, 0)`, the interface's
-    ///      documented no-trackable-oracle value, rather than propagating the revert.
+    /// @dev The round is the aggregator's: `roundId`, `startedAt`, `updatedAt` and `answeredInRound` pass through
+    ///      unchanged. The NAV uses this `updatedAt` for the registered-heartbeat test and for freshness ranking among
+    ///      redundant feeds, so it must be the aggregator's REAL timestamp — reporting `block.timestamp` here to slip
+    ///      past the heartbeat during the holdover window would be a lie to the selection logic, would let this feed
+    ///      outrank a genuinely fresh redundant feed, and would stop the NAV's 7-day cap from ever aging it. The NAV's
+    ///      flag is instead aligned by registering {MAX_HOLDOVER} as the heartbeat; see docstring 6.
+    /// @dev `answer` is the aggregator's answer while this feed reports fresh and **0 whenever it reports stale**
+    ///      (past {MAX_HOLDOVER}, paused, zero multiplier, or no usable print), as {ICustomPriceFeed} specifies and
+    ///      {InvertedChainlinkCustomPriceFeed} does: a Chainlink-ABI reader that never calls `getLatestPrice()` must
+    ///      not see a paused or over-aged mark as a live answer. The NAV takes only `updatedAt` from here and reads
+    ///      the price, stale or not, from `getLatestPrice()`. An unreadable aggregator yields `(0, 0, 0, 0, 0)`, the
+    ///      interface's documented no-trackable-oracle value, rather than propagating the revert.
     function latestRoundData()
         external
         view
         override
         returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)
     {
-        (,, roundId, answer, startedAt, updatedAt, answeredInRound) = _compute();
+        bool stale;
+        (, stale, roundId, answer, startedAt, updatedAt, answeredInRound) = _compute();
+        if (stale) answer = 0;
     }
 
     /// @inheritdoc ICustomPriceFeed
@@ -325,8 +354,8 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     ///      advisory caveat enumerates the opposite direction (pair fresh, feed stale) and concludes that consumers
     ///      MUST gate on `stale` and never recompute staleness from the pair. That conclusion is what makes this
     ///      direction safe as well: a consumer obeying it sees a *warning* across the weekend and a priced NAV, which
-    ///      is the intended operator experience. A consumer that recomputes from the pair would refuse to price every
-    ///      weekend — the failure ADR 0028 exists to prevent — and is already out of contract.
+    ///      is the intended operator experience. A consumer that recomputes from the pair would flag every weekend
+    ///      stale — the failure ADR 0028 exists to prevent — and is already out of contract.
     function governingFeedFreshness() external view override returns (uint256 updatedAt, uint256 heartbeat) {
         heartbeat = HEARTBEAT;
         try AGGREGATOR.latestRoundData() returns (uint80, int256, uint256, uint256 u, uint80) {
@@ -341,13 +370,14 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     ///      that the equality is asserted somewhere, by something, against a name that means the second thing.
     /// @dev **The ADR 0025 tension, stated so a reviewer can see it.** ADR 0025 requires a registered heartbeat to
     ///      EQUAL the provider's declared cadence, which for these feeds is {HEARTBEAT} (86,400 s). Registering that
-    ///      would make `_selectFeedCore` discard this wrapper every weekend regardless of its `stale` flag
-    ///      (docstring 3, docstring 6), so the registered value has to be {MAX_HOLDOVER} instead. ADR 0028 amends
+    ///      would make the NAV flag this asset stale every weekend regardless of this wrapper's `stale = false` (it
+    ///      would still value it — ADR 0029 — but the holdover would never reach the flags; docstring 3, docstring
+    ///      6), so the registered value has to be {MAX_HOLDOVER} instead. ADR 0028 amends
     ///      0025 for exactly this class — a calendar-gated oracle, whose silence is a closed tape and not a fault —
     ///      by generalising the rule to "the registered heartbeat equals the declared value of whichever gate governs
     ///      the feed", which here is the wrapper's own holdover rather than the provider's cadence. What makes that
     ///      safe is that the false-fresh window ADR 0025 is protecting is still bounded by {MAX_HOLDOVER}: the
-    ///      wrapper's gate fires on the same second as the NAV's, so widening the registration does not widen the
+    ///      wrapper's stale flag flips on the same second as the NAV's, so widening the registration does not widen the
     ///      window. `script/deploy/preflight/declared_heartbeat_guard.py` should source the expected value from this
     ///      selector, so the check becomes `registered == requiredRegistrationHeartbeat()` for this class instead of
     ///      an allowlist entry that no measurement stands behind.
@@ -358,9 +388,9 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @notice Whether `registeredHeartbeat` is the value this wrapper may be registered with.
     /// @dev The deploy-time / monitoring assertion of docstring 6, in one call so a script does not have to encode
     ///      the rule. Equality, not `>=`: anything wider than {MAX_HOLDOVER} re-creates the unexplained margin ADR
-    ///      0025 abolishes, and anything narrower kills the holdover policy.
+    ///      0025 abolishes, and anything narrower flags the asset stale before the policy does.
     /// @param registeredHeartbeat The `priceFeeds[i].heartbeat` the NAV holds, or is about to hold, for this feed.
-    /// @return ok True iff the registration lets this wrapper's policy be the binding gate.
+    /// @return ok True iff the registration makes the NAV's stale flag flip on the same second as this wrapper's.
     function registrationHeartbeatSatisfiesPolicy(uint256 registeredHeartbeat) external view returns (bool ok) {
         return registeredHeartbeat == MAX_HOLDOVER;
     }
@@ -369,7 +399,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @dev `newUIMultiplier()` once `effectiveAt()` has arrived (`effectiveAt != 0 && block.timestamp >=
     ///      effectiveAt`), otherwise `uiMultiplier()`. A token exposing none of these (a plain ERC20 such as WETH)
     ///      yields {MULTIPLIER_SCALE}. Information only since 2026-09-25: no price is computed from it (docstring 1);
-    ///      its one remaining load-bearing use is the zero-multiplier staleness gate (docstring 5).
+    ///      its one remaining load-bearing use is the zero-multiplier refusal (docstring 5).
     /// @dev If the pending value is scheduled but unreadable, the CURRENT multiplier stands: the fallback is
     ///      `uiMultiplier()`, not `1e18`, so a missing or reverting `newUIMultiplier()` cannot silently erase a live
     ///      corporate-action adjustment.
@@ -387,7 +417,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @notice Whether a corporate-action pause is active on the tokenised-equity ERC20.
     /// @dev Probed on the TOKEN: the aggregators and proxies on chain 4663 do not implement `oraclePaused()` and
     ///      revert on the call (MEASURED, 2026-09-10). Absent, reverting or malformed replies read as NOT paused —
-    ///      the probe can only ever ADD staleness, never remove it.
+    ///      the probe can only ever ADD a refusal, never remove one.
     function oraclePaused() public view returns (bool) {
         (bool ok, uint256 value) = _readUint(UNDERLYING_ASSET, ORACLE_PAUSED_SELECTOR);
         return ok && value != 0;
@@ -407,7 +437,7 @@ contract RobinhoodEquity_CustomPriceFeed is ICustomPriceFeed, INavSourcedPriceFe
     /// @dev `hasWord` accepts a reply of 32 bytes OR MORE, where the 4663 build required exactly 32. That is
     ///      {StaticCallLib}'s repo-wide convention and the looser one: an oversized reply from an
     ///      over-ABI-encoding token now yields its first word instead of reading as absent. For `oraclePaused()`
-    ///      that can only add staleness; for the multipliers the first word is the value either way.
+    ///      that can only add a refusal; for the multipliers the first word is the value either way.
     function _readUint(address target, bytes4 selector) private view returns (bool ok, uint256 value) {
         bool hasWord;
         (, hasWord, value) = StaticCallLib.probeWord(target, abi.encodeWithSelector(selector));

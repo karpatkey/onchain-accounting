@@ -304,17 +304,21 @@ amount per token that mirrors the adapter's equity booking with a float referenc
 to 0 is left out of `expected`, since the adapter removes it. It mirrors the adapter's caps and its collateral `subId`,
 spot-less-collateral and negative-rate rules (a short is priced at the signed rate, a long at the rate floored at 0).
 Its settlement-window check refuses an option within 1,800 s plus `MAX_FEED_AGE` (300 s) of expiry, because the
-submit lands after the fetch. Each HTTP request makes up to 4 tries, one curl process each, 120 s per try, with 1, 2
+submit lands after the fetch; it runs before any feed is fetched, as no fetch can cure it. Each HTTP request makes up
+to 4 tries, one curl process each, 120 s per try, with 1, 2
 and 4 s pauses between them; it retries a curl failure and HTTP 408, 429 and 5xx, not another 4xx. A retried
 status's `Retry-After` in seconds (as a 429 or 503 sends) sets the pause instead, up to 15 s; a longer one is raised
 at once, so a request takes at most 525 s. Celestia blocks use the same request retries: a node behind answers HTTP
 500, which is retried, and a 4xx error is reported at once. An error carries the curl exit code or HTTP status and
-the provider's message, never the URL. Feed responses are cached per currency with their arrival time; one older
-than 60 s, or older than a needed expiry that has since passed (it lacks that expiry's settlement item), is refetched
-before valuing. A stale feed item, aged in the cache or while other currencies were fetched, has its currency
-refetched, only the currencies with a stale item, unless it was already stale when its response arrived (more than
-300 s old then): Derive's feed is then stuck, and it is raised at once. A market's feeds are refetched when its
-expiries' items are not within 60 s of its spot. A valuation makes up to 5 fetch rounds. Caps: 8 subaccounts per
+the provider's message, never the URL. Feed responses are cached per currency with their arrival time. At the start
+of each round, a currency is fetched when it is not cached or its cached response lacks the settlement item of a
+needed expiry that has passed (forward timestamp equal to the expiry). A round that ends with such a response is
+followed by a 3 s pause: the expiry passed during it, or Derive has not published the item yet. A stale feed item,
+aged in the cache or while
+other currencies were fetched, has its currency refetched, only the currencies with a stale item, unless it was
+already stale when its response arrived (more than 300 s old then): Derive's feed is then stuck, and it is raised at
+once. A market's feeds are refetched when its expiries' items are not within 60 s of its spot. A valuation makes up
+to 5 fetch rounds. Caps: 8 subaccounts per
 submit; a subaccount record's own span of 32 shares from the one it starts in
 (about 330 options), plus one share for the next record's head; up to 96 shares for a framing previous record, the
 boundary share included; 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas

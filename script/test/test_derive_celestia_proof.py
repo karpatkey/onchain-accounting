@@ -369,12 +369,12 @@ class BuildFeedsTest(unittest.TestCase):
         at_zero["expiries"][0]["rate"]["rate"] = "0"
         self.assertEqual(p.option_value12(long_, f, self.now), p.option_value12(long_, at_zero, self.now))
 
-    def stale(self):
-        return self.as_currency("HYPE", -(p.MAX_FEED_AGE + 1))
+    def stale(self, cur="HYPE"):
+        return self.as_currency(cur, -(p.MAX_FEED_AGE + 1))
 
-    def cache(self, signed, age=p.FEED_CACHE_TTL):
-        """(signed, arrived): the responses as cached `age` s before self.now, by default the longest the cache keeps
-        them. stale()'s items were then fresh, so they aged in the cache."""
+    def cache(self, signed, age=60):
+        """(signed, arrived): the responses as cached `age` s before self.now. stale()'s items were then fresh, so they
+        aged in the cache."""
         return signed, dict.fromkeys(signed, self.now - age)
 
     def test_stale_cached_currency_fetched_again_once(self):
@@ -423,48 +423,32 @@ class BuildFeedsTest(unittest.TestCase):
 
     def test_item_aged_by_a_slow_fetch_fetched_again_once(self):
         # ETH arrives fresh; HYPE's every fetch then outlasts MAX_FEED_AGE, so ETH's items are stale once both are in:
-        # only ETH is fetched again, as fetching HYPE again would age it again.
+        # only ETH is fetched again, as fetching HYPE again would age it again. From an empty cache, and from a stale
+        # one, where ETH aged during its refetch round and so is not reported as stuck.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
                "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
         slow = p.MAX_FEED_AGE + 1
-        t, fetched, sleeps = [self.now], [], []
+        stale = self.cache({"ETH": self.stale("ETH"), "HYPE": self.stale()})
+        for name, cache in (("empty", ({}, {})), ("stale", stale)):
+            t, fetched, sleeps = [self.now], [], []
 
-        def fetch(cur):
-            fetched.append(cur)
-            if cur == "HYPE":
-                t[0] += slow
-            return self.as_currency(cur, t[0] - self.now)
-        feeds, _, now = p.value_fresh([rec], fetch, {}, {}, clock=lambda: t[0], sleep=sleeps.append)
-        self.assertEqual(fetched, ["ETH", "HYPE", "ETH"])
-        self.assertEqual(now, self.now + slow)
-        self.assertEqual([s["timestamp"] for s in feeds["spots"]],
-                         [self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"] + slow] * 2)
-        self.assertEqual(sleeps, [])
-
-    def test_refetched_currency_aged_by_a_slow_fetch_fetched_again(self):
-        # Both cached stale; on their refetch ETH arrives with 13 s old items and HYPE's request takes 301 s. ETH aged
-        # during that round, so it is fetched again, not reported as stuck.
-        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
-               "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
-        cached = {"ETH": self.as_currency("ETH", -(p.MAX_FEED_AGE + 1)), "HYPE": self.stale()}
-        slow = p.MAX_FEED_AGE + 1
-        t, fetched = [self.now], []
-
-        def fetch(cur):
-            fetched.append(cur)
-            if cur == "HYPE":
-                t[0] += slow
-            return self.as_currency(cur, t[0] - self.now)
-        feeds, _, now = p.value_fresh([rec], fetch, *self.cache(cached), clock=lambda: t[0])
-        self.assertEqual(fetched, ["ETH", "HYPE", "ETH"])
-        self.assertEqual(now, self.now + slow)
-        self.assertEqual([s["currency"] for s in feeds["spots"]], ["ETH", "HYPE"])
+            def fetch(cur, t=t, fetched=fetched):
+                fetched.append(cur)
+                if cur == "HYPE":
+                    t[0] += slow
+                return self.as_currency(cur, t[0] - self.now)
+            with self.subTest(name):
+                feeds, _, now = p.value_fresh([rec], fetch, *cache, clock=lambda t=t: t[0], sleep=sleeps.append)
+                self.assertEqual(fetched, ["ETH", "HYPE", "ETH"])
+                self.assertEqual(now, self.now + slow)
+                self.assertEqual([s["timestamp"] for s in feeds["spots"]],
+                                 [self.signed["HYPE"]["spot_data"]["HYPE"]["timestamp"] + slow] * 2)
+                self.assertEqual(sleeps, [])
 
     def test_only_the_stale_currencies_fetched_again(self):
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
                "options": [dict(self.opt(self.LIVE), asset=a) for a in (BTC, ETH, HYPE)]}
-        cached = {"BTC": self.as_currency("BTC", 0), "ETH": self.as_currency("ETH", -(p.MAX_FEED_AGE + 1)),
-                  "HYPE": self.stale()}
+        cached = {"BTC": self.as_currency("BTC", 0), "ETH": self.stale("ETH"), "HYPE": self.stale()}
         fetched, sleeps = [], []
 
         def fetch(cur):
@@ -481,7 +465,7 @@ class BuildFeedsTest(unittest.TestCase):
                "options": [self.opt(self.LIVE), dict(self.opt(self.LIVE), asset=ETH)]}
         oldest = self.now - min(self.signed["HYPE"][kind]["HYPE"][str(self.LIVE)]["timestamp"]
                                 for kind in ("fwd_data", "rate_data", "vol_data"))
-        cached = {"ETH": self.as_currency("ETH", -(p.MAX_FEED_AGE + 1)),
+        cached = {"ETH": self.stale("ETH"),
                   "HYPE": self.as_currency("HYPE", oldest - (p.MAX_FEED_AGE - 1))}
         t, fetched, sleeps = [self.now], [], []
 
@@ -495,50 +479,83 @@ class BuildFeedsTest(unittest.TestCase):
         self.assertEqual([s["currency"] for s in feeds["spots"]], ["ETH", "HYPE"])
         self.assertEqual(sleeps, [])
 
-    def test_cache_older_than_a_passed_expiry_fetched_before_valuing(self):
-        # Cached 10 s before SETTLED expired and valued 30 s after: the spot is fresh, the live rate and vol are stale,
-        # and the cached SETTLED forward predates its settlement item.
+    def test_cached_response_lacking_a_passed_expirys_settlement_item_fetched_again(self):
+        # Valued 30 s after SETTLED from a response with fresh items, cached before, at or after the expiry but before
+        # Derive published its settlement item: the response's SETTLED forward tells, not its arrival time.
         rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
                "options": [self.opt(self.LIVE), self.opt(self.SETTLED)]}
         now = self.SETTLED + 30
-        lag = self.now - self.signed["HYPE"]["rate_data"]["HYPE"][str(self.LIVE)]["timestamp"]
-        cached = self.as_currency("HYPE", now - self.now - (p.MAX_FEED_AGE + 1 - lag))
         fresh = self.as_currency("HYPE", now - self.now)
         fresh["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"] = self.SETTLED
-        fetched = []
+        for arrived in (self.SETTLED - 10, self.SETTLED, self.SETTLED + 5):
+            fetched, sleeps = [], []
+
+            def fetch(cur, fetched=fetched):
+                fetched.append(cur)
+                return fresh
+            cached = self.as_currency("HYPE", arrived - self.now)
+            with self.subTest(arrived=arrived - self.SETTLED):
+                self.assertNotEqual(cached["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"], self.SETTLED)
+                feeds, _, _ = p.value_fresh([rec], fetch, {"HYPE": cached}, {"HYPE": arrived}, clock=lambda: now,
+                                            sleep=sleeps.append)
+                self.assertEqual(fetched, ["HYPE"])
+                self.assertEqual(sleeps, [])
+                self.assertEqual(feeds["expiries"][0]["forward"]["timestamp"], self.SETTLED)
+
+    def test_expiry_passing_during_a_round_fetched_again(self):
+        # ETH's option expires at SETTLED; valuing starts just outside its settlement window. ETH arrives before the
+        # expiry, then HYPE's fetch outlasts the window: ETH's response lacks the settlement item, so ETH is fetched
+        # again before valuing, and Derive has published the item by then.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
+               "options": [dict(self.opt(self.SETTLED), asset=ETH), self.opt(self.LIVE)]}
+        slow = p.SETTLEMENT_WINDOW + p.MAX_FEED_AGE + 50
+        t, fetched, sleeps = [self.SETTLED - p.SETTLEMENT_WINDOW - p.MAX_FEED_AGE], [], []
 
         def fetch(cur):
             fetched.append(cur)
-            return fresh
-        feeds, _, _ = p.value_fresh([rec], fetch, {"HYPE": cached}, {"HYPE": self.SETTLED - 10}, clock=lambda: now)
-        self.assertEqual(fetched, ["HYPE"])
-        self.assertEqual([e["forward"]["expiry"] for e in feeds["expiries"]], [self.SETTLED, self.LIVE])
+            if cur == "HYPE":
+                t[0] += slow
+            out = self.as_currency(cur, t[0] - self.now)
+            if t[0] >= self.SETTLED:
+                out["fwd_data"][cur][str(self.SETTLED)]["timestamp"] = self.SETTLED
+            return out
+        feeds, _, now = p.value_fresh([rec], fetch, {}, {}, clock=lambda: t[0], sleep=sleeps.append)
+        self.assertEqual(fetched, ["ETH", "HYPE", "ETH"])
+        self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE])
+        self.assertEqual(now, self.SETTLED + 50)
+        self.assertEqual((feeds["expiries"][0]["currency"], feeds["expiries"][0]["forward"]["timestamp"]),
+                         ("ETH", self.SETTLED))
 
-    def test_cache_older_than_its_ttl_fetched_before_valuing(self):
-        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.LIVE)]}
-        for age, want in ((p.FEED_CACHE_TTL, []), (p.FEED_CACHE_TTL + 1, ["HYPE"])):
+    def test_unpublished_settlement_item_fetched_again_then_raised(self):
+        unsettled = copy.deepcopy(self.signed["HYPE"])
+        unsettled["fwd_data"]["HYPE"][str(self.SETTLED)]["timestamp"] -= 1
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)], "options": [self.opt(self.SETTLED)]}
+        fetched, sleeps = [], []
+
+        def fetch(cur):
+            fetched.append(cur)
+            return unsettled
+        with self.assertRaisesRegex(p.FeedError, "has not published its settlement item"):
+            p.value_fresh([rec], fetch, {}, {}, clock=lambda: self.now, sleep=sleeps.append)
+        self.assertEqual(fetched, ["HYPE"] * p.FEED_ATTEMPTS)
+        self.assertEqual(sleeps, [p.FEED_RETRY_PAUSE] * (p.FEED_ATTEMPTS - 1))
+
+    def test_settlement_window_reported_without_a_fetch(self):
+        # HYPE's option is inside the settlement window, which no fetch can cure: from a cache with ETH's items
+        # stale, and from an empty one.
+        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
+               "options": [dict(self.opt(self.LIVE), asset=ETH), self.opt(self.now + p.SETTLEMENT_WINDOW)]}
+        for name, cache in (("stale", self.cache({"ETH": self.stale("ETH"), "HYPE": self.signed["HYPE"]})),
+                            ("empty", ({}, {}))):
             fetched = []
 
             def fetch(cur, fetched=fetched):
                 fetched.append(cur)
-                return self.signed["HYPE"]
-            with self.subTest(age=age):
-                p.value_fresh([rec], fetch, *self.cache(dict(self.signed), age), clock=lambda: self.now)
-                self.assertEqual(fetched, want)
-
-    def test_settlement_window_reported_without_a_fetch(self):
-        # ETH's cached items are stale; HYPE's option is inside the settlement window, which no fetch can cure.
-        rec = {"id": 1, "collateral": [(DERIVE_USDC, 10**15, 0)],
-               "options": [dict(self.opt(self.LIVE), asset=ETH), self.opt(self.now + p.SETTLEMENT_WINDOW)]}
-        cached = {"ETH": self.as_currency("ETH", -(p.MAX_FEED_AGE + 1)), "HYPE": self.signed["HYPE"]}
-        fetched = []
-
-        def fetch(cur):
-            fetched.append(cur)
-            return self.as_currency(cur, 0)
-        with self.assertRaisesRegex(p.FeedError, "value it after expiry"):
-            p.value_fresh([rec], fetch, *self.cache(cached), clock=lambda: self.now)
-        self.assertEqual(fetched, [])
+                return self.as_currency(cur, 0)
+            with self.subTest(name):
+                with self.assertRaisesRegex(p.FeedError, "value it after expiry"):
+                    p.value_fresh([rec], fetch, *cache, clock=lambda: self.now)
+                self.assertEqual(fetched, [])
 
     def test_incoherent_response_fetched_again(self):
         incoherent = copy.deepcopy(self.signed)

@@ -10,6 +10,7 @@ import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
 import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
+import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {MockV4PoolManager} from "test/balances/MetaBalanceAdapters/fables/FablesMocks.sol";
 import {MockSickleFactory} from "test/balances/MetaBalanceAdapters/vfat/SickleMocks.sol";
@@ -36,9 +37,11 @@ contract FablesV4CoordinateCoexistenceTest is SuperTest {
         FablesRangeIndex rangeIndex = new FablesRangeIndex(address(factory));
         FablesSickleRangesMetaBalanceAdapter fables =
             new FablesSickleRangesMetaBalanceAdapter(address(pm), address(rangeIndex), address(factory), address(nav));
-        // Only the claim map is under test, so any contract stands in for the V4 adapter's PositionManager and index.
+        // Only the claim map is under test, so any contract stands in for the V4 adapter's PositionManager; its
+        // index must still be a v2 V4PositionIndex bound to that same PositionManager, or the constructor refuses it.
+        V4PositionIndex positionIndex = new V4PositionIndex(address(pm), address(factory));
         UniswapV4SicklePoolsMetaBalanceAdapter v4 = new UniswapV4SicklePoolsMetaBalanceAdapter(
-            address(pm), address(pm), address(rangeIndex), address(nav), address(factory)
+            address(pm), address(pm), address(positionIndex), address(nav), address(factory)
         );
 
         PoolKey memory key = PoolKey({

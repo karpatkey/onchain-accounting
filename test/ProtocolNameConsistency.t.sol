@@ -496,8 +496,8 @@ contract ProtocolNameConsistencyTest is Test {
             new UniswapV3PoolsMetaBalanceAdapter(stub, n).protocolName(), ProtocolNames.UNISWAP_V3, "UniswapV3Pools"
         );
 
-        // vfat Sickle-held family (ADR 0026): the V3 member subclasses the pools adapter and must keep reporting
-        // the SAME name — a holder indirection is not a protocol. V4 and Fables carry the two new slugs.
+        // vfat Sickle-held family (ADR 0026): the V3 member reports the SAME name as `UniswapV3PoolsMeta` — a holder
+        // indirection is not a protocol. V4 and Fables carry the two new slugs.
         i += _expectName(
             new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, address(0))), n, stub)
                 .protocolName(),

@@ -181,16 +181,20 @@ library DeploySalts {
     // deployed from the separate `kpk-labs/APE-robinhood` build against a different base class, not by this
     // repo, so nothing deployed by this repo is being superseded.
     //
-    // These are NOT fleet-identical addresses and are not meant to be — with one exception: every constructor
-    // but one takes per-chain protocol arguments (position manager, pool manager, Sickle factory, and for the two
-    // pooled venues the discovery index deployed alongside them), so the init code differs wherever those
-    // arguments do. The exception is `FablesRangeIndex`, which has no constructor and is deployed with empty
-    // constructor args, so its init code — and therefore its address — is the same on every chain. The salt buys
-    // determinism WITHIN a chain — a redeploy from the same config lands on the same address — which is what
-    // makes a re-run of `04` idempotent.
+    // These are NOT fleet-identical addresses and are not meant to be: every constructor takes per-chain protocol
+    // arguments — at least the vfat Sickle factory, plus the position manager, pool manager and/or NAV and, for the
+    // three pooled venues, the discovery index deployed alongside them — so the init code differs wherever those
+    // arguments do. (`FablesRangeIndex` used to be argument-less and so fleet-identical; the v2 index takes the
+    // Sickle factory for its consent check, so it no longer is.) The salt buys determinism WITHIN a chain — a
+    // redeploy from the same config lands on the same address — which is what makes a re-run of `04` idempotent.
+    // The v2 indexes and the adapters pinned to them have new init code, so they land at new addresses under these
+    // same versions; the v1 indexes deployed on 4663 are never reused (`04` refuses any index whose
+    // `INDEX_VERSION()` is not 2).
     uint256 internal constant UNISWAP_V3_SICKLE_POOLS_META = 1;
     uint256 internal constant UNISWAP_V4_SICKLE_POOLS_META = 1;
     uint256 internal constant FABLES_SICKLE_RANGES_META = 1;
+    uint256 internal constant SICKLE_WALLET = 1;
+    uint256 internal constant V3_POSITION_INDEX = 1;
     uint256 internal constant V4_POSITION_INDEX = 1;
     uint256 internal constant FABLES_RANGE_INDEX = 1;
 

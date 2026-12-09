@@ -5,10 +5,10 @@ import {Test} from "forge-std/Test.sol";
 import {ConfigReader} from "script/utils/ConfigReader.sol";
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 
-/// @notice `06_Configure` registers Fables PoolKeys from config and checks each against a governed pool id, so a
-///         key decoded with two fields swapped would fail that check for a correct config (or, worse, register a
-///         different pool). Members are written in a different order per entry to prove the decode follows the
-///         names, not the position.
+/// @notice `06_Configure` registers Fables PoolKeys from config and checks each key's pool id, mapped to its
+///         namespaced instance, against a governed instance, so a key decoded with two fields swapped would fail
+///         that check for a correct config (or, worse, register a different pool). Members are written in a
+///         different order per entry to prove the decode follows the names, not the position.
 contract ConfigReaderPoolKeysTest is Test {
     function test_poolKeysDecodeByFieldName() public view {
         string memory json = '{"poolKeys":[{"currency0":"0x0000000000000000000000000000000000000001",'

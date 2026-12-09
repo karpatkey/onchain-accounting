@@ -162,8 +162,10 @@ import {
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
+import {V3PositionIndex} from "../../src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
 import {V4PositionIndex} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
 import {FablesRangeIndex} from "../../src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
+import {SickleWalletBalanceAdapter} from "../../src/balances/BalanceAdapters/SickleWalletBalanceAdapter.sol";
 import {
     UniswapV2PoolsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/uniswap/UniswapV2PoolsMetaBalanceAdapter.sol";
@@ -173,6 +175,14 @@ import {
 import {
     PancakeSwapV3PoolsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/pancakeswap/PancakeSwapV3PoolsMetaBalanceAdapter.sol";
+
+/// @dev The surface 04 reads to accept a recorded discovery index (ADR 0027): every v2 index answers
+///      `INDEX_VERSION()` and `SICKLE_FACTORY()`; the two NFT indexes also answer `POSITION_MANAGER()`.
+interface IDiscoveryIndexV2 {
+    function INDEX_VERSION() external view returns (uint256);
+    function SICKLE_FACTORY() external view returns (address);
+    function POSITION_MANAGER() external view returns (address);
+}
 
 /// @title DeployBalanceAdapters
 /// @notice Deploys balance adapters based on per-chain configuration
@@ -319,10 +329,12 @@ contract DeployBalanceAdapters is BaseDeployScript {
 
         // --- vfat Sickle-held venues (ADR 0026) + their discovery indexes (ADR 0027) ---
         // Chain 4663 (Robinhood) today. Each reports the account's own positions AND its vfat Sickle's; the V3
-        // one supersedes `UniswapV3PoolsMeta` on a chain that uses vfat, it does not sit beside it.
-        _deployIfEnabled("UniswapV3SicklePoolsMeta");
-        _deployIfEnabled("UniswapV4SicklePoolsMeta"); // deploys V4PositionIndex first when none is configured
-        _deployIfEnabled("FablesSickleRangesMeta"); // deploys FablesRangeIndex first when none is configured
+        // one supersedes `UniswapV3PoolsMeta` on a chain that uses vfat, it does not sit beside it. Each pooled
+        // venue resolves its consented v2 index from the deployment record, or deploys a fresh one, before itself.
+        _deployIfEnabled("UniswapV3SicklePoolsMeta"); // resolves/deploys V3PositionIndex first
+        _deployIfEnabled("UniswapV4SicklePoolsMeta"); // resolves/deploys V4PositionIndex first
+        _deployIfEnabled("FablesSickleRangesMeta"); // resolves/deploys FablesRangeIndex first
+        _deployIfEnabled("SickleWallet"); // plain adapter: the admitted Sickle's idle balances of NAV assets
 
         // --- PancakeSwap V2 (meta-adapter) ---
         _deployIfEnabled("PancakeSwapV2PoolsMeta"); // BSC — meta-adapter: all PancakeSwap V2 pairs
@@ -609,7 +621,7 @@ contract DeployBalanceAdapters is BaseDeployScript {
             return _deployUniswapV3PoolsMeta(adapterName, navCalculator);
         }
 
-        // vfat Sickle-held venues (ADR 0026); the two pooled ones deploy their discovery index first (ADR 0027)
+        // vfat Sickle-held venues (ADR 0026); each resolves or deploys its consented discovery index first (ADR 0027)
         if (_equals(adapterName, "UniswapV3SicklePoolsMeta")) {
             return _deployUniswapV3SicklePoolsMeta(adapterName, navCalculator);
         }
@@ -618,6 +630,9 @@ contract DeployBalanceAdapters is BaseDeployScript {
         }
         if (_equals(adapterName, "FablesSickleRangesMeta")) {
             return _deployFablesSickleRangesMeta(adapterName, navCalculator);
+        }
+        if (_equals(adapterName, "SickleWallet")) {
+            return _deploySickleWallet(adapterName, navCalculator);
         }
         if (_equals(adapterName, "PancakeSwapV3PoolsMeta")) {
             return _deployPancakeSwapV3PoolsMeta(adapterName, navCalculator);
@@ -662,14 +677,15 @@ contract DeployBalanceAdapters is BaseDeployScript {
     /// @notice CREATE2-deploys an adapter with arbitrary already-encoded constructor arguments.
     /// @dev The general form behind `_create2NavOnly`. Used directly for contracts whose constructor takes
     ///      chain-specific arguments alongside (or instead of) the NAV — `UniswapV3PoolsMeta`, `MorphoMarketsMeta`,
-    ///      `FluidVaultsMeta`, `MerklRewards` (distributor + NAV + admin), the vfat Sickle metas
-    ///      (`UniswapV3SicklePoolsMeta`, `UniswapV4SicklePoolsMeta`, `FablesSickleRangesMeta`) and the
-    ///      `V4PositionIndex` — and for the argument-less `FablesRangeIndex`. The resulting address is identical on
-    ///      every chain where ALL the encoded arguments are identical, and legitimately different where any is not
-    ///      (the argument-less index is therefore fleet-identical). That is deterministic and pre-computable either
-    ///      way — but for an argument-bearing contract it is NOT the fleet-wide guarantee the NAV-only group has, so
-    ///      do not describe it as one. See `DeploySalts` for which chains actually share an address today, and why
-    ///      identity must be checked by CALLING the protocol contract rather than by comparing codehashes.
+    ///      `FluidVaultsMeta`, `MerklRewards` (distributor + NAV + admin), the vfat Sickle adapters
+    ///      (`UniswapV3SicklePoolsMeta`, `UniswapV4SicklePoolsMeta`, `FablesSickleRangesMeta`, `SickleWallet`) and
+    ///      their discovery indexes (`V3PositionIndex`, `V4PositionIndex`, `FablesRangeIndex` — each takes the Sickle
+    ///      factory, the NFT two also the position manager). The resulting address is identical on every chain where
+    ///      ALL the encoded arguments are identical, and legitimately different where any is not. That is
+    ///      deterministic and pre-computable either way — but for an argument-bearing contract it is NOT the
+    ///      fleet-wide guarantee the NAV-only group has, so do not describe it as one. See `DeploySalts` for which
+    ///      chains actually share an address today, and why identity must be checked by CALLING the protocol
+    ///      contract rather than by comparing codehashes.
     /// @param ctorArgs The full `abi.encode(...)` of the constructor arguments, in declaration order.
     function _create2WithArgs(bytes memory creationCode, bytes memory ctorArgs, string memory name, uint256 version)
         internal
@@ -1189,12 +1205,12 @@ contract DeployBalanceAdapters is BaseDeployScript {
         );
     }
 
-    /// @notice Deploys the vfat Sickle-held Uniswap V3 pools meta-adapter (ADR 0026): the pools adapter above plus
-    ///         holder resolution, so a portfolio whose NFTs are owned by its Sickle is priced.
-    /// @dev Same `positionManager` key as its base, plus `sickleFactory`. Both this and the plain
-    ///      `UniswapV3PoolsMeta` may be deployed on one chain, but a given pool can be governed by only one of them:
-    ///      `NAVRegistryLib._claim` reverts `MetaInstanceClaimedByAnotherAdapter` when a pool already claimed by one
-    ///      meta-adapter is added to the other, so an overlapping instance set fails in `06`.
+    /// @notice Deploys the vfat Sickle-held Uniswap V3 pools meta-adapter (ADR 0026), and its {V3PositionIndex} first.
+    /// @dev Values only the position NFTs filed (with the holder's consent) in the index, for the account and its
+    ///      admitted Sickle. Keys: `positionManager`, `sickleFactory`. The index is resolved by {_resolveIndex}. Both
+    ///      this and the plain `UniswapV3PoolsMeta` may be deployed on one chain, but a given pool can be governed by
+    ///      only one of them: `NAVRegistryLib._claim` reverts `MetaInstanceClaimedByAnotherAdapter` when a pool
+    ///      already claimed by one meta-adapter is added to the other, so an overlapping instance set fails in `06`.
     function _deployUniswapV3SicklePoolsMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)
@@ -1206,21 +1222,25 @@ contract DeployBalanceAdapters is BaseDeployScript {
             ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "sickleFactory")
         );
 
+        address positionIndex = _resolveIndex(
+            "V3PositionIndex",
+            type(V3PositionIndex).creationCode,
+            abi.encode(positionManager, sickleFactory),
+            DeploySalts.V3_POSITION_INDEX,
+            positionManager,
+            sickleFactory
+        );
+
         return _create2WithArgs(
             type(UniswapV3SicklePoolsMetaBalanceAdapter).creationCode,
-            abi.encode(positionManager, navCalculator, sickleFactory),
+            abi.encode(positionManager, positionIndex, navCalculator, sickleFactory),
             "UniswapV3SicklePoolsMetaBalanceAdapter",
             DeploySalts.UNISWAP_V3_SICKLE_POOLS_META
         );
     }
 
     /// @notice Deploys the vfat Sickle-held Uniswap V4 pools meta-adapter, and its {V4PositionIndex} first.
-    /// @dev The index is a constructor argument, so unlike the ADR 0018 assistants (deployed AFTER their adapter)
-    ///      it must exist before the adapter's init code is assembled. It is resolved in order: the configured
-    ///      `positionIndex` (a chain that already has one MUST set it — chain 4663 does, see ADR 0027), else the
-    ///      recorded `V4PositionIndex`, else a fresh CREATE2 deploy. Whichever wins must be bound to this
-    ///      `positionManager`, and is recorded under `V4PositionIndex` on every path so operator tooling and
-    ///      monitoring read the same address the adapter was pinned to.
+    /// @dev Keys: `positionManager`, `poolManager`, `sickleFactory`. The index is resolved by {_resolveIndex}.
     function _deployUniswapV4SicklePoolsMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)
@@ -1235,23 +1255,14 @@ contract DeployBalanceAdapters is BaseDeployScript {
             ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "sickleFactory")
         );
 
-        address positionIndex = _configuredAddressOrZero(adapterName, "positionIndex");
-        if (positionIndex == address(0)) {
-            positionIndex = readDeployedAddress("V4PositionIndex");
-        }
-        if (positionIndex == address(0)) {
-            positionIndex = _create2WithArgs(
-                type(V4PositionIndex).creationCode,
-                abi.encode(positionManager),
-                "V4PositionIndex",
-                DeploySalts.V4_POSITION_INDEX
-            );
-        }
-        require(
-            address(V4PositionIndex(positionIndex).POSITION_MANAGER()) == positionManager,
-            "V4PositionIndex is bound to a different positionManager"
+        address positionIndex = _resolveIndex(
+            "V4PositionIndex",
+            type(V4PositionIndex).creationCode,
+            abi.encode(positionManager, sickleFactory),
+            DeploySalts.V4_POSITION_INDEX,
+            positionManager,
+            sickleFactory
         );
-        saveDeployedAddress("V4PositionIndex", positionIndex);
 
         return _create2WithArgs(
             type(UniswapV4SicklePoolsMetaBalanceAdapter).creationCode,
@@ -1262,10 +1273,9 @@ contract DeployBalanceAdapters is BaseDeployScript {
     }
 
     /// @notice Deploys the vfat Sickle-held Fables ranges meta-adapter, and its {FablesRangeIndex} first.
-    /// @dev Same index-before-adapter ordering and resolution order (configured `rangeIndex`, then the recorded
-    ///      `FablesRangeIndex`, then a fresh CREATE2 deploy) as the V4 sibling, and for the same reason; the resolved
-    ///      index is recorded on every path. A Fables range is an ERC-6909 balance with no on-chain count, so the
-    ///      adapter discovers ranges only through the index (ADR 0027).
+    /// @dev Keys: `poolManager`, `sickleFactory`. A Fables range is an ERC-6909 balance with no on-chain count, so
+    ///      the adapter discovers ranges only through the index (ADR 0027). The index has no position manager, so
+    ///      {_resolveIndex} checks only its version and Sickle factory.
     function _deployFablesSickleRangesMeta(string memory adapterName, address navCalculator)
         internal
         returns (address)
@@ -1277,16 +1287,14 @@ contract DeployBalanceAdapters is BaseDeployScript {
             ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "sickleFactory")
         );
 
-        address rangeIndex = _configuredAddressOrZero(adapterName, "rangeIndex");
-        if (rangeIndex == address(0)) {
-            rangeIndex = readDeployedAddress("FablesRangeIndex");
-        }
-        if (rangeIndex == address(0)) {
-            rangeIndex = _create2WithArgs(
-                type(FablesRangeIndex).creationCode, "", "FablesRangeIndex", DeploySalts.FABLES_RANGE_INDEX
-            );
-        }
-        saveDeployedAddress("FablesRangeIndex", rangeIndex);
+        address rangeIndex = _resolveIndex(
+            "FablesRangeIndex",
+            type(FablesRangeIndex).creationCode,
+            abi.encode(sickleFactory),
+            DeploySalts.FABLES_RANGE_INDEX,
+            address(0),
+            sickleFactory
+        );
 
         return _create2WithArgs(
             type(FablesSickleRangesMetaBalanceAdapter).creationCode,
@@ -1296,11 +1304,75 @@ contract DeployBalanceAdapters is BaseDeployScript {
         );
     }
 
-    /// @dev An optional address parameter: the configured value, or `address(0)` when the key is absent or empty.
-    function _configuredAddressOrZero(string memory adapterName, string memory key) internal view returns (address) {
-        string memory raw = ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, key);
-        if (bytes(raw).length == 0) return address(0);
-        return vm.parseAddress(raw);
+    /// @notice Deploys the plain Sickle idle-balance adapter: the account's admitted Sickle's ERC20 + native
+    ///         balances of every NAV-registered asset, so tokens left in a Sickle are priced. Key: `sickleFactory`.
+    /// @dev Registered with `addBalanceAdapters` in `06` like any plain adapter; it is not a meta-adapter.
+    function _deploySickleWallet(string memory adapterName, address navCalculator) internal returns (address) {
+        address sickleFactory = vm.parseAddress(
+            ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "sickleFactory")
+        );
+        return _create2WithArgs(
+            type(SickleWalletBalanceAdapter).creationCode,
+            abi.encode(navCalculator, sickleFactory),
+            "SickleWalletBalanceAdapter",
+            DeploySalts.SICKLE_WALLET
+        );
+    }
+
+    /// @notice Resolves a vfat venue's discovery index — the recorded `indexName` from the deployment record, else a
+    ///         fresh CREATE2 deploy — checks it, and records it under `indexName` on every path.
+    /// @dev The index is a constructor argument, so unlike the ADR 0018 assistants (deployed AFTER their adapter) it
+    ///      must exist before the adapter's init code is assembled. Deployed addresses live ONLY in the deployment
+    ///      record, so there is deliberately no config key for an index address. A recorded index is accepted only if
+    ///      it is a v2 index (`INDEX_VERSION() == 2`) bound to this chain's Sickle factory and, for the NFT indexes
+    ///      (`positionManager != address(0)`), to this position manager; otherwise this reverts naming the mismatch.
+    ///      A pre-v2 index (open filing, one list per holder) is never reused: remove its record to deploy a fresh one.
+    function _resolveIndex(
+        string memory indexName,
+        bytes memory creationCode,
+        bytes memory ctorArgs,
+        uint256 saltVersion,
+        address positionManager,
+        address sickleFactory
+    ) internal returns (address index) {
+        index = readDeployedAddress(indexName);
+        if (index == address(0)) {
+            index = _create2WithArgs(creationCode, ctorArgs, indexName, saltVersion);
+        } else {
+            require(index.code.length > 0, string.concat(indexName, ": recorded address has no code"));
+            console2.log("  Using recorded index:", indexName, index);
+        }
+        _requireIndexBinding(indexName, index, positionManager, sickleFactory);
+        saveDeployedAddress(indexName, index);
+    }
+
+    /// @dev Reverts with a message naming `indexName` unless `index` is a v2 index bound to `sickleFactory` (and to
+    ///      `positionManager` when that is non-zero). Probes through try/catch so a pre-v2 index, which lacks
+    ///      `INDEX_VERSION()` or `SICKLE_FACTORY()`, fails with this message rather than an opaque revert.
+    function _requireIndexBinding(
+        string memory indexName,
+        address index,
+        address positionManager,
+        address sickleFactory
+    ) internal view {
+        IDiscoveryIndexV2 idx = IDiscoveryIndexV2(index);
+        uint256 version;
+        try idx.INDEX_VERSION() returns (uint256 v) {
+            version = v;
+        } catch {}
+        require(version == 2, string.concat(indexName, ": not a v2 index (INDEX_VERSION() != 2)"));
+        address factory;
+        try idx.SICKLE_FACTORY() returns (address f) {
+            factory = f;
+        } catch {}
+        require(factory == sickleFactory, string.concat(indexName, ": bound to a different sickleFactory"));
+        if (positionManager != address(0)) {
+            address pm;
+            try idx.POSITION_MANAGER() returns (address p) {
+                pm = p;
+            } catch {}
+            require(pm == positionManager, string.concat(indexName, ": bound to a different positionManager"));
+        }
     }
 
     /// @notice Deploys the PancakeSwap V3 pools meta-adapter (subclass of the Uniswap V3 meta-adapter, differs only

@@ -139,7 +139,6 @@ import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
-import {MockSickleFactory, MockSickle} from "test/balances/MetaBalanceAdapters/vfat/SickleMocks.sol";
 
 // Protocol mocks for the emitted-side join, reused from each adapter's own suite rather than re-written.
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
@@ -626,8 +625,9 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         i += _assertAdvertisesCoordinate(new PancakeSwapV3PoolsMetaBalanceAdapter(stub, n), "PancakeSwapV3Pools");
         i += _assertAdvertisesCoordinate(new UniswapV2PoolsMetaBalanceAdapter(n), "UniswapV2Pools");
         i += _assertAdvertisesCoordinate(new UniswapV3PoolsMetaBalanceAdapter(stub, n), "UniswapV3Pools");
-        // Holder indirection must leave the coordinate alone: the Sickle subclass advertises the same pool-address
-        // id as its base, because WHO holds the NFT is not part of a position's identity (ADR 0026).
+        // Holder indirection must leave the coordinate alone: the Sickle venue advertises the same pool-address id
+        // as `UniswapV3PoolsMetaBalanceAdapter`, because WHO holds the NFT is not part of a position's identity
+        // (ADR 0026).
         i += _assertAdvertisesCoordinate(
             new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, address(0))), n, stub),
             "UniswapV3SicklePools"
@@ -677,7 +677,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
             " also override _instancePositionId, but the join cannot guard that -- the value assertion here can.)"
             " Artifacts whose source is absent from this tree are already filtered, so a count that changed"
             " without you adding an adapter means a NEW artifact shape this census cannot classify -- read"
-            " _isLiveConcreteArtifact before reaching for forge clean."
+            " isLiveConcreteArtifact before reaching for forge clean."
         );
     }
 
@@ -691,7 +691,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
             Vm.DirEntry[] memory artifacts = vm.readDir(dirs[i].path);
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue;
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (!this.isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
                 count++;
             }
         }
@@ -714,7 +714,11 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
     /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
     ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The whole
     ///      point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
+    /// @dev **External, and called through `this`, so each artifact is read in its own call frame.** An artifact
+    ///      is hundreds of KB of JSON and a frame's memory is only released when the frame returns; read in the
+    ///      census loop's frame, ~45 meta artifacts accumulate tens of MB and the quadratic memory-expansion cost
+    ///      runs past the block gas limit (`MemoryOOG`). One frame per artifact keeps the cost linear.
+    function isLiveConcreteArtifact(string calldata artifactPath) external view returns (bool) {
         string memory json = vm.readFile(artifactPath);
         if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
         if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it
@@ -755,26 +759,27 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 /// @author KPK
 /// @notice The emitted-side half: for adapters that build `PositionBalance.positionId` INDEPENDENTLY of
 ///         `_instancePositionId`, asserts the bytes they emit are byte-identical to the bytes they advertise.
-/// @dev **The partition, counted rather than asserted.** Of the 45 meta adapters, **41** build their emitted
+/// @dev **The partition, counted rather than asserted.** Of the 45 meta adapters, **42** build their emitted
 ///      positionId through `_instancePositionId(instance)`, so their join holds by construction and asserting it
-///      would only re-test the base (already covered by {MetaBalanceAdapterEnumerationTest}). That 41 includes
+///      would only re-test the base (already covered by {MetaBalanceAdapterEnumerationTest}). That 42 includes
 ///      `PancakeSwapV2PoolsMetaBalanceAdapter`, which inherits `UniswapV2Pools`'s `_instancePositions` unchanged,
 ///      **and `AaveV3InstancesMetaBalanceAdapter`** — Aave derives a *different* id from the coordinate, but it
 ///      derives it through the hook, so it cannot drift either. So does `FablesSickleRangesMetaBalanceAdapter`, whose
-///      namespaced coordinate maps to the raw pool id through the hook.
+///      namespaced coordinate maps to the raw pool id through the hook, and so do the two vfat Sickle pool venues:
+///      `UniswapV3SicklePoolsMetaBalanceAdapter` and `UniswapV4SicklePoolsMetaBalanceAdapter` each take
+///      `positionId = _instancePositionId(instance)` once per instance and hand it to `_leg` through their own
+///      per-NFT `_row`, for the account's legs and the Sickle's alike. (The V3 one no longer subclasses
+///      `UniswapV3PoolsMetaBalanceAdapter`, so it no longer reaches that adapter's inline assignment site.)
 ///
-///      Only **4** compute the id independently of the hook, and those are the drift-capable set:
+///      Only **3** compute the id independently of the hook, and those are the drift-capable set:
 ///        - `UniswapV3PoolsMetaBalanceAdapter` builds `abi.encode(pool)` inline and assigns it through `_row`,
 ///          a SECOND positionId assignment site that exists because Uniswap needs a per-NFT `positionInstanceId`.
 ///        - `PancakeSwapV3PoolsMetaBalanceAdapter` inherits that path unchanged.
-///        - `UniswapV3SicklePoolsMetaBalanceAdapter` inherits it too, and reaches it with a SECOND caller — the
-///          vfat holder loop runs it once per holder, so the join has to hold for the Sickle's legs as well as
-///          the account's.
 ///        - `GearboxV3CreditAccountsMetaBalanceAdapter` builds `abi.encode(ca)` inline at both leg sites.
-///      For those four the two sides agree TODAY by coincidence, not by construction — that coincidence is
+///      For those three the two sides agree TODAY by coincidence, not by construction — that coincidence is
 ///      exactly what is worth pinning, because nothing in the code forces it to stay true.
 ///
-///      `AaveV3Instances` is exercised here as a **fifth** case for a different reason: it is the only adapter
+///      `AaveV3Instances` is exercised here as a **fourth** case for a different reason: it is the only adapter
 ///      whose id is legitimately not its coordinate, so running the join over it documents that the derived id
 ///      still reconciles. It is NOT here because it can drift.
 ///
@@ -786,7 +791,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 contract MetaBalanceAdapterEmittedJoinTest is PositionIdJoinAsserts {
     /// @dev Pinned alongside the adapters listed in this suite's NatSpec. If an adapter starts computing its
     ///      positionId independently of the hook, it belongs here and this count moves with it.
-    uint256 internal constant DRIFT_CAPABLE_COUNT = 5;
+    uint256 internal constant DRIFT_CAPABLE_COUNT = 4;
 
     address internal alice = makeAddr("alice");
 
@@ -853,58 +858,6 @@ contract MetaBalanceAdapterEmittedJoinTest is PositionIdJoinAsserts {
         // Emitted through `_row`, not `_leg` -- the second assignment site, and the reason this case exists.
         uint256 legs = _assertJoin(a, alice, _one(coord), "UniswapV3Pools");
         assertEq(legs, 4, "liq0 + liq1 + fee0 + fee1");
-        return 1;
-    }
-
-    /// @dev The Sickle subclass inherits that same `_row` assignment site, and reaches it through a DIFFERENT
-    ///      caller: the mixin's per-holder loop, with the Sickle as the holder rather than the account. The join
-    ///      must survive that, or the account's own legs and its Sickle's legs would advertise different ids for
-    ///      one position. The NFT is minted to the Sickle, never to `alice`, so a broken holder resolution shows
-    ///      up here as zero legs rather than as a silently weaker assertion.
-    function _caseUniswapV3Sickle() internal returns (uint256) {
-        Mock_NAVCalculator nav = new Mock_NAVCalculator();
-        MockPositionManager npm = new MockPositionManager();
-        MockToken wbtc = new MockToken("WBTC", 8);
-        MockToken weth = new MockToken("WETH", 18);
-        nav.registerAsset(address(wbtc), 8, "WBTC");
-        nav.registerAsset(address(weth), 18, "WETH");
-
-        MockUniswapV3Pool pool = new MockUniswapV3Pool(address(wbtc), address(weth), 3000, 60);
-        pool.setSlot0(TickMath.getSqrtRatioAtTick(0), 0);
-
-        MockSickleFactory factory = new MockSickleFactory();
-        MockSickle sickle = new MockSickle(alice);
-        factory.setSickle(alice, address(sickle));
-
-        npm.mint(
-            address(sickle),
-            1,
-            MockPositionManager.PositionData({
-                token0: address(wbtc),
-                token1: address(weth),
-                fee: 3000,
-                tickLower: -100,
-                tickUpper: 100,
-                liquidity: 1_000_000,
-                feeGrowthInside0LastX128: 0,
-                feeGrowthInside1LastX128: 0,
-                tokensOwed0: 42,
-                tokensOwed1: 1337
-            })
-        );
-
-        V3PositionIndex idx = new V3PositionIndex(address(npm), address(factory));
-        uint256[] memory filed = new uint256[](1);
-        filed[0] = 1;
-        vm.prank(alice);
-        idx.file(address(sickle), filed);
-        UniswapV3SicklePoolsMetaBalanceAdapter a =
-            new UniswapV3SicklePoolsMetaBalanceAdapter(address(npm), address(idx), address(nav), address(factory));
-        bytes32 coord = bytes32(uint256(uint160(address(pool))));
-        nav.setMetaInstances(address(a), _one(coord));
-
-        uint256 legs = _assertJoin(a, alice, _one(coord), "UniswapV3SicklePools");
-        assertEq(legs, 4, "the Sickle's liq0 + liq1 + fee0 + fee1, reported for the account");
         return 1;
     }
 
@@ -979,10 +932,6 @@ contract MetaBalanceAdapterEmittedJoinTest is PositionIdJoinAsserts {
         _caseUniswapV3();
     }
 
-    function test_uniswapV3Sickle_emitsTheAdvertisedPositionId() public {
-        _caseUniswapV3Sickle();
-    }
-
     function test_pancakeSwapV3_emitsTheAdvertisedPositionId() public {
         _casePancakeSwapV3();
     }
@@ -1002,7 +951,6 @@ contract MetaBalanceAdapterEmittedJoinTest is PositionIdJoinAsserts {
         uint256 i;
         i += _caseAaveV3();
         i += _caseUniswapV3();
-        i += _caseUniswapV3Sickle();
         i += _casePancakeSwapV3();
         i += _caseGearboxV3CreditAccounts();
         assertEq(i, DRIFT_CAPABLE_COUNT, "exercised emitted-side cases must equal DRIFT_CAPABLE_COUNT");

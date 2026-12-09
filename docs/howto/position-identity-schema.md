@@ -162,6 +162,24 @@ PositionBalance({
 })
 ```
 
+#### `SickleWalletBalanceAdapter` — idle tokens in the account's vfat Sickle
+
+```solidity
+// One leg per NAV-registered asset the account's admitted vfat Sickle holds a non-zero balance of (tokens a
+// re-centre, partial exit or fee claim left behind). The identity is the WALLET identity, byte for byte: a
+// Sickle row and the account's own ERC20DefaultBalanceAdapter row of the same asset share one reconciliation
+// key and are SUMMED. Only `balanceAdapter` tells the two sources apart. Chain 4663 (Robinhood Chain) today.
+PositionBalance({
+    balanceAsset:  Asset({ asset: 0x<USDG>, symbol: "USDG", decimals: 6 }),
+    balanceAdapter: 0x<SickleWalletBalanceAdapter>,   // the only field that differs from a Safe-held row
+    amount:        25_000_000,             // 25 USDG idle in the Sickle
+    isDebt:        false,
+    protocolSubId: keccak256("wallet"),    // protocolBrand = protocolId = protocolSubId = wallet
+    positionId:    abi.encode(0x<USDG>),   // abi.encode(asset)
+    positionKind:  PositionKind.Wallet
+})
+```
+
 #### `SparkLend` — lending supply
 
 ```solidity
@@ -614,11 +632,13 @@ address, NFT id in `positionInstanceId`; V2 positionId = pair address).
 #### `UniswapV3SicklePoolsMeta` — Uniswap V3 NFT held by a vfat Sickle
 
 ```solidity
-// Subclass of UniswapV3PoolsMeta: identical slugs, identical positionId, identical four legs. The only
-// difference is WHO holds the NFT. A vfat deposit moves the tokens into the account's Sickle (a per-owner
-// proxy the vfat factory deploys), and the Sickle is what owns the LP NFT, so this adapter answers each
-// pool for the account AND for `SickleFactory.sickles(account)` — admitted only when `ISickle(sickle).owner()`
-// attests the account back. Chain 4663 (Robinhood Chain) today.
+// Identical slugs, identical positionId, identical four legs and per-position maths (UniswapV3PoolLib) to
+// UniswapV3PoolsMeta, but a separate contract. The difference is WHO holds the NFT and HOW it is found. A
+// vfat deposit moves the tokens into the account's Sickle (a per-owner proxy the vfat factory deploys), and
+// the Sickle owns the LP NFT, so this adapter answers each pool for the account AND for
+// `SickleFactory.sickles(account)`, admitted only when `ISickle(sickle).owner()` attests the account back.
+// It values only NFTs filed in the consented `V3PositionIndex` (ADR 0027), never `tokenOfOwnerByIndex`.
+// The NFT id still rides in positionInstanceId, unchanged. Chain 4663 (Robinhood Chain) today.
 PositionBalance({
     balanceAsset:       Asset({ asset: 0x<USDG>, symbol: "USDG", decimals: 6 }),
     balanceAdapter:     0x<UniswapV3SicklePoolsMeta>,
@@ -637,8 +657,9 @@ PositionBalance({
 // V4 has no per-pool contract to widen, so the instance coordinate IS the bytes32 poolId and positionId
 // encodes it raw. Two Supplied legs (currency0, currency1 in-range liquidity) + two Fees legs share it.
 // Enumeration cannot come from the PositionManager — it is a Solmate ERC721 whose `tokenOfOwnerByIndex`
-// REVERTS on 4663 (measured) — so tokenIds come from the permissionless `V4PositionIndex` and every one of
-// them is re-checked against `positionManager.ownerOf(tokenId)` before a wei is valued (ADR 0027).
+// REVERTS on 4663 (measured) — so tokenIds come from the consented v2 `V4PositionIndex` (one bucket per
+// holder and pool) and every one is re-checked against `positionManager.ownerOf(tokenId)` and the pool id
+// before a wei is valued (ADR 0027). The NFT id still rides in positionInstanceId, unchanged.
 PositionBalance({
     balanceAsset:       Asset({ asset: 0x<USDG>, symbol: "USDG", decimals: 6 }),
     balanceAdapter:     0x<UniswapV4SicklePoolsMeta>,
@@ -655,19 +676,22 @@ PositionBalance({
 
 ```solidity
 // A Fables position is an ERC-6909 share in a range the HOOK owns, not a Uniswap position — hence its own
-// brand, not a Uniswap sub-id. Instance = the v4 poolId; positionId encodes it raw; the hook's rangeId is
-// the ephemeral positionInstanceId. Principal is `Supplied` when unstaked and `Staking` when staked (the
-// hook's `withdraw` auto-unstakes, so staked principal is still withdrawable); fees are reported only for
-// the unstaked side — staked accrual goes to the emissions distributor against an offchain claim, so
-// booking it would record revenue the fund can never receive. Enumeration is the permissionless
-// `FablesRangeIndex` (ERC-6909 has no enumeration and no per-holder count), re-validated per read.
+// brand, not a Uniswap sub-id. The governed instance is NOT the pool id: it is the namespaced
+// `instanceOf(poolId) = keccak256(abi.encode(ProtocolIds.FABLES, poolId))`, so the Uniswap V4 adapter can
+// govern the same pool. positionId still encodes the raw poolId; the hook's rangeId is the ephemeral
+// positionInstanceId. Principal is `Supplied` when unstaked and `Staking` when staked (the hook's `withdraw`
+// auto-unstakes, so staked principal is still withdrawable). Fees = the settled `owed` (whatever the stake
+// state) plus accrual on the unstaked shares only — staked accrual goes to the emissions distributor
+// against an offchain claim, so booking it would record revenue the fund can never receive. Enumeration is
+// the consented v2 `FablesRangeIndex` (ERC-6909 has no enumeration and no per-holder count), re-validated
+// per read.
 PositionBalance({
     balanceAsset:       Asset({ asset: 0x<USDG>, symbol: "USDG", decimals: 6 }),
     balanceAdapter:     0x<FablesSickleRangesMeta>,
     amount:             500_000_000,            // 500 USDG of range principal, unstaked
     isDebt:             false,
     protocolSubId:      keccak256("fables"),    // protocolId = protocolSubId = protocolBrand
-    positionId:         abi.encode(bytes32(0x<poolId>)), // raw v4 poolId recovered from `hook.rangeKey(id)`
+    positionId:         abi.encode(bytes32(0x<poolId>)), // raw v4 poolId (NOT the namespaced instance)
     positionKind:       PositionKind.Supplied,
     positionInstanceId: bytes32(uint256(<rangeId>)) // ephemeral ERC-6909 range id (per-item only)
 })
@@ -777,6 +801,17 @@ Scenario: account holds USDC, WETH, and DAI.
 | WETH  | 1.0    | +2 500      | `Wallet`     | `"Wallet"`   | `["WETH"]`      |
 | DAI   | 3 000  | +3 000      | `Wallet`     | `"Wallet"`   | `["DAI"]`       |
 | **NAV** | | **+7 000** | | | |
+
+#### `SickleWalletBalanceAdapter` — idle Sickle tokens
+
+Scenario: the same account's vfat Sickle holds 25 USDC left over from a re-centre. The row is the wallet row's twin,
+so a key-level reconciliation sums it with the account's own USDC (1 500 + 25 = 1 525 USDC); `balanceAdapter` is
+`0x<SickleWalletBalanceAdapter>` rather than `0x<ERC20DefaultBalanceAdapter>`.
+
+| asset | amount | value (USD) | positionKind | protocolName | labels |
+|-------|--------|-------------|--------------|--------------|---------------|
+| USDC  | 25     | +25         | `Wallet`     | `"Wallet"`   | `["USDC"]`      |
+| **NAV** | | **+25** | | | |
 
 #### `SparkLend` — lending
 
@@ -1073,8 +1108,8 @@ Same structure as UniswapV3/V2 respectively; `protocolName` = `"PancakeSwap V3"`
 #### `UniswapV3SicklePoolsMeta`
 
 Scenario: the same NFT position as above, except the NFT is owned by the account's vfat Sickle rather than by the
-account. The rows are indistinguishable from `UniswapV3PoolsMeta`'s by design — the holder indirection is resolution,
-not identity.
+account (and is filed in the `V3PositionIndex`). The rows are indistinguishable from `UniswapV3PoolsMeta`'s by design —
+the holder indirection is resolution, not identity — and the NFT id is still the `positionInstanceId`.
 
 | asset | amount  | value (USD) | positionKind | positionInstanceId | protocolName   | labels  |
 |-------|---------|-------------|--------------|--------------------|----------------|----------------|
@@ -1103,8 +1138,14 @@ a one-way hash, so an unregistered pool degrades to `["AMM Liquidity Pool"]`.)
 #### `FablesSickleRangesMeta`
 
 Scenario: one Fables range in the ETH/USDG pool — 500 USDG + 0.2 ETH of principal left unstaked, plus claimable fees.
-A staked portion of the same range would add `Staking` legs beside these (up to 6 legs per range in total) and carry
-no fee of its own: staked accrual leaves the range entirely.
+A staked portion of the same range would add `Staking` legs beside these (up to 6 legs per range in total). The staked
+shares accrue no fees of their own (that accrual goes to the distributor), but the range's settled `owed` is still
+reported as `Fees` whatever the stake state; a range with no shares left but fees owed reports only its `Fees` legs.
+`Fees` legs carry `isLocked = true` while the hook is paused (`claimFees` is pause-gated; `withdraw` is not).
+
+If the account and its Sickle both hold shares in the same range, each holder emits its own rows with the **same**
+`positionId` and the **same** `positionInstanceId` (the rangeId). They are two holdings of one range: sum them, never
+dedupe them.
 
 | asset | amount  | value (USD) | positionKind | positionInstanceId | protocolName | labels  |
 |-------|---------|-------------|--------------|--------------------|--------------|----------------|
@@ -1140,7 +1181,7 @@ schemas are in the next section and in the per-adapter table above.)
 
 | Slug | `ProtocolIds` constant | Emitted by — what it identifies |
 |---|---|---|
-| `wallet` | `WALLET` | `ERC20DefaultBalanceAdapter` — a plain ERC20/native balance held in the account |
+| `wallet` | `WALLET` | `ERC20DefaultBalanceAdapter` — a plain ERC20/native balance held in the account; `SickleWalletBalanceAdapter` — the same identity for idle balances held in the account's vfat Sickle (summed with the account's own rows) |
 | `aave-v3-lending` | `AAVE_V3_LENDING` | `AaveV3InstancesMetaBalanceAdapter` — supply/collateral/borrow on an Aave V3 market instance |
 | `spark-lend` | `SPARK_LEND` | `SparkLendBalanceAdapter` — supply/collateral/borrow on SparkLend |
 | `aave-v3-safety-module` | `AAVE_V3_SAFETY_MODULE` | `AaveV3SafetyModuleBalanceAdapter` — staked Safety Module principal + rewards |
@@ -1162,12 +1203,12 @@ schemas are in the next section and in the per-adapter table above.)
 | `curve-pools` | `CURVE_POOLS` | `CurvePoolsMetaBalanceAdapter` — wallet-held Curve LP |
 | `curve-gauges` | `CURVE_GAUGES` | `CurveGaugesMetaBalanceAdapter` — gauge-staked Curve LP + rewards |
 | `convex-curve-lp-staking` | `CONVEX_CURVE_LP_STAKING` | `ConvexCurveLPStakingMetaBalanceAdapter` — Convex-staked Curve LP + CRV/CVX/extra rewards |
-| `uniswap-v3` | `UNISWAP_V3` | `UniswapV3PoolsMetaBalanceAdapter` — Uniswap V3 LP NFT liquidity + fees; `UniswapV3SicklePoolsMetaBalanceAdapter` (subclass) reports the same shape for NFTs held by the account's vfat Sickle |
+| `uniswap-v3` | `UNISWAP_V3` | `UniswapV3PoolsMetaBalanceAdapter` — Uniswap V3 LP NFT liquidity + fees; `UniswapV3SicklePoolsMetaBalanceAdapter` (a separate contract with the same identity) reports the same shape for filed NFTs held by the account or its vfat Sickle |
 | `uniswap-v2` | `UNISWAP_V2` | `UniswapV2PoolsMetaBalanceAdapter` — Uniswap V2 LP |
 | `pancakeswap-v3` | `PANCAKESWAP_V3` | `PancakeSwapV3PoolsMetaBalanceAdapter` — PancakeSwap V3 LP NFT liquidity + fees |
 | `pancakeswap-v2` | `PANCAKESWAP_V2` | `PancakeSwapV2PoolsMetaBalanceAdapter` — PancakeSwap V2 LP |
 | `uniswap-v4` | `UNISWAP_V4` | `UniswapV4SicklePoolsMetaBalanceAdapter` — Uniswap V4 position liquidity + fees, one instance per `poolId` (chain 4663 today) |
-| `fables` | `FABLES` | `FablesSickleRangesMetaBalanceAdapter` — Fables hook-pooled range principal (unstaked or staked) + claimable fees, one instance per `poolId` (chain 4663 today) |
+| `fables` | `FABLES` | `FablesSickleRangesMetaBalanceAdapter` — Fables hook-pooled range principal (unstaked or staked) + claimable fees, one instance per pool (the namespaced `instanceOf(poolId)`; chain 4663 today) |
 | `stakewise-v3-vaults` | `STAKEWISE_V3_VAULTS` | `StakeWiseV3VaultsMetaBalanceAdapter` — StakeWise V3 vault stake + osToken debt |
 | `polygon-staking` | `POLYGON_STAKING` | `PolygonStakingMetaBalanceAdapter` — Polygon PoS delegation principal + unclaimed rewards (settles on Ethereum L1) |
 | `nexus-mutual-staking-pools` | `NEXUS_MUTUAL_STAKING_POOLS` | `NexusMutualStakingPoolsAssistedBalanceAdapter` — Nexus Mutual StakingNFT stake + rewards |
@@ -1222,7 +1263,7 @@ rather than overloading an existing one.
 | `pancakeswap-v3` | `(address pool)` — NFT id in `positionInstanceId` |
 | `pancakeswap-v2` | `(address pair)` |
 | `uniswap-v4` | `(bytes32 poolId)` — raw v4 pool id (`keccak256` of the `PoolKey`), **not an address**; NFT id in `positionInstanceId` |
-| `fables` | `(bytes32 poolId)` — raw v4 pool id of the hook's pool, **not an address**; the hook's `rangeId` in `positionInstanceId` |
+| `fables` | `(bytes32 poolId)` — raw v4 pool id of the hook's pool, **not an address** and **not** the adapter's governed instance (that is `instanceOf(poolId)`); the hook's `rangeId` in `positionInstanceId` |
 | `stakewise-v3-vaults` | `(address vault)` |
 | `polygon-staking` | `(address validatorShare)` |
 | `cap` | `(address token)` — cUSD or stcUSD |
@@ -1307,8 +1348,13 @@ the ephemeral `positionInstanceId` (never part of the key):
 - the withdrawal queues — **one leg per open request** (Lido / Stader / Kelp / ether.fi / StakeWise
   V3); the request id (ERC721 request id / `userNonce` / cached tokenId / `positionTicket`) is the
   `positionInstanceId`;
-- the NFT-position adapters — **one leg per NFT** (Uniswap V3 / PancakeSwap V3 / Nexus Mutual);
-  the NFT id is the `positionInstanceId`.
+- the NFT-position adapters — **one leg per NFT** (Uniswap V3 / PancakeSwap V3 / Uniswap V4 / Nexus
+  Mutual); the NFT id is the `positionInstanceId`; likewise **one leg per range** for Fables, whose
+  `rangeId` is the `positionInstanceId`;
+- the vfat Sickle adapters — the account and its Sickle are two holders. A Fables range both hold
+  emits rows from each with the same key **and** the same `positionInstanceId`, and
+  `SickleWalletBalanceAdapter` emits wallet rows with the same key as the account's own
+  `ERC20DefaultBalanceAdapter` rows (only `balanceAdapter` differs).
 
 This is by design: the per-item id is ephemeral (a withdrawal request is burned on claim; an LP/stake
 NFT can be transferred or burned), so it is never put in `positionId`. **Consumers reconciling at the
@@ -1363,6 +1409,7 @@ decodes use `AbiCoder.defaultAbiCoder()` from ethers.js. Protocol ID constants c
 | Adapter | `protocolSubId` slug | Legs emitted (`PositionKind`) |
 |---|---|---|
 | `ERC20DefaultBalanceAdapter` | `wallet` | `Wallet` |
+| `SickleWalletBalanceAdapter` | `wallet` | `Wallet` (idle balances in the account's vfat Sickle; same key as the account's own wallet rows) |
 | `AaveV3InstancesMeta` | `aave-v3-lending` | `Supplied`, `Collateral`, `Borrowed` |
 | `SparkLend` | `spark-lend` | `Supplied`, `Collateral`, `Borrowed` |
 | `AaveV3SafetyModule` | `aave-v3-safety-module` | `Staking`, `Rewards` |
@@ -1389,7 +1436,7 @@ decodes use `AbiCoder.defaultAbiCoder()` from ethers.js. Protocol ID constants c
 | `UniswapV2PoolsMeta` / `PancakeSwapV2PoolsMeta` | `uniswap-v2` / `pancakeswap-v2` | `Supplied` |
 | `UniswapV3SicklePoolsMeta` | `uniswap-v3` | `Supplied`, `Fees` (same legs and same positionId as `UniswapV3PoolsMeta`; the NFT may be held by the account or by its vfat Sickle) |
 | `UniswapV4SicklePoolsMeta` | `uniswap-v4` | `Supplied`, `Fees` |
-| `FablesSickleRangesMeta` | `fables` | `Supplied` (unstaked principal), `Staking` (staked principal), `Fees` (unstaked side only) |
+| `FablesSickleRangesMeta` | `fables` | `Supplied` (unstaked principal), `Staking` (staked principal), `Fees` (settled `owed` whatever the stake state, plus unstaked-share accrual; `isLocked` while the hook is paused) |
 | `Cap` | `cap` | `Supplied` (cUSD), `Staking` (stcUSD) |
 | `NexusMutualStakingPoolsAssistedBalanceAdapter` | `nexus-mutual-staking-pools` | `Staking`, `Rewards` |
 | `LidoWithdrawalQueue` | `lido-withdrawal` | `Supplied` (one leg per request; `isLocked` = pending; request id in `positionInstanceId`) |
@@ -1410,7 +1457,8 @@ const abi = AbiCoder.defaultAbiCoder();
 ```typescript
 const [asset] = abi.decode(["address"], pos.positionId);
 // asset — the ERC20 token address (same as balanceAsset.asset)
-// positionKind = Wallet
+// positionKind = Wallet. ERC20DefaultBalanceAdapter (held by the account) and SickleWalletBalanceAdapter (idle
+// in the account's vfat Sickle) emit this same shape; sum rows that share it, and read balanceAdapter for the source.
 ```
 
 #### Aave V3 / Spark — `aave-v3-lending` / `spark-lend`
@@ -1654,13 +1702,18 @@ const tokenId = BigInt(pos.positionInstanceId);
 ```typescript
 const [poolId] = abi.decode(["bytes32"], pos.positionId);
 // poolId — the v4 poolId of the pool the Fables hook runs; the hook, not the account, owns the v4 position.
+// It is NOT the adapter's governed instance, which is instanceOf(poolId) =
+// keccak256(abi.encode(keccak256("fables"), poolId)); to go from a row to its instance, hash the poolId.
 // The account's claim on it is an ERC-6909 share balance in a RANGE; that rangeId is the typed, ephemeral
-// pos.positionInstanceId (a uint256 widened to bytes32, the same shape as an NFT id).
+// pos.positionInstanceId (a uint256 widened to bytes32, the same shape as an NFT id). The account and its
+// Sickle can both report the same rangeId: sum those rows.
 // Supplied → unstaked range principal (currency0 and currency1 legs)
 // Staking  → the staked portion of that principal (withdraw auto-unstakes, so it is still withdrawable:
 //            isLocked stays false). A range can report both kinds at once.
 // Fees     → claimable fees, already net of the staked-share cut and the claim fee, which the hook takes at
-//            accrual. Staked ranges report no fee legs: their accrual is an offchain emissions claim.
+//            accrual: the settled `owed` whatever the stake state, plus accrual on the unstaked shares only
+//            (staked accrual is an offchain emissions claim). A range with no shares but fees owed reports
+//            only Fees. isLocked = true while the hook is paused.
 const rangeId = pos.positionInstanceId;
 ```
 
@@ -1794,6 +1847,7 @@ legs, and a worked example — for every balance adapter on `main`.
 | Adapter | `protocolSubId` | `protocolName()` | `positionLabels()` → (source) | `positionId` schema | `PositionKind` legs | Example breadcrumb |
 |---|---|---|---|---|---|---|
 | `ERC20DefaultBalanceAdapter` | `wallet` | `"Wallet"` | `[<symbol>]` (derived); `["native"]`; `[]` on revert | `abi.encode(address asset)` | Wallet | `["Wallet","USDC"]` |
+| `SickleWalletBalanceAdapter` | `wallet` | `"Wallet"` | `[<symbol>]` (derived); `["native"]`; `[]` for a malformed id | `abi.encode(address asset)` | Wallet (rows held in the account's vfat Sickle; same key as the account's own wallet rows) | `["Wallet","USDC"]` |
 | `AaveUmbrellaBalanceAdapter` | `aave-v3-umbrella` | `"Aave V3"` | `["Umbrella Module"]` (const) | `abi.encode(address stakeToken)` | Staking / Rewards | `["Aave V3","Umbrella Module"]` |
 | `AaveV3SafetyModuleBalanceAdapter` | `aave-v3-safety-module` | `"Aave V3"` | `["Safety Module"]` (const) | `abi.encode(address stakeToken)` | Staking / Rewards | `["Aave V3","Safety Module"]` |
 | `CapStablecoinBalanceAdapter` | `cap` | `"Cap"` | `["Stablecoin","cUSD"]` (const) | `abi.encode(address CUSD)` | Supplied | `["Cap","Stablecoin","cUSD"]` |
@@ -1836,9 +1890,9 @@ the same on every chain. Default `positionId` = base `_instancePositionId` (inst
 | `UniswapV3PoolsMetaBalanceAdapter` | `uniswap-v3` | `"Uniswap V3"` | `["AMM Liquidity Pool", "<sym0>/<sym1> <fee>%"]` (derived) | `abi.encode(address pool)` | Supplied / Fees | `["Uniswap V3","AMM Liquidity Pool","USDC/WETH 0.05%"]` |
 | `PancakeSwapV2PoolsMetaBalanceAdapter` | `pancakeswap-v2` | `"PancakeSwap V2"` | `["AMM Liquidity Pool", "<sym0>/<sym1>"]` (derived, inherited) | `abi.encode(address pair)` | Supplied | `["PancakeSwap V2","AMM Liquidity Pool","WBNB/BUSD"]` |
 | `PancakeSwapV3PoolsMetaBalanceAdapter` | `pancakeswap-v3` | `"PancakeSwap V3"` | `["AMM Liquidity Pool", "<sym0>/<sym1> <fee>%"]` (derived, inherited) | `abi.encode(address pool)` | Supplied / Fees | `["PancakeSwap V3","AMM Liquidity Pool","CAKE/WBNB 0.25%"]` |
-| `UniswapV3SicklePoolsMetaBalanceAdapter` | `uniswap-v3` | `"Uniswap V3"` | `["AMM Liquidity Pool", "<sym0>/<sym1> <fee>%"]` (derived, inherited) | `abi.encode(address pool)` | Supplied / Fees | `["Uniswap V3","AMM Liquidity Pool","CRCL/USDG 0.30%"]` |
+| `UniswapV3SicklePoolsMetaBalanceAdapter` | `uniswap-v3` | `"Uniswap V3"` | `["AMM Liquidity Pool", "<sym0>/<sym1> <fee>%"]` (derived; its own body, same output as the V3 adapter's) | `abi.encode(address pool)` | Supplied / Fees | `["Uniswap V3","AMM Liquidity Pool","CRCL/USDG 0.30%"]` |
 | `UniswapV4SicklePoolsMetaBalanceAdapter` | `uniswap-v4` | `"Uniswap V4"` | `["AMM Liquidity Pool", "<sym0>/<sym1>"]` (derived from the registered `PoolKey` preimage; no `<fee>%` segment — a v4 pool may carry the dynamic-fee flag) | **override** `abi.encode(bytes32 poolId)` (raw) | Supplied / Fees | `["Uniswap V4","AMM Liquidity Pool","ETH/USDG"]` |
-| `FablesSickleRangesMetaBalanceAdapter` | `fables` | `"Fables"` | `["AMM Liquidity Pool", "<sym0>/<sym1>"]` (derived from the registered `PoolKey` preimage) | **override** `abi.encode(bytes32 poolId)` (raw) | Supplied / Staking / Fees | `["Fables","AMM Liquidity Pool","ETH/USDG"]` |
+| `FablesSickleRangesMetaBalanceAdapter` | `fables` | `"Fables"` | `["AMM Liquidity Pool", "<sym0>/<sym1>"]` (derived from the registered `PoolKey` preimage, looked up via `instanceOf(poolId)`) | **override** `abi.encode(bytes32 poolId)` (raw pool id, read from the instance's registered key; the instance itself is `instanceOf(poolId)`) | Supplied / Staking / Fees | `["Fables","AMM Liquidity Pool","ETH/USDG"]` |
 
 #### Assisted adapters (`src/balances/AssistedBalanceAdapters/`)
 
@@ -1887,7 +1941,7 @@ what each argument refers to:
 | `address rewarder` (Convex) | The Convex `BaseRewardPool` ("rewarder") for that Curve LP. The underlying Curve pool, its coins and the CRV/CVX/extra rewards are derived from it. |
 | `address pool` (Uniswap V3 / PancakeSwap V3) | The Uniswap/PancakeSwap **V3 pool contract** (`factory.getPool(token0, token1, fee)`) — each fee tier is its own deployed pool, so the address identifies the token pair + fee tier. Keyed per pool; an account's NFTs in the same pool share it, and the four legs (token0/token1 × liquidity/fees) share it. The specific NFT id is **not** in positionId — it is the typed `positionInstanceId`. |
 | `bytes32 poolId` (Uniswap V4) | Uniswap V4's pool id — `keccak256(abi.encode(PoolKey))`, where the key is `(currency0, currency1, fee, tickSpacing, hooks)`. **Raw `bytes32`, not an address**: v4 holds every pool inside the PoolManager singleton, so there is no per-pool contract. The hash is one-way, so the adapter keeps a self-validating registered preimage per poolId (a key is accepted only under the id it hashes to) for labels and `underlyingAssetsSupported`. The four legs (currency0/currency1 × liquidity/fees) share it; the position NFT id is the typed `positionInstanceId`. |
-| `bytes32 poolId` (Fables) | The v4 pool id of the pool a Fables **hook** runs. The hook is the v4 position owner; the account holds an ERC-6909 share in one of the hook's ranges, and that `rangeId` is the typed `positionInstanceId`, not part of positionId. **Raw `bytes32`, not an address.** Principal (`Supplied` or `Staking`) and `Fees` legs of a range share it. Instance granularity is the pool, not the range, deliberately: per-range instances would put every re-centre behind the MANAGER key and make the NAV go quiet exactly when the book moves. |
+| `bytes32 poolId` (Fables) | The v4 pool id of the pool a Fables **hook** runs. The hook is the v4 position owner; the account holds an ERC-6909 share in one of the hook's ranges, and that `rangeId` is the typed `positionInstanceId`, not part of positionId. **Raw `bytes32`, not an address**, and **not** the governed instance coordinate, which is the namespaced `instanceOf(poolId) = keccak256(abi.encode(ProtocolIds.FABLES, poolId))` so the Uniswap V4 adapter can govern the same pool. Principal (`Supplied` or `Staking`) and `Fees` legs of a range share it. Instance granularity is the pool, not the range, deliberately: per-range instances would put every re-centre behind the MANAGER key and make the NAV go quiet exactly when the book moves. |
 | `address stakingPool` (Nexus) | The Nexus Mutual **staking-pool contract** (`StakingViewer.stakingPool(poolId)`, deterministic per poolId). Staking and reward legs (both NXM) share it. The `StakingNFT` id is the typed `positionInstanceId`, not in positionId. |
 | `address DISTRIBUTOR` (Merkl) | The Merkl `Distributor` (Angle Labs) — the claim target / trust anchor. All reward tokens claimed from it share this id and are told apart by `balanceAsset`. |
 | `address withdrawalQueue` (Lido) | Lido's `WithdrawalQueueERC721` — the contract that escrows stETH withdrawal requests and pays out ETH on claim. Static; claimable + locked legs share it. |

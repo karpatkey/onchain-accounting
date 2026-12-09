@@ -33,7 +33,8 @@ considered here and rejected — see below.
 Introduce `SickleHeldPositions` (`src/balances/MetaBalanceAdapters/vfat/`), an abstract mixin over
 `MetaBalanceAdapter`. A Sickle-aware adapter implements `_holderPositions(holder, instance, assetFilter)`
 instead of `_instancePositions`; the mixin calls it once for the account and once for the account's
-admitted Sickle, and concatenates.
+admitted Sickle, and concatenates. *(Amended 2026-12-09: the hook now takes a `budget` and the two calls
+share one per-instance budget, Sickle first; see the amendment.)*
 
 **An address is admitted as a second holder only when both immutable vfat contracts agree, in both
 directions:**
@@ -49,15 +50,18 @@ moves neither read.
 Both reads are bounded `StaticCallLib` probes and **fail open to "no second holder"** — no Sickle, a
 factory that does not answer, a mismatched owner, and an address with no code all resolve to
 `address(0)`. The direction of that failure is the family's: an unresolvable Sickle **under-reports**. The
-alternative is not "report an error", it is "price the whole fund at zero", because of the fail-open
-behaviour described above.
+alternative is not "report an error": resolution runs inside every instance's frame, so a revert there would
+make `MetaBalanceAdapter`'s per-instance `catch` drop each instance's legs for **both** holders, the
+account's own positions included. *(Corrected 2026-12-09: this paragraph previously said the alternative
+was "price the whole fund at zero". A revert drops the affected instances, not the fund.)*
 
 **Isolation stays the base's.** Both holder reads happen inside one `_instancePositions` frame, so the
 per-instance `try`/`catch` and the `GasStipendLib` exhaustion classification apply to the pair exactly as
 they do for every single-holder adapter. The fan-out is not widened and no shared code changes shape; the
 only edit to an existing contract is one `virtual` keyword on
 `UniswapV3PoolsMetaBalanceAdapter._instancePositions`, so the Sickle variant reuses that valuation rather
-than copying it.
+than copying it. *(Superseded 2026-12-09: that `virtual` was reverted and the base V3 adapter is
+byte-identical to `main`; the V3 Sickle adapter no longer subclasses it. See the amendment.)*
 
 ### Why not the Gearbox shape (Sickle as a governed instance)
 
@@ -73,7 +77,10 @@ its first deposit could be priced.
 **Positive**
 
 - A portfolio whose positions sit behind a vfat Sickle is priced correctly, with no NAV configuration per
-  fund and no privileged key in the read path.
+  fund and no privileged key in the read path. *(Narrowed 2026-12-09: what is priced is every **filed**
+  position in a **governed** pool, up to the per-instance budget. These three adapters never priced the
+  plain tokens a Sickle holds; `SickleWalletBalanceAdapter` now covers those for NAV-registered assets. See
+  the amendment.)*
 - The admission rule is a two-line check a reviewer can evaluate in isolation, and it is testable without
   a fork (both contracts are mockable).
 - The mixin is protocol-agnostic. Three adapters use it today (Uniswap V3, Uniswap V4, Fables); a fourth
@@ -93,3 +100,54 @@ its first deposit could be priced.
   The narrower boundary is the one every other adapter in this repo lives with, and the case it protected
   against (a hostile pool reverting only for the Sickle) is defended at its source in the Fables adapter
   instead.
+
+## Amendment — PR #353 review (2026-12-09)
+
+### One budget per instance, shared by both holders
+
+`SickleHeldPositions` now bounds each instance's walk at `INSTANCE_BUDGET = 64` entries in total, summed
+over both holders.
+
+- The hook is `_holderPositions(holder, instance, assetFilter, budget)`, returning `(rows, walked, valued)`.
+- `_walkInstance` reads the **Sickle first** with the full budget, because that is where a deployed
+  portfolio's positions sit. The **account** gets `INSTANCE_BUDGET − walkedBySickle` and is not read at all
+  when nothing is left.
+- A hook that reports `walked > budget` reverts `InstanceBudgetOverrun`, which drops the instance rather
+  than letting the bound silently stop holding.
+- Output order is unchanged: account rows, then Sickle rows.
+- `valued` counts the positions that passed every valuation gate. The adapters' `coverage` views sum it, so
+  a position cut by the budget shows as a gap ([ADR 0027](0027-ownership-validated-position-index.md)
+  amendment).
+
+The previous shape called an unbounded per-holder hook twice. One instance's gas then depended on how many
+entries each holder had, and every adapter carried its own cap (`MAX_POSITIONS`, `MAX_RANGES`). Those
+constants are gone.
+
+### The V3 Sickle adapter no longer subclasses the base V3 adapter
+
+Overriding `UniswapV3PoolsMetaBalanceAdapter._instancePositions` needed a `virtual` keyword on a contract
+whose bytecode is deployed on several chains. That edit is reverted, and the base file is byte-identical to
+`main`.
+
+`UniswapV3SicklePoolsMetaBalanceAdapter` now extends `MetaBalanceAdapter` and `SickleHeldPositions`
+directly. It walks a consented `V3PositionIndex` bucket per (holder, pool) instead of `tokenOfOwnerByIndex`
+(ADR 0027 amendment). It shares the per-position maths through `UniswapV3PoolLib`, so the amounts cannot
+diverge. It repeats the slugs, positionId, pool-token gate, leg filter and labels, which must stay in step
+with the base adapter.
+
+### Idle Sickle balances: `SickleWalletBalanceAdapter`
+
+The three LP adapters value LP positions only. Tokens a re-centre, partial exit or fee claim leaves in the
+Sickle were priced by nobody, because `ERC20DefaultBalanceAdapter` reads only `balanceOf(account)`.
+
+`SickleWalletBalanceAdapter` (`src/balances/BalanceAdapters/`) is a new plain adapter for those tokens:
+
+- It reports the admitted Sickle's ERC20 balance of every NAV-registered asset, and its native balance under
+  the ERC-7528 sentinel.
+- The Sickle is admitted by the same two-way check (`SickleLib.sickleOf`). Any failure resolves to "no
+  Sickle" and an empty result, so it can only under-report.
+- It never reads the account's own balances, which the default adapter already reports.
+- Its rows carry the wallet identity (`WALLET` slugs, `abi.encode(asset)`, `Wallet` kind), so they are
+  summed with the account's own wallet rows. `balanceAdapter` tells the two sources apart.
+
+`ERC20DefaultBalanceAdapter` is unchanged; it is deployed fleet-wide and immutable.

@@ -80,3 +80,33 @@ contract MockZeroOwnerSickle {
         return address(0);
     }
 }
+
+/// @notice Minimal position NFT for the consented index tests: an `ownerOf` that reverts for an unminted or burned
+///         id (as the V3/V4 position managers do) and a per-id pool, the bucket key.
+/// @dev Transfers are unauthenticated on purpose — the tests stand in for gifts and rebalances, not for ERC-721.
+contract MockPositionNft {
+    mapping(uint256 => address) internal _owner;
+    mapping(uint256 => bytes32) internal _pool;
+
+    function mint(address to, uint256 id, bytes32 pool) external {
+        _owner[id] = to;
+        _pool[id] = pool;
+    }
+
+    function poolOf(uint256 id) external view returns (bytes32) {
+        return _pool[id];
+    }
+
+    function transfer(uint256 id, address to) external {
+        _owner[id] = to;
+    }
+
+    function burn(uint256 id) external {
+        delete _owner[id];
+    }
+
+    function ownerOf(uint256 id) external view returns (address owner) {
+        owner = _owner[id];
+        require(owner != address(0), "NOT_MINTED");
+    }
+}

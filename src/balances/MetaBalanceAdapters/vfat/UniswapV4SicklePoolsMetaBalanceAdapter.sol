@@ -183,38 +183,25 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
     // Meta hooks
     //
 
-    /// @inheritdoc MetaBalanceAdapter
-    /// @dev Resolved explicitly to {SickleHeldPositions}: both parents declare this hook, {MetaBalanceAdapter} as the
-    ///      abstract fan-out point and {SickleHeldPositions} as the two-holder implementation of it, and the whole
-    ///      point of this adapter is that the second one wins. The concrete per-venue read lives in
-    ///      {_holderPositions}, which the mixin calls once for the account and once for its Sickle.
-    function _instancePositions(address account, bytes32 instance, address assetFilter)
-        internal
-        view
-        override(MetaBalanceAdapter, SickleHeldPositions)
-        returns (INAVCalculator.PositionBalance[] memory)
-    {
-        return SickleHeldPositions._instancePositions(account, instance, assetFilter);
-    }
-
     /// @inheritdoc SickleHeldPositions
-    /// @dev `instance` is the V4 pool id. Walks the holder's filed ids (capped at {MAX_POSITIONS}), keeps the ones
-    ///      the PositionManager still attributes to `holder` whose PoolKey hashes to this instance, and emits up to
-    ///      4 legs per position: `Supplied` x2 (in-range split) + `Fees` x2 (full unclaimed) — dropping zeros,
-    ///      honouring `assetFilter`, and dropping any position whose currencies are not both registered.
-    function _holderPositions(address holder, bytes32 instance, address assetFilter)
+    /// @dev `instance` is the V4 pool id. Walks the holder's filed ids (capped at {MAX_POSITIONS} and at `budget`),
+    ///      keeps the ones the PositionManager still attributes to `holder` whose PoolKey hashes to this instance, and
+    ///      emits up to 4 legs per position: `Supplied` x2 (in-range split) + `Fees` x2 (full unclaimed) — dropping
+    ///      zeros, honouring `assetFilter`, and dropping any position whose currencies are not both registered.
+    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         override
-        returns (INAVCalculator.PositionBalance[] memory)
+        returns (INAVCalculator.PositionBalance[] memory, uint256 walked, uint256 valued)
     {
         uint256[] memory ids = POSITION_INDEX.indexedTokenIds(holder);
         uint256 max = ids.length > MAX_POSITIONS ? MAX_POSITIONS : ids.length;
-        if (max == 0) return new INAVCalculator.PositionBalance[](0);
+        walked = max > budget ? budget : max;
+        if (walked == 0) return (new INAVCalculator.PositionBalance[](0), 0, 0);
 
         bytes memory positionId = _instancePositionId(instance);
         // Up to 4 legs per position (liq0, liq1, fee0, fee1).
-        INAVCalculator.PositionBalance[] memory temp = new INAVCalculator.PositionBalance[](max * 4);
+        INAVCalculator.PositionBalance[] memory temp = new INAVCalculator.PositionBalance[](walked * 4);
         uint256 count;
 
         // The registry/filter gate is resolved once, from the first position that matches. Every matched position in
@@ -227,7 +214,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         bool emit0;
         bool emit1;
 
-        for (uint256 i; i < max; ++i) {
+        for (uint256 i; i < walked; ++i) {
             Legs memory legs = _legs(holder, instance, ids[i]);
             if (!legs.matched) continue;
 
@@ -243,7 +230,8 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
                     emit1 = assetFilter == address(0) || assetFilter == legs.currency1;
                 }
             }
-            if (!emit0 && !emit1) return new INAVCalculator.PositionBalance[](0);
+            if (!emit0 && !emit1) return (new INAVCalculator.PositionBalance[](0), walked, 0);
+            ++valued;
 
             bytes32 instanceId = bytes32(ids[i]);
             if (emit0 && legs.amount0 != 0) {
@@ -264,7 +252,7 @@ contract UniswapV4SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHel
         for (uint256 i; i < count; ++i) {
             positions[i] = temp[i];
         }
-        return positions;
+        return (positions, walked, valued);
     }
 
     /// @inheritdoc MetaBalanceAdapter

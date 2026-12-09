@@ -95,13 +95,15 @@ contract UniswapV3SicklePoolsMetaBalanceAdapter is UniswapV3PoolsMetaBalanceAdap
 
     /// @inheritdoc SickleHeldPositions
     /// @dev The base adapter's per-account read, called once per holder. `holder` is already resolved — nothing
-    ///      here may re-resolve anything from it, or an account's Sickle's Sickle would be walked.
-    function _holderPositions(address holder, bytes32 instance, address assetFilter)
+    ///      here may re-resolve anything from it, or an account's Sickle's Sickle would be walked. The base walks
+    ///      under its own `MAX_POSITIONS` cap and has no coverage surface, so this reports `walked = 0` and
+    ///      `valued = 0` and leaves the budget unspent.
+    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256)
         internal
         view
         override
-        returns (INAVCalculator.PositionBalance[] memory)
+        returns (INAVCalculator.PositionBalance[] memory rows, uint256 walked, uint256 valued)
     {
-        return UniswapV3PoolsMetaBalanceAdapter._instancePositions(holder, instance, assetFilter);
+        rows = UniswapV3PoolsMetaBalanceAdapter._instancePositions(holder, instance, assetFilter);
     }
 }

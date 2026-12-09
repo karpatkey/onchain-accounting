@@ -20,20 +20,42 @@ import {
 } from "test/balances/MetaBalanceAdapters/vfat/SickleMocks.sol";
 
 /// @notice Smallest possible concrete {SickleHeldPositions}: the instance coordinate is a token address and each
-///         holder reports one `Supplied` leg of a test-set amount. It carries NO protocol logic, so every
-///         assertion below is about the mixin's admission rule and its concatenation, not about any venue.
+///         holder holds a test-set number of positions in it, each reporting one `Supplied` leg of a test-set
+///         amount. It carries NO protocol logic, so every assertion below is about the mixin's admission rule, its
+///         shared budget and its concatenation, not about any venue.
 /// @dev Declared here rather than in a shared mocks file because it exists only to make the abstract mixin
 ///      instantiable; nothing else should reuse it.
 contract TestSickleAdapter is SickleHeldPositions {
-    mapping(address => mapping(address => uint256)) public amountOf; // holder => token => amount
+    mapping(address => mapping(address => uint256)) public amountOf; // holder => token => amount per position
+    mapping(address => mapping(address => uint256)) public countOf; // holder => token => positions held
+    mapping(address => uint256) public overrunOf; // holder => entries over budget the hook claims to walk
 
     constructor(address navCalculator_, address sickleFactory_)
         MetaBalanceAdapter(navCalculator_)
         SickleHeldPositions(sickleFactory_)
     {}
 
+    /// @dev One position of `amount`.
     function setAmount(address holder, address token, uint256 amount) external {
+        setPositions(holder, token, 1, amount);
+    }
+
+    function setPositions(address holder, address token, uint256 count, uint256 amount) public {
+        countOf[holder][token] = count;
         amountOf[holder][token] = amount;
+    }
+
+    /// @dev Makes the hook break its `walked <= budget` contract for `holder`.
+    function setOverrun(address holder, uint256 extra) external {
+        overrunOf[holder] = extra;
+    }
+
+    function walkInstance(address account, bytes32 instance, address assetFilter)
+        external
+        view
+        returns (INAVCalculator.PositionBalance[] memory rows, uint256 valued)
+    {
+        return _walkInstance(account, instance, assetFilter);
     }
 
     function _protocolBrand() internal pure override returns (bytes32) {
@@ -48,19 +70,27 @@ contract TestSickleAdapter is SickleHeldPositions {
         return ProtocolIds.UNISWAP_V3;
     }
 
-    /// @dev One leg per holder, gated exactly as a real adapter gates: `_eligible` (assetFilter + registry).
-    function _holderPositions(address holder, bytes32 instance, address assetFilter)
+    /// @dev Walks `min(count, budget)` positions, gated exactly as a real adapter gates: `_eligible` (assetFilter +
+    ///      registry). A failed gate still spends the walk but values nothing.
+    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         override
-        returns (INAVCalculator.PositionBalance[] memory out)
+        returns (INAVCalculator.PositionBalance[] memory out, uint256 walked, uint256 valued)
     {
         address token = _toAddress(instance);
+        uint256 count = countOf[holder][token];
+        walked = count > budget ? budget : count;
         uint256 amount = amountOf[holder][token];
         (INAVCalculator.Asset memory info, bool ok) = _eligible(token, assetFilter);
-        if (!ok || amount == 0) return new INAVCalculator.PositionBalance[](0);
-        out = new INAVCalculator.PositionBalance[](1);
-        out[0] = _leg(info, amount, false, abi.encode(token), PositionKind.Supplied);
+        if (ok && amount != 0) {
+            valued = walked;
+            out = new INAVCalculator.PositionBalance[](walked);
+            for (uint256 i; i < walked; ++i) {
+                out[i] = _leg(info, amount, false, abi.encode(token), PositionKind.Supplied);
+            }
+        }
+        walked += overrunOf[holder];
     }
 
     function _instanceAssets(bytes32 instance) internal pure override returns (address[] memory assets) {
@@ -276,5 +306,82 @@ contract SickleHeldPositionsTest is Test {
 
         assertEq(meta.sickleOf(alice), address(0));
         assertEq(_read(alice).length, 1);
+    }
+
+    //
+    // Shared per-instance budget
+    //
+
+    /// @notice The Sickle is walked first and the account gets only what is left: 60 Sickle positions leave the
+    ///         account 4 of its 10, and the rows still come back account first.
+    function test_budget_sickleWalkedFirst_accountGetsRemainder() public {
+        address sickle = _deploySickle(alice, alice);
+        meta.setPositions(sickle, address(token), 60, 7);
+        meta.setPositions(alice, address(token), 10, 5);
+
+        (INAVCalculator.PositionBalance[] memory rows, uint256 valued) =
+            meta.walkInstance(alice, _instance()[0], address(0));
+        uint256 budget = meta.INSTANCE_BUDGET();
+        assertEq(budget, 64);
+        assertEq(rows.length, budget, "64 entries in total, not 70");
+        assertEq(valued, budget, "every walked position passed the gate");
+        for (uint256 i; i < 4; ++i) {
+            assertEq(rows[i].amount, 5, "the account's 4 remaining rows come first");
+        }
+        for (uint256 i = 4; i < budget; ++i) {
+            assertEq(rows[i].amount, 7, "then all 60 of the Sickle's");
+        }
+    }
+
+    /// @notice A Sickle that fills the budget leaves the account nothing, so it is not walked at all.
+    function test_budget_fullSickleStarvesAccount() public {
+        address sickle = _deploySickle(alice, alice);
+        meta.setPositions(sickle, address(token), 100, 7);
+        meta.setPositions(alice, address(token), 1, 5);
+
+        INAVCalculator.PositionBalance[] memory rows = _read(alice);
+        assertEq(rows.length, 64, "capped at the budget");
+        assertEq(rows[0].amount, 7, "no account row: the Sickle took the whole budget");
+    }
+
+    /// @notice Without an admitted Sickle the account gets the whole budget.
+    function test_budget_noSickle_accountGetsFullBudget() public {
+        meta.setPositions(alice, address(token), 100, 5);
+        assertEq(_read(alice).length, 64);
+    }
+
+    /// @notice A gate failure spends the walk but values nothing.
+    function test_budget_gateFailureValuesNothing() public {
+        address sickle = _deploySickle(alice, alice);
+        meta.setPositions(sickle, address(token), 3, 7);
+        nav.unregisterAssetHelper(address(token));
+        (INAVCalculator.PositionBalance[] memory rows, uint256 valued) =
+            meta.walkInstance(alice, _instance()[0], address(0));
+        assertEq(rows.length, 0);
+        assertEq(valued, 0);
+    }
+
+    /// @notice `walked > budget` cannot get through: a hook that claims to have walked past what it was given reverts
+    ///         the instance, so the whole instance drops out rather than the bound silently failing.
+    function test_budget_overrunByAccountReverts() public {
+        address sickle = _deploySickle(alice, alice);
+        meta.setPositions(sickle, address(token), 60, 7);
+        meta.setPositions(alice, address(token), 10, 5);
+        meta.setOverrun(alice, 1);
+
+        vm.expectRevert(abi.encodeWithSelector(SickleHeldPositions.InstanceBudgetOverrun.selector, alice, 5, 4));
+        meta.walkInstance(alice, _instance()[0], address(0));
+
+        assertEq(_read(alice).length, 0, "the overrunning instance is dropped by the per-instance catch");
+    }
+
+    /// @notice Same for the Sickle, which is handed the whole budget.
+    function test_budget_overrunBySickleReverts() public {
+        address sickle = _deploySickle(alice, alice);
+        meta.setPositions(sickle, address(token), 64, 7);
+        meta.setOverrun(sickle, 1);
+
+        vm.expectRevert(abi.encodeWithSelector(SickleHeldPositions.InstanceBudgetOverrun.selector, sickle, 65, 64));
+        meta.walkInstance(alice, _instance()[0], address(0));
     }
 }

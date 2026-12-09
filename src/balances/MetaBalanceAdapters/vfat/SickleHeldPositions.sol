@@ -4,8 +4,8 @@ pragma solidity ^0.8;
 import {MetaBalanceAdapter} from "src/balances/MetaBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
-import {StaticCallLib} from "src/utils/StaticCallLib.sol";
-import {ISickle, ISickleFactory} from "./ISickleFactory.sol";
+import {ISickleFactory} from "./ISickleFactory.sol";
+import {SickleLib} from "./SickleLib.sol";
 
 /// @title SickleHeldPositions
 /// @author KPK
@@ -31,12 +31,12 @@ import {ISickle, ISickleFactory} from "./ISickleFactory.sol";
 ///      difference is that vfat publishes the forward map too, so the check runs both ways. See
 ///      [ADR 0026](../../../../docs/decisions/0026-sickle-held-positions.md).
 ///
-/// @dev **FAIL-OPEN, DELIBERATELY, AND ONLY HERE.** Every read in {sickleOf} is a bounded `StaticCallLib` probe, and
-///      any failure — no Sickle, a factory that does not answer, an owner mismatch — resolves to "this account has no
-///      second holder", never to a revert. The direction is the family's: an unresolvable Sickle **under-reports** the
-///      account. Reverting instead would be strictly worse than useless, because `PriceFeedLib._getAdapterPositions`
-///      reads an adapter revert as "nothing to report", so the whole adapter — every instance, both holders — would
-///      silently price at zero.
+/// @dev **FAIL-OPEN, DELIBERATELY, AND ONLY HERE.** Every read in {sickleOf} is a bounded `StaticCallLib` probe
+///      ({SickleLib}), and any failure — no Sickle, a factory that does not answer, an owner mismatch — resolves to
+///      "this account has no second holder", never to a revert. The direction is the family's: an unresolvable
+///      Sickle **under-reports** the account. Reverting instead would be strictly worse, because {sickleOf} runs
+///      inside every instance's frame: {MetaBalanceAdapter}'s per-instance `catch` would drop each instance's legs
+///      for BOTH holders, the account's own positions included.
 ///
 /// @dev **ISOLATION IS THE BASE'S, UNCHANGED.** Both holder reads happen inside ONE `_instancePositions` frame, so
 ///      {MetaBalanceAdapter}'s per-instance `try`/`catch` and its {GasStipendLib} exhaustion classification apply to
@@ -44,12 +44,24 @@ import {ISickle, ISickleFactory} from "./ISickleFactory.sol";
 ///      for both holders and nothing else, and an instance that runs out of gas still reverts
 ///      `InstanceGasExhausted` rather than returning a short answer.
 ///
+/// @dev **ONE BUDGET PER INSTANCE, SHARED BY BOTH HOLDERS.** Each instance walks at most {INSTANCE_BUDGET} entries in
+///      total, so the gas of one instance is bounded no matter how the entries are split between the holders. The
+///      Sickle is walked first because it is where a deployed portfolio's positions sit; the account gets what is
+///      left. A hook that reports walking more than it was given reverts {InstanceBudgetOverrun}, which drops the
+///      instance rather than letting the bound silently stop holding.
+///
 /// @dev **COST.** Two extra staticcalls per instance (the pair is re-resolved per instance because a `view` adapter
 ///      has nowhere to cache it). Both hit the same two addresses for the whole fan-out, so only the first instance
 ///      pays cold-account pricing.
 abstract contract SickleHeldPositions is MetaBalanceAdapter {
+    /// @notice Most entries one instance walks, summed over the Sickle and the account.
+    uint256 public constant INSTANCE_BUDGET = 64;
+
     /// @notice vfat's `SickleFactory` — the forward `owner → sickle` map. Immutable, per chain.
     ISickleFactory public immutable SICKLE_FACTORY;
+
+    /// @notice A {_holderPositions} implementation reported walking more entries than its budget allowed.
+    error InstanceBudgetOverrun(address holder, uint256 walked, uint256 budget);
 
     /// @param sickleFactory_ vfat SickleFactory for this chain. Must be a contract.
     constructor(address sickleFactory_) {
@@ -58,63 +70,75 @@ abstract contract SickleHeldPositions is MetaBalanceAdapter {
     }
 
     /// @notice The Sickle whose positions count as `account`'s, or `address(0)` when there is none to admit.
-    /// @dev Admits only on agreement in both directions (see the contract-level `@dev`). Returns `address(0)` when
-    ///      the factory does not answer, when no Sickle is recorded, when the recorded address holds no code, when
-    ///      the Sickle does not answer `owner()`, or when it names a different owner. Also returns `address(0)` when
-    ///      the Sickle IS the account (querying a Sickle directly is supported — it is its own holder and has no
-    ///      Sickle of its own), so no holder is ever read twice.
-    /// @dev A MALFORMED reply (a word whose upper 96 bits are dirty) is REJECTED, not masked: `address(0)` is a
-    ///      meaningful branch value here ("no second holder"), so masking a broken word down to an address would
-    ///      admit a holder nobody attested to — which is exactly why {StaticCallLib} offers the strict form.
-    ///      Nothing in this function reverts.
+    /// @dev Admits only on agreement in both directions (see the contract-level `@dev` and
+    ///      {SickleLib.sickleOf}). Nothing in this function reverts.
     function sickleOf(address account) public view returns (address) {
-        (bool okFwd, address sickle, bool badFwd) =
-            StaticCallLib.safeAddrStrict(address(SICKLE_FACTORY), abi.encodeCall(ISickleFactory.sickles, (account)));
-        if (!okFwd || badFwd || sickle == address(0) || sickle == account || sickle.code.length == 0) {
-            return address(0);
-        }
-
-        (bool okRev, address owner, bool badRev) =
-            StaticCallLib.safeAddrStrict(sickle, abi.encodeCall(ISickle.owner, ()));
-        if (!okRev || badRev || owner == address(0) || owner != account) return address(0);
-
-        return sickle;
+        return SickleLib.sickleOf(SICKLE_FACTORY, account);
     }
 
     /// @inheritdoc MetaBalanceAdapter
-    /// @dev Reads the instance for the account and for its admitted Sickle, and concatenates. `virtual` so a concrete
-    ///      adapter can still specialise, though none needs to.
+    /// @dev The rows of {_walkInstance}. `virtual` so a concrete adapter can still specialise, though none needs to.
     function _instancePositions(address account, bytes32 instance, address assetFilter)
         internal
         view
         virtual
         override
-        returns (INAVCalculator.PositionBalance[] memory)
+        returns (INAVCalculator.PositionBalance[] memory rows)
     {
-        INAVCalculator.PositionBalance[] memory own = _holderPositions(account, instance, assetFilter);
-
-        address sickle = sickleOf(account);
-        if (sickle == address(0)) return own;
-
-        INAVCalculator.PositionBalance[] memory held = _holderPositions(sickle, instance, assetFilter);
-        if (held.length == 0) return own;
-        if (own.length == 0) return held;
-
-        INAVCalculator.PositionBalance[] memory all = new INAVCalculator.PositionBalance[](own.length + held.length);
-        for (uint256 i; i < own.length; ++i) {
-            all[i] = own[i];
-        }
-        for (uint256 i; i < held.length; ++i) {
-            all[own.length + i] = held[i];
-        }
-        return all;
+        (rows,) = _walkInstance(account, instance, assetFilter);
     }
 
-    /// @notice One holder, one instance: the per-venue read this mixin calls twice.
+    /// @notice Reads one instance for the account's admitted Sickle and for the account, under one shared budget.
+    /// @dev The Sickle is walked first with the full {INSTANCE_BUDGET}; the account gets the remainder and is not
+    ///      read at all when nothing is left. Rows come back account first, then Sickle, the order consumers have
+    ///      always seen.
+    /// @return rows The account's rows followed by the Sickle's.
+    /// @return valued Positions, over both holders, that passed every valuation gate.
+    function _walkInstance(address account, bytes32 instance, address assetFilter)
+        internal
+        view
+        returns (INAVCalculator.PositionBalance[] memory rows, uint256 valued)
+    {
+        uint256 remaining = INSTANCE_BUDGET;
+        INAVCalculator.PositionBalance[] memory held;
+        address sickle = sickleOf(account);
+        if (sickle != address(0)) {
+            uint256 walked;
+            (held, walked, valued) = _holderPositions(sickle, instance, assetFilter, remaining);
+            if (walked > remaining) revert InstanceBudgetOverrun(sickle, walked, remaining);
+            remaining -= walked;
+        }
+
+        INAVCalculator.PositionBalance[] memory own;
+        if (remaining != 0) {
+            uint256 walkedOwn;
+            uint256 valuedOwn;
+            (own, walkedOwn, valuedOwn) = _holderPositions(account, instance, assetFilter, remaining);
+            if (walkedOwn > remaining) revert InstanceBudgetOverrun(account, walkedOwn, remaining);
+            valued += valuedOwn;
+        }
+
+        if (held.length == 0) return (own, valued);
+        if (own.length == 0) return (held, valued);
+
+        rows = new INAVCalculator.PositionBalance[](own.length + held.length);
+        for (uint256 i; i < own.length; ++i) {
+            rows[i] = own[i];
+        }
+        for (uint256 i; i < held.length; ++i) {
+            rows[own.length + i] = held[i];
+        }
+    }
+
+    /// @notice One holder, one instance: the per-venue read this mixin calls once per holder.
     /// @dev Implementations receive a HOLDER, not the queried account, and must not re-resolve anything from it.
-    function _holderPositions(address holder, bytes32 instance, address assetFilter)
+    /// @param budget Most entries this call may walk.
+    /// @return rows The holder's legs in this instance.
+    /// @return walked Entries actually walked; MUST be `<= budget`.
+    /// @return valued Positions that passed every valuation gate (counted even when all their legs are zero).
+    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         virtual
-        returns (INAVCalculator.PositionBalance[] memory);
+        returns (INAVCalculator.PositionBalance[] memory rows, uint256 walked, uint256 valued);
 }

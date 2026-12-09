@@ -321,27 +321,27 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ///      other address are never loaded and never called, so a stranger's entry can neither revert this
     ///      read nor make it expensive. An instance with no registered key returns no rows at all.
     ///
-    ///      The walk is capped at the bucket's first {MAX_RANGES} entries. The per-hook bucketing already narrows
-    ///      what can fill that window to ranges the holder held shares in on this one governed hook when they
-    ///      were filed (the index refuses to file anything else), leaving the ERC-6909 dust residual — someone
-    ///      gifting dust shares in many real ranges. That is an OPEN medium finding (2 Oct 2026), and with the
+    ///      The walk is capped at the bucket's first {MAX_RANGES} entries and at `budget`. The per-hook bucketing
+    ///      already narrows what can fill that window to ranges the holder held shares in on this one governed
+    ///      hook when they were filed (the index refuses to file anything else), leaving the ERC-6909 dust residual —
+    ///      someone gifting dust shares in many real ranges. That is an OPEN medium finding (2 Oct 2026), and with the
     ///      cap its failure mode is a SHORT answer, not a revert: entries past the window are not valued, and
     ///      {coverage} shows the gap as `live < filed`. Stale entries can be pruned out of the window; live
     ///      dust cannot.
-    function _holderPositions(address holder, bytes32 instance, address assetFilter)
+    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         override
-        returns (INAVCalculator.PositionBalance[] memory)
+        returns (INAVCalculator.PositionBalance[] memory, uint256 walked, uint256 valued)
     {
         address hook = _poolHook[instance];
-        if (hook == address(0)) return new INAVCalculator.PositionBalance[](0);
+        if (hook == address(0)) return (new INAVCalculator.PositionBalance[](0), 0, 0);
 
         address[2] memory pair = _poolCurrencies[instance];
         // Fast path: a non-zero `assetFilter` matching neither currency can only ever yield an empty result,
         // so skip the registry lookups and the whole bucket walk below.
         if (assetFilter != address(0) && assetFilter != pair[0] && assetFilter != pair[1]) {
-            return new INAVCalculator.PositionBalance[](0);
+            return (new INAVCalculator.PositionBalance[](0), 0, 0);
         }
 
         // Both currencies must be registered: valuing the LP split needs both oracle prices.
@@ -350,20 +350,22 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         bool reg1;
         (ctx.asset0, reg0) = _getAssetInfo(pair[0]);
         (ctx.asset1, reg1) = _getAssetInfo(pair[1]);
-        if (!reg0 || !reg1) return new INAVCalculator.PositionBalance[](0);
+        if (!reg0 || !reg1) return (new INAVCalculator.PositionBalance[](0), 0, 0);
         ctx.emit0 = assetFilter == address(0) || assetFilter == pair[0];
         ctx.emit1 = assetFilter == address(0) || assetFilter == pair[1];
         ctx.positionId = _instancePositionId(instance);
 
         uint256[] memory ids = RANGE_INDEX.indexedRangeIds(holder, hook);
         uint256 n = ids.length > MAX_RANGES ? MAX_RANGES : ids.length;
+        walked = n > budget ? budget : n;
         // Six legs per range at most: unstaked principal x2, staked principal x2, fees x2.
-        INAVCalculator.PositionBalance[] memory buf = new INAVCalculator.PositionBalance[](n * 6);
+        INAVCalculator.PositionBalance[] memory buf = new INAVCalculator.PositionBalance[](walked * 6);
         uint256 k;
 
-        for (uint256 i; i < n; ++i) {
+        for (uint256 i; i < walked; ++i) {
             Legs memory legs = _legs(hook, holder, instance, ids[i]);
             if (!legs.matched) continue;
+            ++valued;
             ctx.positionInstanceId = bytes32(ids[i]);
             k = _emitLegs(buf, k, legs, ctx);
         }
@@ -372,7 +374,7 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         for (uint256 i; i < k; ++i) {
             out[i] = buf[i];
         }
-        return out;
+        return (out, walked, valued);
     }
 
     /// @inheritdoc MetaBalanceAdapter

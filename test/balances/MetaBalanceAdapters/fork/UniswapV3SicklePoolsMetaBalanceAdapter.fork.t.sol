@@ -5,6 +5,9 @@ import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.
 import {
     UniswapV3SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV3SicklePoolsMetaBalanceAdapter.sol";
+import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
+import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
+import {IBalances} from "src/balances/IBalances.sol";
 import {
     INonfungiblePositionManager,
     UniswapV3PoolLib
@@ -38,7 +41,9 @@ interface IPool {
 /// @title UniswapV3SicklePoolsMetaBalanceForkTest
 /// @notice Fork tests against Robinhood Chain (chain id 4663) and a REAL vfat Sickle: the kRHUSD Fund Avatar Safe
 ///         holds no Uniswap V3 NFT itself, its Sickle holds the whole book, and the adapter must report the
-///         Sickle's legs when asked about the Avatar.
+///         Sickle's legs when asked about the Avatar — once they are filed in a v2 {V3PositionIndex}. The index is
+///         deployed on the fork, and the Avatar files the Sickle's live NFTs (enumerated on chain) through the real
+///         vfat factory/Sickle consent check.
 ///
 /// @dev **WHAT IS TRUE AT THE PINNED BLOCK** (all measured 16 Oct 2026 at block 90,186,157, chain head was
 ///      90,186,157 at the time of measurement):
@@ -69,12 +74,26 @@ contract UniswapV3SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
     ///      change which tokenIds exist.
     uint256 public constant FORK_BLOCK = 90_186_157;
 
+    V3PositionIndex public index;
     UniswapV3SicklePoolsMetaBalanceAdapter public meta;
 
     function setUp() public override {
         super.setUp();
         balances = _deployBalancesForAdapter(_assets());
-        meta = new UniswapV3SicklePoolsMetaBalanceAdapter(NPM, address(balances), SICKLE_FACTORY);
+        index = new V3PositionIndex(NPM, SICKLE_FACTORY);
+        meta = new UniswapV3SicklePoolsMetaBalanceAdapter(NPM, address(index), address(balances), SICKLE_FACTORY);
+        _fileSickleBook(index);
+    }
+
+    /// @dev The Avatar (the Sickle's verified owner) files every NFT its Sickle holds, as the fund's Safe would.
+    function _fileSickleBook(V3PositionIndex idx) internal {
+        uint256 n = INonfungiblePositionManager(NPM).balanceOf(SICKLE);
+        uint256[] memory ids = new uint256[](n);
+        for (uint256 i = 0; i < n; i++) {
+            ids[i] = INonfungiblePositionManager(NPM).tokenOfOwnerByIndex(SICKLE, i);
+        }
+        vm.prank(AVATAR);
+        idx.file(SICKLE, ids);
     }
 
     function _setupFork() internal override {
@@ -180,13 +199,46 @@ contract UniswapV3SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
         address[] memory onlyUsdg = new address[](1);
         onlyUsdg[0] = USDG;
         UniswapV3SicklePoolsMetaBalanceAdapter half = new UniswapV3SicklePoolsMetaBalanceAdapter(
-            NPM, address(_deployBalancesForAdapter(onlyUsdg)), SICKLE_FACTORY
+            NPM, address(index), address(_deployBalancesForAdapter(onlyUsdg)), SICKLE_FACTORY
         );
         assertEq(
             half.getAdapterPositionsForInstances(AVATAR, _poolInstance(), address(0)).length,
             0,
             "CRCL unregistered: the whole instance is dropped"
         );
+    }
+
+    /// @notice Nothing is valued from an index the fund never filed into, even though the Sickle holds the NFTs.
+    function test_unfiledBook_isNotValued() public {
+        V3PositionIndex empty = new V3PositionIndex(NPM, SICKLE_FACTORY);
+        UniswapV3SicklePoolsMetaBalanceAdapter bare =
+            new UniswapV3SicklePoolsMetaBalanceAdapter(NPM, address(empty), address(balances), SICKLE_FACTORY);
+        assertEq(bare.getAdapterPositionsForInstances(AVATAR, _poolInstance(), address(0)).length, 0);
+    }
+
+    /// @notice The live vfat contracts admit the Avatar as the Sickle's filer and refuse anyone else.
+    function test_strangerCannotFileForTheSickle() public {
+        address stranger = makeAddr("stranger");
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = SICKLE_TOKEN_ID;
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, SICKLE));
+        index.file(SICKLE, ids);
+        assertTrue(index.canFile(AVATAR, SICKLE), "the verified Sickle owner consents for it");
+    }
+
+    /// @notice With only this pool governed, coverage counts its one position as valued against the whole book held.
+    function test_coverage_countsTheGovernedPool() public {
+        vm.mockCall(
+            address(balances), abi.encodeCall(IBalances.getMetaInstances, (address(meta))), abi.encode(_poolInstance())
+        );
+        (uint256 valued, uint256 held, uint256 dismissed) = meta.coverage(AVATAR);
+        assertEq(valued, 1, "the USDG/CRCL position");
+        assertEq(
+            held,
+            INonfungiblePositionManager(NPM).balanceOf(SICKLE) + INonfungiblePositionManager(NPM).balanceOf(AVATAR)
+        );
+        assertEq(dismissed, 0);
     }
 
     function _adapterPrincipal() internal view returns (uint256 usdg, uint256 crcl) {
@@ -207,13 +259,13 @@ contract UniswapV3SicklePoolsMetaBalanceForkTest is BalanceAdapterTestBase {
         }
     }
 
-    /// @dev Walks the SICKLE's NFTs (the holder the mixin resolves to) and sums the USDG/CRCL ones. Kept as a thin
-    ///      outer loop so each frame stays inside the stack window, exactly as the upstream V3 fork test does.
+    /// @dev Walks the SICKLE's NFTs (the holder the mixin resolves to; every one is filed in setUp) and sums the
+    ///      USDG/CRCL ones. Kept as a thin outer loop so each frame stays inside the stack window, exactly as the
+    ///      upstream V3 fork test does.
     function _recomputeInline() internal view returns (uint256 liq0, uint256 liq1, uint256 fee0, uint256 fee1) {
         (uint160 sp, int24 tickCurrent,,,,,) = IPool(POOL).slot0();
         uint256 bal = INonfungiblePositionManager(NPM).balanceOf(SICKLE);
-        uint256 max = bal > meta.MAX_POSITIONS() ? meta.MAX_POSITIONS() : bal;
-        for (uint256 i = 0; i < max; i++) {
+        for (uint256 i = 0; i < bal; i++) {
             uint256 tokenId = INonfungiblePositionManager(NPM).tokenOfOwnerByIndex(SICKLE, i);
             (uint256 a0, uint256 a1, uint256 f0, uint256 f1) = _recomputeOne(tokenId, sp, tickCurrent);
             liq0 += a0;

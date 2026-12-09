@@ -1,109 +1,300 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity ^0.8;
 
+import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
+import {StaticCallLib} from "src/utils/StaticCallLib.sol";
+
+import {MetaBalanceAdapter} from "src/balances/MetaBalanceAdapter.sol";
+import {LabelLib} from "src/balances/LabelLib.sol";
+import {IPositionDescribable} from "src/balances/IPositionDescribable.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {PositionKind} from "src/utils/PositionKind.sol";
+import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 import {
-    UniswapV3PoolsMetaBalanceAdapter
-} from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
+    INonfungiblePositionManager,
+    IUniswapV3Pool,
+    UniswapV3PoolLib
+} from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolLib.sol";
+import {V3PositionIndex, v3PositionBucket} from "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
 import {SickleHeldPositions} from "src/balances/MetaBalanceAdapters/vfat/SickleHeldPositions.sol";
 
 /// @title Uniswap V3 Sickle Pools Meta Balance Adapter
 /// @author KPK
-/// @notice {UniswapV3PoolsMetaBalanceAdapter} for accounts that LP through vfat: it reports the account's own
-///         Uniswap V3 positions AND the positions its vfat **Sickle** holds on its behalf, per NAV-governed pool.
-///         Identity, valuation, enumeration, labels and the instance coordinate are the base adapter's, unchanged;
-///         the only difference is WHO is enumerated.
+/// @notice Reports an account's Uniswap V3 LP AND the LP its vfat **Sickle** holds on its behalf, per NAV-governed
+///         pool, valuing only the position NFTs filed for each holder in {POSITION_INDEX}. Identity, positionId,
+///         labels and per-position maths are those of `UniswapV3PoolsMetaBalanceAdapter`; WHICH NFTs are read is not.
 ///
-/// @dev **WHY THIS CONTRACT EXISTS, AND WHY IT IS THIS SMALL.** A vfat deposit moves the portfolio's tokens out of
-///      the Safe and into the Safe's Sickle, and the Sickle is what the NonfungiblePositionManager records as the
-///      NFT's owner. NAVCalculator is account-scoped, so the base adapter asked about the Safe reports **zero** for
-///      a fully deployed portfolio. {SickleHeldPositions} owns the whole of that indirection (resolution, the
-///      bidirectional admission check, fail-open), and the base owns the whole of the Uniswap math. This file is
-///      the two-line join between them: it contains no valuation code, and must never grow any — a divergence
-///      between the two v3 adapters' amounts would be a silent mispricing of whichever book used the stale copy.
+/// @dev **WHY A SICKLE ADAPTER AT ALL.** A vfat deposit moves the portfolio's tokens out of the Safe and into the
+///      Safe's Sickle, and the Sickle is what the NonfungiblePositionManager records as the NFT's owner.
+///      NAVCalculator is account-scoped, so a plain V3 adapter asked about the Safe reports **zero** for a fully
+///      deployed portfolio. {SickleHeldPositions} owns that indirection (resolution, the two-way admission check,
+///      fail-open, the shared per-instance budget).
 ///
-/// @dev **INSTANCE COORDINATE, AND WHY THE TRIPLE IS THE FACTORY QUESTION.** One governed instance is one v3 pool,
-///      carried as the pool address widened to `bytes32`. An NFT belongs to that instance iff its
-///      `(token0, token1, fee)` triple equals the pool's. That triple is exactly the key the v3 factory maps to a
-///      pool address, so for a factory-deployed pool, matching on it selects that pool's NFTs without a factory hop.
-///      Nothing here checks that the governed address IS the factory's pool for its triple; that rests on the
-///      MANAGER-gated instance set. Inherited verbatim from the base adapter.
+/// @dev **WHY THE INDEX, NOT `tokenOfOwnerByIndex`.** Each instance walks at most {INSTANCE_BUDGET} entries across both
+///      holders, because the read has to fit an `eth_call`. Walking the NPM's enumeration under that bound lets anyone
+///      evict a real position: mint ~64 dust NFTs to the Sickle (NPM `mint` takes any recipient) and every later
+///      re-centre sits past the bound. The 4663 build this replaces capped at 256 and was evicted that way; reproduced
+///      on a kRHSPY fork at block 81,841,547 on 6 Oct 2026, NAV fell 51,104.607966 → 50,038.900112 USDG, −2.09%
+///      (**simulated**). Only the holder, its Sickle owner or a filer they approved can file into the index, so a
+///      gift never takes a slot. The cost is liveness: a position nobody filed is not valued, which {coverage} shows.
 ///
-/// @dev **FOUR LEGS PER NFT, AT MOST.** Two `Supplied` legs (the principal, off the liquidity curve at the pool's
-///      live `slot0`) and two `Fees` legs. Zero-amount legs are dropped, so an out-of-range never-poked position
-///      can yield a single row, or none. `symbol`/`decimals` are overwritten by NAVCalculator from its own
-///      registered-asset record, so no token metadata is read on this path.
+/// @dev **WHY THIS DOES NOT SUBCLASS `UniswapV3PoolsMetaBalanceAdapter`.** Overriding that adapter's
+///      `_instancePositions` would need it to be `virtual`, which changes a file whose bytecode is deployed on several
+///      chains. The per-position maths live in `UniswapV3PoolLib` and are shared, so the amounts cannot diverge; what
+///      is repeated here is the pool-token gate, the leg filter and the label formatting, which must stay in step with
+///      that adapter (same `protocolSubId` and positionId, so consumers treat the two as one product).
 ///
-/// @dev **FEES ARE NOT `tokensOwed`, AND THAT MATTERS MORE HERE THAN ANYWHERE.** `tokensOwed{0,1}` only moves when
-///      a position is poked (mint/burn/collect). Sickle positions are opened and left alone: measured 16 Oct 2026
-///      at block 90,186,157, all six v3 NFTs held by the kRHUSD Sickle
-///      (`0x6f94B45B68d9d446706436eB9D55E3a600a723Ba`) report `tokensOwed0 == tokensOwed1 == 0` while their
-///      `feeGrowthInside*LastX128` are far behind the pools' current accumulators — real fee income the fund is
-///      earning every block. An adapter that reported `tokensOwed` alone would report zero fees on every one of
-///      them. The base recomputes the accrued part the way `Position.update` would,
-///      `(feeGrowthInside - feeGrowthInsideLast) * liquidity / 2**128`, with the wrapping (`unchecked`) subtraction
-///      v3 relies on, and adds the settled `tokensOwed` on top.
+/// @dev **WHAT A ROW STILL NEEDS.** A filed id is a hint. It is valued only if, at read time, the NPM says the holder
+///      owns it AND its `(token0, token1, fee)` equals the governed pool's, AND both pool tokens are registered on
+///      NAVCalculator (NAV values an LP from the sum of its two legs; a half-priced LP would understate it). A stale,
+///      burned or foreign entry contributes nothing, so the index can only make this adapter under-report.
 ///
-/// @dev **WHERE THIS PORT DIFFERS FROM THE CHAIN-4663 BUILD IT COMES FROM** (`UniswapV3SickleAdapter`), all three
-///      deliberate:
-///        1. **`MAX_POSITIONS` is 1000, not 256.** The 4663 contract capped enumeration at 256 NFTs per holder. On
-///           2 Oct 2026 that cap became the attack: ERC-721 enumeration appends, so 256 dust mints to a Sickle
-///           (≈0.004 ETH, **simulated**) push every later re-centre past the cap. Reproduced on a fork of kRHSPY at
-///           block 81,841,547 on 6 Oct 2026: 256 dust NFTs (50,698,570 gas) moved a real tokenId past the cap and
-///           NAV fell 51,104.607966 → 50,038.900112 USDG, −2.09% (**simulated**). This port inherits the base's
-///           1000 unchanged rather than re-deciding it: the base's cap is documented against the same griefing
-///           model, and a second, lower number in the same family would mean two different truncation points for
-///           the same chain. The failure direction is identical and bounded either way — positions past the cap
-///           are an **under-report**, never an over-report.
-///        2. **There is a registered-asset gate.** The 4663 build had none: it emitted `Asset{asset, "", 0}` for
-///           anything with a non-zero amount. The base drops the **whole instance** unless **both** pool tokens
-///           are registered on NAVCalculator, because NAV values an LP from the sum of its two legs and a
-///           half-priced LP silently understates it. On 4663 this is a live distinction, not a hypothetical: META
-///           (`0xc0D6457C16Cc70d6790Dd43521C899C87ce02f35`) is a pool leg that was not registered on the NAV
-///           (recorded in `config/rh-4663.json`, measured), and the 4663 adapter would have reported its principal
-///           into a NAV that then dropped it unpriced.
-///        3. **Isolation is per-instance, not per-(holder, instance).** The 4663 base fanned out `holders ×
-///           instances` and isolated each cell behind its own gas stipend. Here both holder reads happen inside one
-///           {MetaBalanceAdapter} `_instancePositions` frame, so a pool that reverts costs that pool's legs for
-///           both holders rather than for one. That is the upstream family's contract and it is the safer default
-///           for the exhaustion classification: `INAVCalculator.InstanceGasExhausted` still fires rather than a
-///           short answer being returned, and the two holders of one pool can no longer disagree about whether
-///           that pool was readable.
+/// @dev **FEES ARE NOT `tokensOwed`.** `tokensOwed{0,1}` only moves when a position is poked, and Sickle positions are
+///      opened and left alone: measured 16 Oct 2026 at block 90,186,157, all six v3 NFTs held by the kRHUSD Sickle
+///      (`0x6f94B45B68d9d446706436eB9D55E3a600a723Ba`) reported `tokensOwed0 == tokensOwed1 == 0` while their
+///      `feeGrowthInside*LastX128` lagged the pools' accumulators. `UniswapV3PoolLib` recomputes the accrued part as
+///      `Position.update` would and adds the settled `tokensOwed`.
 ///
-/// @dev Licensing: links the GPL-2.0-or-later Uniswap math through its base
+/// @dev **ISOLATION IS PER INSTANCE.** Both holder reads run inside one {MetaBalanceAdapter} `_instancePositions`
+///      frame, so a pool that reverts costs that pool's legs for both holders, and an out-of-gas still surfaces as
+///      `INAVCalculator.InstanceGasExhausted` rather than a short answer.
+///
+/// @dev Licensing: links the GPL-2.0-or-later Uniswap math through `UniswapV3PoolLib`
 ///      (docs/decisions/0008-uniswap-v3-math-libs-gpl-license.md) — combined work is GPL-2.0-or-later.
-contract UniswapV3SicklePoolsMetaBalanceAdapter is UniswapV3PoolsMetaBalanceAdapter, SickleHeldPositions {
-    /// @param positionManager_ The Uniswap V3 NonfungiblePositionManager for this chain. Must be a contract.
-    /// @param navCalculator_   The NAVCalculator contract for asset-registry access. Must be a contract.
-    /// @param sickleFactory_   vfat's SickleFactory for this chain. Must be a contract.
-    constructor(address positionManager_, address navCalculator_, address sickleFactory_)
-        UniswapV3PoolsMetaBalanceAdapter(positionManager_, navCalculator_)
-        SickleHeldPositions(sickleFactory_)
-    {}
+contract UniswapV3SicklePoolsMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions {
+    using Strings for uint256;
 
-    /// @inheritdoc SickleHeldPositions
-    /// @dev Resolves the ambiguity between the two bases explicitly: the fan-out is the Sickle mixin's (account,
-    ///      then the account's admitted Sickle), and the per-holder read below is the Uniswap base's.
-    function _instancePositions(address account, bytes32 instance, address assetFilter)
-        internal
-        view
-        override(UniswapV3PoolsMetaBalanceAdapter, SickleHeldPositions)
-        returns (INAVCalculator.PositionBalance[] memory)
+    /// @notice The Uniswap V3 NonfungiblePositionManager — ownership authority and source of every position.
+    INonfungiblePositionManager public immutable POSITION_MANAGER;
+
+    /// @notice Consented holder → NFT index over {POSITION_MANAGER}. The only source of ids this adapter values.
+    V3PositionIndex public immutable POSITION_INDEX;
+
+    /// @notice The index files NFTs of a different NonfungiblePositionManager than this adapter values.
+    error PositionIndexMismatch(address indexPositionManager, address positionManager);
+
+    /// @param positionManager_ The Uniswap V3 NonfungiblePositionManager for this chain. Must be a contract.
+    /// @param positionIndex_   The {V3PositionIndex} deployed over `positionManager_`. Must be a contract.
+    /// @param navCalculator_   The NAVCalculator contract for asset-registry access. Must be a contract.
+    /// @param sickleFactory_   vfat SickleFactory for this chain. Must be a contract.
+    constructor(address positionManager_, address positionIndex_, address navCalculator_, address sickleFactory_)
+        MetaBalanceAdapter(navCalculator_)
+        SickleHeldPositions(sickleFactory_)
     {
-        return SickleHeldPositions._instancePositions(account, instance, assetFilter);
+        AddressCheckLib.requireContract(positionManager_, "PositionManager");
+        AddressCheckLib.requireContract(positionIndex_, "V3PositionIndex");
+        address indexPm = address(V3PositionIndex(positionIndex_).POSITION_MANAGER());
+        if (indexPm != positionManager_) revert PositionIndexMismatch(indexPm, positionManager_);
+        POSITION_MANAGER = INonfungiblePositionManager(positionManager_);
+        POSITION_INDEX = V3PositionIndex(positionIndex_);
     }
 
+    //
+    // Identity hooks — the same three slugs `UniswapV3PoolsMetaBalanceAdapter` reports
+    //
+
+    /// @notice Broadest brand grouping.
+    function _protocolBrand() internal pure override returns (bytes32) {
+        return ProtocolIds.UNISWAP;
+    }
+
+    /// @notice Ecosystem/version id. For V3 the ecosystem and sub slugs match.
+    function _protocolId() internal pure override returns (bytes32) {
+        return ProtocolIds.UNISWAP_V3;
+    }
+
+    /// @notice Per-product slug; positionId decodes as `abi.encode(address pool)`.
+    function _protocolSubId() internal pure override returns (bytes32) {
+        return ProtocolIds.UNISWAP_V3;
+    }
+
+    //
+    // Meta hooks
+    //
+
     /// @inheritdoc SickleHeldPositions
-    /// @dev The base adapter's per-account read, called once per holder. `holder` is already resolved — nothing
-    ///      here may re-resolve anything from it, or an account's Sickle's Sickle would be walked. The base walks
-    ///      under its own `MAX_POSITIONS` cap and has no coverage surface, so this reports `walked = 0` and
-    ///      `valued = 0` and leaves the budget unspent.
-    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256)
+    /// @dev `instance` is the pool address. Walks up to `budget` ids filed for `holder` under the pool's triple and
+    ///      emits up to 4 legs per valued NFT: `Supplied` x2 (in-range split at live `slot0`) + `Fees` x2 (full
+    ///      unclaimed), dropping zeros and honouring `assetFilter`. `walked` counts every entry examined, live or not,
+    ///      because each one costs the reads the budget exists to bound.
+    function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         override
-        returns (INAVCalculator.PositionBalance[] memory rows, uint256 walked, uint256 valued)
+        returns (INAVCalculator.PositionBalance[] memory, uint256 walked, uint256 valued)
     {
-        rows = UniswapV3PoolsMetaBalanceAdapter._instancePositions(holder, instance, assetFilter);
+        address pool = _toAddress(instance);
+        address token0 = IUniswapV3Pool(pool).token0();
+        address token1 = IUniswapV3Pool(pool).token1();
+        uint24 fee = IUniswapV3Pool(pool).fee();
+
+        if (assetFilter != address(0) && assetFilter != token0 && assetFilter != token1) {
+            return (new INAVCalculator.PositionBalance[](0), 0, 0);
+        }
+        // Both tokens or nothing: valuing the LP split needs both oracle prices.
+        (INAVCalculator.Asset memory a0, bool reg0) = _getAssetInfo(token0);
+        (INAVCalculator.Asset memory a1, bool reg1) = _getAssetInfo(token1);
+        if (!reg0 || !reg1) return (new INAVCalculator.PositionBalance[](0), 0, 0);
+        bool emit0 = assetFilter == address(0) || assetFilter == token0;
+        bool emit1 = assetFilter == address(0) || assetFilter == token1;
+
+        uint256[] memory ids = POSITION_INDEX.filedIds(holder, v3PositionBucket(token0, token1, fee));
+        walked = ids.length > budget ? budget : ids.length;
+        if (walked == 0) return (new INAVCalculator.PositionBalance[](0), 0, 0);
+
+        (uint160 sqrtPriceX96, int24 tick,,,,,) = IUniswapV3Pool(pool).slot0();
+        bytes memory positionId = _instancePositionId(instance);
+        INAVCalculator.PositionBalance[] memory temp = new INAVCalculator.PositionBalance[](walked * 4);
+        uint256 count;
+
+        for (uint256 i; i < walked; ++i) {
+            uint256 tokenId = ids[i];
+            // THE AUTHORITY CHECK: nothing below runs for an id the NPM does not attribute to `holder` right now.
+            if (_ownerOf(tokenId) != holder) continue;
+            UniswapV3PoolLib.Position memory p = UniswapV3PoolLib.readPosition(address(POSITION_MANAGER), tokenId);
+            if (p.token0 != token0 || p.token1 != token1 || p.fee != fee) continue;
+            ++valued;
+
+            (uint256 liq0, uint256 liq1, uint256 fee0, uint256 fee1) =
+                UniswapV3PoolLib.positionAmounts(pool, p, sqrtPriceX96, tick);
+            if (emit0 && liq0 > 0) temp[count++] = _row(a0, liq0, positionId, PositionKind.Supplied, tokenId);
+            if (emit1 && liq1 > 0) temp[count++] = _row(a1, liq1, positionId, PositionKind.Supplied, tokenId);
+            if (emit0 && fee0 > 0) temp[count++] = _row(a0, fee0, positionId, PositionKind.Fees, tokenId);
+            if (emit1 && fee1 > 0) temp[count++] = _row(a1, fee1, positionId, PositionKind.Fees, tokenId);
+        }
+
+        INAVCalculator.PositionBalance[] memory rows = new INAVCalculator.PositionBalance[](count);
+        for (uint256 i; i < count; ++i) {
+            rows[i] = temp[i];
+        }
+        return (rows, walked, valued);
+    }
+
+    /// @inheritdoc MetaBalanceAdapter
+    function _instanceAssets(bytes32 instance) internal view override returns (address[] memory assets) {
+        address pool = _toAddress(instance);
+        assets = new address[](2);
+        assets[0] = IUniswapV3Pool(pool).token0();
+        assets[1] = IUniswapV3Pool(pool).token1();
+    }
+
+    //
+    // Completeness gate
+    //
+
+    /// @notice How much of what `account` and its admitted Sickle hold this adapter values right now.
+    /// @dev Complete iff `valued + dismissed == held`. A shortfall is a held NFT nobody filed (or one filed in a pool
+    ///      that is not governed, or whose tokens are not both registered, or past the shared budget), or a gift the
+    ///      owner has not yet dismissed in {POSITION_INDEX}. A VIEW, not a revert: the NAV keeps reading.
+    ///      Each governed instance is counted in its own frame through {instanceValued}; one that reverts counts as
+    ///      zero, which is what valuation does with it too.
+    /// @return valued Positions, over both holders and every governed pool, that valuation values.
+    /// @return held `balanceOf` the account plus `balanceOf` its admitted Sickle on {POSITION_MANAGER}.
+    /// @return dismissed Both holders' {V3PositionIndex.dismissedCount}.
+    function coverage(address account) external view returns (uint256 valued, uint256 held, uint256 dismissed) {
+        bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
+        for (uint256 i; i < instances.length; ++i) {
+            try this.instanceValued(account, instances[i]) returns (uint256 v) {
+                valued += v;
+            } catch {}
+        }
+        held = POSITION_MANAGER.balanceOf(account);
+        dismissed = POSITION_INDEX.dismissedCount(account);
+        address sickle = sickleOf(account);
+        if (sickle != address(0)) {
+            held += POSITION_MANAGER.balanceOf(sickle);
+            dismissed += POSITION_INDEX.dismissedCount(sickle);
+        }
+    }
+
+    /// @notice Positions in `instance`, over `account` and its admitted Sickle, that valuation values — the same walk,
+    ///         budget and gates as the NAV read.
+    function instanceValued(address account, bytes32 instance) external view returns (uint256 valued) {
+        (, valued) = _walkInstance(account, instance, address(0));
+    }
+
+    //
+    // Display — kept identical to `UniswapV3PoolsMetaBalanceAdapter.positionLabels`
+    //
+
+    /// @inheritdoc IPositionDescribable
+    /// @dev `["AMM Liquidity Pool", "<sym0>/<sym1> <fee>%"]`, read live from the pool in `positionId`; just the
+    ///      category when the pool does not answer; empty for a malformed positionId.
+    function positionLabels(bytes calldata positionId) external view override returns (string[] memory) {
+        (address pool, bool pidOk) = _pidAddress(positionId);
+        if (!pidOk) return new string[](0);
+        return _labels("AMM Liquidity Pool", _poolLeaf(pool));
+    }
+
+    /// @dev "<sym0>/<sym1> <fee>%", or "" unless the pool answers all three reads with a well-formed value. Raw
+    ///      bounded probes, because `positionLabels` accepts any clean address and a typed call would revert on a
+    ///      code-less one or on undecodable returndata.
+    function _poolLeaf(address pool) private view returns (string memory) {
+        (, bool hasFee, uint256 rawFee) =
+            StaticCallLib.probeWord(pool, abi.encodeWithSelector(IUniswapV3Pool.fee.selector));
+        if (!hasFee || rawFee > type(uint24).max) return "";
+
+        (bool ok0, address t0, bool bad0) =
+            StaticCallLib.safeAddrStrict(pool, abi.encodeWithSelector(IUniswapV3Pool.token0.selector));
+        if (!ok0 || bad0 || t0 == address(0)) return "";
+
+        (bool ok1, address t1, bool bad1) =
+            StaticCallLib.safeAddrStrict(pool, abi.encodeWithSelector(IUniswapV3Pool.token1.selector));
+        if (!ok1 || bad1 || t1 == address(0)) return "";
+
+        // casting is safe because rawFee was range-checked against uint24 above
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return
+            string.concat(
+                LabelLib.symbol(t0, "?"), "/", LabelLib.symbol(t1, "?"), " ", _feePercent(uint24(rawFee)), "%"
+            );
+    }
+
+    /// @dev A V3 fee in hundredths of a bip (3000 = 0.3%) as a percentage with trailing zeros trimmed.
+    function _feePercent(uint24 fee) private pure returns (string memory) {
+        uint256 whole = uint256(fee) / 10000;
+        uint256 frac = uint256(fee) % 10000;
+        if (frac == 0) return whole.toString();
+        bytes memory f = bytes(frac.toString());
+        bytes memory padded = new bytes(4);
+        uint256 lead = 4 - f.length;
+        for (uint256 i; i < 4; ++i) {
+            padded[i] = i < lead ? bytes1("0") : f[i - lead];
+        }
+        uint256 end = 4;
+        while (padded[end - 1] == bytes1("0")) {
+            --end; // frac != 0 guarantees a non-zero digit
+        }
+        bytes memory trimmed = new bytes(end);
+        for (uint256 i; i < end; ++i) {
+            trimmed[i] = padded[i];
+        }
+        return string.concat(whole.toString(), ".", string(trimmed));
+    }
+
+    //
+    // Internals
+    //
+
+    /// @dev `ownerOf` reverts for a burned id, the residue of every rebalance; that reads as "nobody". A dirty word is
+    ///      rejected rather than masked, so it can never match a holder.
+    function _ownerOf(uint256 tokenId) private view returns (address) {
+        (bool ok, address owner, bool malformed) = StaticCallLib.safeAddrStrict(
+            address(POSITION_MANAGER), abi.encodeCall(INonfungiblePositionManager.ownerOf, (tokenId))
+        );
+        return ok && !malformed ? owner : address(0);
+    }
+
+    /// @dev The base `_leg` plus the NFT id in `positionInstanceId` (an ephemeral per-item coordinate).
+    function _row(
+        INAVCalculator.Asset memory asset,
+        uint256 amount,
+        bytes memory positionId,
+        PositionKind kind,
+        uint256 tokenId
+    ) private view returns (INAVCalculator.PositionBalance memory leg) {
+        leg = _leg(asset, amount, false, positionId, kind);
+        leg.positionInstanceId = bytes32(tokenId);
     }
 }

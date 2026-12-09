@@ -174,6 +174,31 @@ library DeploySalts {
     uint256 internal constant FLUID_VAULTS_META = 2;
 
     //
+    // vfat Sickle-held venues and their discovery indexes (ADR 0026, ADR 0027)
+    //
+    // **Version 1, like the wallet-held group above and unlike the protocol-address group**, because there is no
+    // plain-CREATE generation 1 to skip on this path: the contracts live on chain 4663 today, but they were
+    // deployed from the separate `kpk-labs/APE-robinhood` build against a different base class, not by this
+    // repo, so nothing deployed by this repo is being superseded.
+    //
+    // These are NOT fleet-identical addresses and are not meant to be: every constructor takes per-chain protocol
+    // arguments — at least the vfat Sickle factory, plus the position manager, pool manager and/or NAV and, for the
+    // three pooled venues, the discovery index deployed alongside them — so the init code differs wherever those
+    // arguments do. (`FablesRangeIndex` used to be argument-less and so fleet-identical; the v2 index takes the
+    // Sickle factory for its consent check, so it no longer is.) The salt buys determinism WITHIN a chain — a
+    // redeploy from the same config lands on the same address — which is what makes a re-run of `04` idempotent.
+    // The v2 indexes and the adapters pinned to them have new init code, so they land at new addresses under these
+    // same versions; the v1 indexes deployed on 4663 are never reused (`04` refuses any index whose
+    // `INDEX_VERSION()` is not 2).
+    uint256 internal constant UNISWAP_V3_SICKLE_POOLS_META = 1;
+    uint256 internal constant UNISWAP_V4_SICKLE_POOLS_META = 1;
+    uint256 internal constant FABLES_SICKLE_RANGES_META = 1;
+    uint256 internal constant SICKLE_WALLET = 1;
+    uint256 internal constant V3_POSITION_INDEX = 1;
+    uint256 internal constant V4_POSITION_INDEX = 1;
+    uint256 internal constant FABLES_RANGE_INDEX = 1;
+
+    //
     // Attested balance adapters (ADR 0022) — CREATE2 same-address across chains
     //
     // `MerklRewardsAttestedBalanceAdapter` takes (distributor, navCalculator, admin), and all three are

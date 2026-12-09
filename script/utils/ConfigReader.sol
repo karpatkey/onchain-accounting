@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {AccrualKind} from "src/utils/AssetKind.sol";
 import {IPrices} from "../../src/prices/IPrices.sol";
+import {PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 
 /// @title ConfigReader
 /// @notice Utility for reading/parsing the NAV deployment configuration.
@@ -465,6 +466,64 @@ library ConfigReader {
         p = string(abi.encodePacked(base, ".constructor.", paramName));
         if (vm.keyExists(json, p)) return vm.parseJsonBytes32Array(json, p);
         return new bytes32[](0);
+    }
+
+    /// @notice Reads an adapter's `poolKeys` array of `{currency0, currency1, fee, tickSpacing, hooks}` objects.
+    ///         Looked up beside `enabled` first, then under `constructor`; empty if absent.
+    function readAdapterPoolKeys(Vm vm, uint256 chainId, string memory adapterType, string memory adapterName)
+        internal
+        view
+        returns (PoolKey[] memory keys)
+    {
+        (string memory json, string memory prefix) = _adapterFileAndPrefix(vm, chainId, adapterType);
+        string memory base = string(abi.encodePacked(prefix, ".", adapterName));
+        string memory p = string(abi.encodePacked(base, ".poolKeys"));
+        if (!vm.keyExists(json, p)) {
+            p = string(abi.encodePacked(base, ".constructor.poolKeys"));
+            if (!vm.keyExists(json, p)) return keys;
+        }
+        return decodePoolKeys(vm, json, p);
+    }
+
+    /// @notice Decodes the `poolKeys` array at `path` in `json` into {PoolKey}s.
+    /// @dev Field by field, element by element, not by ABI-decoding the whole object: `vm.parseJson` encodes an
+    ///      object's members in an order that is not the {PoolKey} field order (it was seen to differ between a
+    ///      single-file and a whole-suite run), so a struct decode can swap `hooks` and `tickSpacing` silently.
+    ///      Entries are counted by probing `[n]` (as {assetFeedCount} does), not by decoding a `[*].hooks` projection
+    ///      as `address[]`: forge returns a one-element projection as the bare value, so that decode reverts for one
+    ///      key, and it reverts for `[]` too.
+    function decodePoolKeys(Vm vm, string memory json, string memory path)
+        internal
+        view
+        returns (PoolKey[] memory keys)
+    {
+        uint256 n;
+        while (vm.keyExists(json, string.concat(path, "[", vm.toString(n), "]"))) ++n;
+        keys = new PoolKey[](n);
+        for (uint256 i; i < n; ++i) {
+            string memory at = string.concat(path, "[", vm.toString(i), "].");
+            uint256 fee = vm.parseJsonUint(json, string.concat(at, "fee"));
+            int256 tickSpacing = vm.parseJsonInt(json, string.concat(at, "tickSpacing"));
+            // A bare cast would truncate an out-of-range value into a different, valid-looking key, whose hash the
+            // checks downstream would then trust.
+            require(fee <= type(uint24).max, string.concat(at, "fee: out of uint24 range"));
+            require(
+                tickSpacing >= type(int24).min && tickSpacing <= type(int24).max,
+                string.concat(at, "tickSpacing: out of int24 range")
+            );
+            // casting to 'uint24' / 'int24' is safe because both values were range-checked just above
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint24 fee24 = uint24(fee);
+            // forge-lint: disable-next-line(unsafe-typecast)
+            int24 tickSpacing24 = int24(tickSpacing);
+            keys[i] = PoolKey({
+                currency0: vm.parseJsonAddress(json, string.concat(at, "currency0")),
+                currency1: vm.parseJsonAddress(json, string.concat(at, "currency1")),
+                fee: fee24,
+                tickSpacing: tickSpacing24,
+                hooks: vm.parseJsonAddress(json, string.concat(at, "hooks"))
+            });
+        }
     }
 
     /// @notice Reads a uint-array adapter param (e.g. a bridge adapter's `remoteChains`). Empty if absent.

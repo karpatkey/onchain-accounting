@@ -3,11 +3,21 @@ pragma solidity ^0.8.28;
 
 import {BaseDeployScript} from "../utils/BaseDeployScript.sol";
 import {ConfigReader} from "../utils/ConfigReader.sol";
+import {IExtsload, PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
+import {V4StateLibrary} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/V4StateLibrary.sol";
 import {IBalances} from "../../src/balances/IBalances.sol";
 import {IBridgeEscrow} from "../../src/bridge/IBridgeEscrow.sol";
 import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {MANAGER} from "../../src/constants.sol";
 import {console2} from "forge-std/console2.sol";
+
+/// @dev The members of `FablesSickleRangesMetaBalanceAdapter` this script calls.
+interface IFablesPoolKeyRegistry {
+    function registerPoolKeys(PoolKey[] calldata keys) external;
+    function poolKeyOf(bytes32 instance) external view returns (PoolKey memory key, bool registered);
+    function instanceOf(bytes32 poolId) external view returns (bytes32);
+    function POOL_MANAGER() external view returns (IExtsload);
+}
 
 /// @title Configure
 /// @notice Post-deployment configuration for NAVCalculator and BridgeEscrow, broadcast directly by the deployer EOA.
@@ -153,6 +163,7 @@ contract Configure is BaseDeployScript {
             if (deployed == address(0)) continue;
 
             bytes32[] memory desired = _readMetaInstances(meta[i]);
+            _registerAndAssertFablesPoolKeys(meta[i], deployed, desired);
             if (!IBalances(navProxy).isAdapterRegistered(deployed)) {
                 (bool ok, bytes memory data) = navProxy.call(
                     abi.encodeWithSignature("addMetaBalanceAdapter(address,bytes32[])", deployed, desired)
@@ -413,6 +424,81 @@ contract Configure is BaseDeployScript {
         }
         for (uint256 i = 0; i < raw.length; i++) {
             instances[addrs.length + i] = raw[i];
+        }
+    }
+
+    /// @dev Register exact PoolKey preimages for every governed Fables instance before NAV activation. Fables governs
+    ///      NAMESPACED instances, `instanceOf(poolId) = keccak256(abi.encode(ProtocolIds.FABLES, poolId))`, so the
+    ///      configured `instancesRaw` must equal `{adapter.instanceOf(keccak256(abi.encode(key)))}` over the configured
+    ///      `poolKeys`: a missing, extra, or mismatched key is a configuration error, because the adapter otherwise
+    ///      silently values nothing for that instance. The ids and keys both come from config, so their agreement says
+    ///      nothing about whether a key (e.g. its `hooks`) is real; each key is therefore also checked against chain
+    ///      state on its RAW pool id: its hook must have code, and its pool must be initialised (non-zero
+    ///      `sqrtPriceX96` in Slot0) on the adapter's PoolManager. Only keys not yet registered are sent (the
+    ///      registry is write-once), the call is skipped when none remain, so a re-run is a no-op; afterwards every
+    ///      key must read back through `poolKeyOf(instance)` byte-identical.
+    function _registerAndAssertFablesPoolKeys(string memory adapterName, address deployed, bytes32[] memory desired)
+        private
+    {
+        if (keccak256(bytes(adapterName)) != keccak256("FablesSickleRangesMeta")) return;
+
+        PoolKey[] memory keys =
+            ConfigReader.readAdapterPoolKeys(vm, currentChainId, "navMetaBalanceAdapters", adapterName);
+        require(keys.length == desired.length, "Fables PoolKeys must cover every governed instance");
+
+        IFablesPoolKeyRegistry registry = IFablesPoolKeyRegistry(deployed);
+        bytes32[] memory poolIds = new bytes32[](keys.length);
+        bytes32[] memory instances = new bytes32[](keys.length);
+        for (uint256 i; i < keys.length; ++i) {
+            poolIds[i] = keccak256(abi.encode(keys[i]));
+            instances[i] = registry.instanceOf(poolIds[i]);
+            bool governed;
+            for (uint256 j; j < desired.length; ++j) {
+                if (desired[j] == instances[i]) {
+                    governed = true;
+                    break;
+                }
+            }
+            require(governed, "Fables PoolKey's instanceOf(poolId) is not a governed instance");
+            require(keys[i].hooks != address(0), "Fables expected hook cannot be zero");
+        }
+        for (uint256 i; i < desired.length; ++i) {
+            bool configured;
+            for (uint256 j; j < instances.length; ++j) {
+                if (desired[i] == instances[j]) {
+                    configured = true;
+                    break;
+                }
+            }
+            require(configured, "Fables governed instance has no configured PoolKey");
+        }
+
+        IExtsload poolManager = registry.POOL_MANAGER();
+        PoolKey[] memory pending = new PoolKey[](keys.length);
+        uint256 n;
+        for (uint256 i; i < keys.length; ++i) {
+            require(keys[i].hooks.code.length > 0, "Fables PoolKey hook has no code");
+            bytes32 slot0 = poolManager.extsload(V4StateLibrary.poolStateSlot(poolIds[i]));
+            require(uint160(uint256(slot0)) != 0, "Fables PoolKey pool is not initialised on the PoolManager");
+            (, bool registered) = registry.poolKeyOf(instances[i]);
+            if (!registered) pending[n++] = keys[i];
+        }
+        if (n == 0) {
+            console2.log("[SKIP] Fables PoolKeys already registered:", keys.length);
+        } else {
+            assembly ("memory-safe") {
+                mstore(pending, n)
+            }
+            registry.registerPoolKeys(pending);
+            console2.log("[OK] Registered Fables PoolKeys:", n);
+        }
+
+        for (uint256 i; i < keys.length; ++i) {
+            (PoolKey memory stored, bool registered) = registry.poolKeyOf(instances[i]);
+            require(
+                registered && keccak256(abi.encode(stored)) == poolIds[i],
+                "Fables PoolKey did not round-trip through poolKeyOf"
+            );
         }
     }
 

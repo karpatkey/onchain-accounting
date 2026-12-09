@@ -59,15 +59,16 @@ struct FablesUserPosition {
 ///      shape would price four pools at ZERO with no error anywhere. This interface therefore deliberately
 ///      EXCLUDES `claimFeeBps` in both shapes and names only what all seven hooks answer identically:
 ///      `rangeId`, `rangeKey`, `rangeState`, `userPosition`, `balanceOf`, `effectiveClaimFee(uint256)`,
-///      `claimFeeRecipient`, `poolManager`, `paused`.
+///      `claimFeeRecipient`, `poolManager`, `paused` — plus `pausedFor`, which only some hooks declare and which
+///      is therefore only ever read through a fail-open probe.
 interface IFablesHook {
     /// @notice `uint256(keccak256(abi.encode(poolId, tickLower, tickUpper)))`. Public and pure.
     function rangeId(bytes32 poolId, int24 tickLower, int24 tickUpper) external pure returns (uint256);
 
     /// @notice The stored preimage of a `rangeId`: which pool, which ticks.
     /// @dev `set` is false for an id never deposited into. The hook being its own preimage oracle is what lets
-    ///      a valuer check a permissionlessly-filed range against a GOVERNED instance without trusting the
-    ///      filer: see the three authority checks in `FablesSickleRangesMetaBalanceAdapter._legs`.
+    ///      {FablesRangeIndex} bucket a range by its pool id, and the adapter check a filed range against a GOVERNED
+    ///      instance, without trusting the filer.
     function rangeKey(uint256 id) external view returns (PoolKey memory key, int24 tickLower, int24 tickUpper, bool set);
 
     function rangeState(uint256 id) external view returns (FablesRangeState memory);
@@ -93,9 +94,16 @@ interface IFablesHook {
     function poolManager() external view returns (address);
 
     /// @notice Whether the hook is paused.
-    /// @dev Advisory for a valuer, deliberately NOT a haircut. `withdraw` and `unstake` carry no pause check,
-    ///      so a pause does not block a principal exit; `claimFees` and `transfer` do, so accrued fees are real
-    ///      but temporarily unrealisable while paused. MEASURED 24 Sep 2026 at block 71,453,253: all seven hooks
-    ///      read `paused == false`.
+    /// @dev `withdraw` and `unstake` carry no pause check, so a pause never blocks a principal exit; `claimFees` and
+    ///      `transfer` do, so accrued fees are real but temporarily unrealisable while paused. The adapter therefore
+    ///      marks only the Fees legs `isLocked` and never haircuts anything. Read through a fail-open probe.
     function paused() external view returns (bool);
+
+    /// @notice Whether `poolId` is paused on this hook, by the hook-wide pause or a per-pool one.
+    /// @dev NOT on every hook. MEASURED 9 Dec 2026 on chain 4663 at the latest block: the CRCL hook
+    ///      `0x5eb87f69be00df39981622fd60a8de4b7837e080` declares `pausedFor(bytes32)` (selector `0x8fdd4e6f`,
+    ///      alongside `pausePool`/`setPoolPaused`/`pausedUntilOf(bytes32)`), while the SPY hook
+    ///      `0xa0e8fbff13e24af2b5e61a72800e08a161bde080` and the kRHETH hook `0x06a889870c8f83640d6816319f72e2aa579b6080`
+    ///      revert on it. Only ever read through a fail-open probe, so a hook without it reads as "not paused".
+    function pausedFor(bytes32 poolId) external view returns (bool);
 }

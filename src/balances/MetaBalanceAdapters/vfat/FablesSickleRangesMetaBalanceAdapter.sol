@@ -8,6 +8,7 @@ import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 import {MetaBalanceAdapter} from "src/balances/MetaBalanceAdapter.sol";
 import {SickleHeldPositions} from "src/balances/MetaBalanceAdapters/vfat/SickleHeldPositions.sol";
 import {LabelLib} from "src/balances/LabelLib.sol";
+import {IPoolKeyRegistry} from "src/balances/MetaBalanceAdapters/uniswap/v4/IPoolKeyRegistry.sol";
 import {IPositionDescribable} from "src/balances/IPositionDescribable.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
@@ -44,12 +45,14 @@ import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRa
 ///      contract that values an entire book in order to add a venue that book may not yet hold. Separate
 ///      contract, separate `protocolId`, separate governed instance set.
 ///
-/// @dev **THE INSTANCE IS THE POOL ID, NOT THE RANGE ID.** Both are available and the pool id is the right
-///      one. Instances are added by `addMetaInstances`, which is MANAGER-gated; a per-range instance would put
-///      every re-centre behind that key and make the NAV go quiet exactly when the book moves. A pool id is
-///      stable across every re-centre within the pool, so the governed set is written once. Identity:
-///      positionId = `abi.encode(bytes32 poolId)` and the hook's rangeId rides in the ephemeral
-///      `positionInstanceId` as `bytes32(rangeId)` — the same shape the Uniswap V4 sibling uses for its NFT id.
+/// @dev **ONE INSTANCE PER POOL, NAMESPACED; THE POSITION ID IS THE RAW POOL ID.** A per-range instance would put
+///      every re-centre behind the MANAGER-gated `addMetaInstances` and make the NAV go quiet exactly when the book
+///      moves; a pool id is stable across every re-centre, so the governed set is written once. The instance is
+///      `keccak256(abi.encode(ProtocolIds.FABLES, poolId))` ({instanceOf}) rather than the raw pool id because
+///      NAVCalculator lets only one adapter claim a coordinate, and the Uniswap V4 adapter governs raw pool ids: a
+///      Fables pool's hook does not block direct PositionManager liquidity, so both adapters can legitimately govern
+///      the same pool. Identity is unchanged by the namespacing: positionId = `abi.encode(bytes32 poolId)` and the
+///      hook's rangeId rides in the ephemeral `positionInstanceId` as `bytes32(rangeId)`.
 ///
 /// @dev **A SHARE IS A UNIT OF LIQUIDITY.** `deposit` mints `liquidity` ERC-6909 shares and applies exactly
 ///      that much liquidity to the hook's own V4 position; `withdraw` burns and removes the same. There is no
@@ -88,8 +91,9 @@ import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRa
 /// @dev **NEVER REVERTING ON A BAD READ.** `PriceFeedLib._getAdapterPositions` reads an adapter revert as
 ///      "nothing to report", so a reverting adapter prices every position it holds for the account at ZERO.
 ///      Every read here that could fail is either behind {MetaBalanceAdapter}'s per-instance isolation or
-///      absorbed locally, and every arithmetic guard resolves to "report less", never to a revert. The one
-///      deliberate revert is the base's `INAVCalculator.InstanceGasExhausted`, for an instance out of gas.
+///      absorbed locally, and every arithmetic guard resolves to "report less", never to a revert. The deliberate
+///      reverts are the base's `INAVCalculator.InstanceGasExhausted` and {ClaimFeeReadGasExhausted}, both for a
+///      read that ran out of gas rather than answered.
 ///
 /// @dev **NATIVE ETHER.** A Fables pool can be a NATIVE ether pool: the hook's ETH ramp overrides the ledger's
 ///      native refusal and the recovered PoolKey then has `currency0 == address(0)`. The NAV cannot hold the
@@ -97,19 +101,20 @@ import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRa
 ///      `PriceFeedLib` DROPS an unpriceable leg silently rather than reverting, so an unmapped zero would make
 ///      the whole ETH side of a position vanish with no stale flag and no error. MEASURED on the Uniswap V4
 ///      sibling, 14 Sep 2026: exactly that bug dropped the ETH principal and ETH fee legs of a live position
-///      from an account read that otherwise looked healthy. Every currency is mapped through {_asNavAsset} at
-///      registration time.
+///      from an account read that otherwise looked healthy. Every currency is mapped through {_asNavAsset} when
+///      it is read; the registry keeps the RAW key, so {poolKeyOf} still hashes to the pool id.
 ///
-/// @dev **A HOOK IS ONLY EVER CALLED IF A GOVERNED POOL NAMES IT (correction, 24 Sep 2026, review of PR #46).**
-///      {FablesRangeIndex} is permissionless and takes any `hook` address. The first version of this adapter
-///      called `hook.balanceOf` for every filed entry before checking anything, so a stranger could file an
-///      entry under a contract that answers the index (and so can never be pruned) but reverts for this
-///      adapter. The meta framework's per-instance isolation then dropped the holder's read for EVERY
-///      instance, real positions included, and {coverage} still read healthy. Reproduced on a live chain-4663
-///      fork. Fixed by reading, per instance, ONLY the index bucket of the hook that instance's own PoolKey
-///      names ({poolHook}) — which a self-validating preimage fixes beyond a caller's reach. The cost is
-///      stated rather than hidden: an instance whose PoolKey has not been registered values NOTHING, so the
-///      deployment runbook registers the key of every governed pool and gates on {poolHook} matching it.
+/// @dev **A HOOK IS ONLY EVER CALLED IF A GOVERNED POOL NAMES IT.** Per instance, the only hook called is
+///      `key.hooks` of that instance's registered PoolKey ({poolKeyOf}), and the only ranges walked are the holder's
+///      {FablesRangeIndex} bucket for that pool id. A preimage cannot be forged, so neither can be steered by a
+///      caller; an instance whose PoolKey has not been registered values NOTHING and shows in {coverage} as
+///      `unkeyed`. Bucket writes need the holder's consent, so a third party cannot put entries ahead of the real
+///      ranges in the bounded walk (ADR 0027).
+///
+/// @dev **A PAUSE LOCKS THE FEES, NOT THE PRINCIPAL.** `withdraw` and `unstake` carry no pause check, while
+///      `claimFees` does, so while the hook reads `paused()` or `pausedFor(poolId)` as a clean `true` the Fees legs
+///      carry `isLocked = true` and the principal legs do not. Both reads are fail-open probes, because
+///      `pausedFor` exists on only some hooks; amounts are never haircut.
 ///
 /// @dev **BOTH POOL CURRENCIES MUST BE REGISTERED** in NAVCalculator or the whole instance is dropped — NAV
 ///      values an LP from the sum of its two legs, so a half-priced LP would silently understate it. This is
@@ -119,54 +124,40 @@ import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRa
 ///
 /// @dev Valuation is instantaneous on-chain amounts (docs/decisions/0017-lp-valuation-instantaneous-amounts.md):
 ///      the principal split comes from the pool's live `sqrtPriceX96`, read out of PoolManager storage via
-///      `extsload`. Holder resolution is {SickleHeldPositions}' (ADR 0026).
+///      `extsload`. Holder resolution and the shared per-instance walk budget are {SickleHeldPositions}' (ADR 0026).
 ///      Licensing: links the GPL-2.0-or-later Uniswap math (TickMath, LiquidityAmounts, FixedPoint128) —
 ///      combined work is GPL-2.0-or-later (docs/decisions/0008-uniswap-v3-math-libs-gpl-license.md).
-contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions {
+contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldPositions, IPoolKeyRegistry {
     using V4StateLibrary for IExtsload;
-
-    /// @notice Maximum filed ranges examined per holder in each governed hook's bucket, and the window
-    ///         {coverage} live-checks.
-    /// @dev Shares are transferable, so anyone can gift dust in real ranges to a tracked Sickle and file them;
-    ///      live entries cannot be pruned. Uncapped, that is a NAV-read DoS. A full window of live ranges in one
-    ///      governed pool measured ~7.7M gas at 64 and ~19.8M at 128 on the unit-test mocks, so 64 keeps a flooded read inside the
-    ///      same budget as the V4 sibling's {UniswapV4SicklePoolsMetaBalanceAdapter.MAX_POSITIONS} (a whole fund
-    ///      NAV read costs 24-30M on 4663 against ~50M `eth_call` caps). Real books are far below it: 3 live ranges
-    ///      on the largest Fables holder at port time (block 90,186,157).
-    uint256 public constant MAX_RANGES = 64;
 
     /// @notice ERC-7528 convention for ETH address representation — what the NAV registers native ether under.
     address public constant NATIVE_ADDRESS = address(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
 
     /// @notice The Uniswap V4 PoolManager singleton holding every pool's state, read via `extsload`.
-    /// @dev Immutable and NEVER read off the hook. The hook that reaches this contract comes from a
-    ///      permissionless index, so its `poolManager()` is attacker-controlled until proven otherwise;
-    ///      asking it where to look would be asking the subject to nominate its own auditor. This is the
-    ///      chain's PoolManager, fixed at construction.
+    /// @dev Immutable and NEVER read off the hook: a hook's `poolManager()` would be the subject nominating its own
+    ///      auditor. This is the chain's PoolManager, fixed at construction.
     IExtsload public immutable POOL_MANAGER;
 
-    /// @notice Permissionless holder → (hook, rangeId) discovery index.
+    /// @notice Consented holder → (pool id → rangeIds) discovery index.
     /// @dev Required, not an optimisation: ERC-6909 has no enumeration and no per-holder count, so a `view`
-    ///      on the NAV hot path cannot derive a holder's ranges from chain state at all. See
-    ///      {FablesRangeIndex} for why it is safe to leave open and {coverage} for what it cannot promise.
+    ///      on the NAV hot path cannot derive a holder's ranges from chain state at all.
     FablesRangeIndex public immutable RANGE_INDEX;
 
-    /// @dev poolId → the pool's two currencies, NAV-normalised, learned from a self-validating PoolKey
-    ///      preimage. `currency1 == address(0)` is the "no key registered" marker: Uniswap V4 requires
-    ///      `currency0 < currency1`, so a real `currency1` is never the zero address and {_asNavAsset} never
-    ///      rewrites it.
-    mapping(bytes32 => address[2]) private _poolCurrencies;
-
-    /// @dev poolId → the hook its PoolKey names, from the same preimage. LOAD-BEARING: it is the only hook
-    ///      {_holderPositions} will call for that instance. Taken from `key.hooks`, never from a
-    ///      caller-supplied address, so it is exactly as trustworthy as the preimage — which is to say, as
-    ///      trustworthy as keccak256.
-    mapping(bytes32 => address) private _poolHook;
+    /// @dev instance → the pool's RAW PoolKey, learned from a self-validating preimage. Raw so that {poolKeyOf}
+    ///      hands a successor a key that still hashes to the pool id; currencies are NAV-normalised on read.
+    ///      `currency1 == address(0)` is the "no key registered" marker: Uniswap V4 requires `currency0 < currency1`,
+    ///      so a real `currency1` is never zero. LOAD-BEARING: `key.hooks` is the only hook {_holderPositions} calls
+    ///      for that instance.
+    mapping(bytes32 instance => PoolKey) private _keys;
 
     /// @notice The hook has no preimage for this range, so its PoolKey cannot be learned.
     error UnknownRange(address hook, uint256 rangeId);
+    /// @notice No PoolKey is registered for this instance, so it has no positionId to advertise.
+    error UnregisteredInstance(bytes32 instance);
+    /// @notice The claim-fee read ran out of gas rather than answered; its absence would change a NAV number.
+    error ClaimFeeReadGasExhausted(address hook, uint256 rangeId, uint256 budget, uint256 consumed);
 
-    event PoolKeyRegistered(bytes32 indexed poolId, address currency0, address currency1);
+    event PoolKeyRegistered(bytes32 indexed instance, bytes32 indexed poolId, address currency0, address currency1);
 
     /// @param poolManager_   The Uniswap V4 PoolManager singleton for this chain. Must be a contract.
     /// @param rangeIndex_    The {FablesRangeIndex} this adapter discovers ranges through. Must be a contract.
@@ -201,111 +192,85 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         return ProtocolIds.FABLES;
     }
 
+    /// @inheritdoc MetaBalanceAdapter
+    /// @dev Adds {IPoolKeyRegistry}, which `SwapMetaAdapter` probes to seed a successor's keys.
+    function supportsInterface(bytes4 interfaceId) public pure override returns (bool) {
+        return interfaceId == type(IPoolKeyRegistry).interfaceId || super.supportsInterface(interfaceId);
+    }
+
     //
     // Public surface
     //
 
-    /// @notice How much of what `holder` holds this adapter can currently see.
+    /// @notice The governed instance coordinate of a Uniswap V4 pool id.
+    function instanceOf(bytes32 poolId) public pure returns (bytes32) {
+        return keccak256(abi.encode(ProtocolIds.FABLES, poolId));
+    }
+
+    /// @notice How much of `account`'s filed Fables book this adapter values, over every governed instance and
+    ///         both holders (the account and its admitted Sickle). Complete iff `valued == filedLive && unkeyed == 0`.
     ///
-    /// @dev **THERE IS NO DENOMINATOR, AND THIS METHOD DOES NOT INVENT ONE.** An ERC-721 venue can compare a
-    ///      live count against `positionManager.balanceOf(holder)`, an independent on-chain count of what the
-    ///      holder actually has. ERC-6909 has no such count: a Fables hook can answer "how many shares in
-    ///      range X" but nothing anywhere answers "how many ranges". So this returns the index's own two
-    ///      numbers and nothing more, and `live == filed` means only that no filed entry has emptied — it says
-    ///      NOTHING about a range that was never filed.
+    /// @dev **THERE IS NO DENOMINATOR FROM CHAIN STATE.** ERC-6909 has no per-holder range count, so `filedLive` is
+    ///      the index's own number: it says nothing about a range nobody filed. The completeness gate for that is
+    ///      offchain: the fund chooses its own ticks, so every rangeId in an executed plan is known and must be filed.
+    ///      What this DOES catch is everything between filing and valuation: an unregistered currency, the shared
+    ///      {INSTANCE_BUDGET} cutting a bucket short, an unregistered PoolKey, a read that fails.
     ///
-    ///      The real completeness gate is consequently offchain, and it is STRONGER than a count would be
-    ///      because it can name the missing range rather than merely count it. Two forms:
-    ///        1. Compare {FablesRangeIndex.indexedRanges} against the hook's `Deposited` UNION ERC-6909
-    ///           `Transfer` logs over FULL history. Both halves are load-bearing and MEASURED: on one range,
-    ///           `Deposited`-only over 3,000,000 blocks sums 9,534,986,396,283 while the union over full
-    ///           history sums 17,572,721,294,310, which is `totalShares` exactly. Shares are transferable, so
-    ///           a holder can appear with no `Deposited` of its own, and a bounded log window silently misses
-    ///           ranges funded before it (that range was first funded about 31.5M blocks, roughly 37 days,
-    ///           before the window started).
-    ///        2. Cheaper, and the one an operator runbook should use: the fund chooses its own ticks, so every
-    ///           rangeId it will hold is known at quote time. Assert every rangeId in the executed plan is
-    ///           filed.
-    ///
-    ///      Only governed hooks' buckets are counted (each once), so entries a stranger files under a hostile
-    ///      hook are never probed here (the index's holder-wide `liveCount` would probe them, and can be made to
-    ///      run out of gas). `live` checks the first {MAX_RANGES} entries of each bucket, the exact window
-    ///      valuation reads; `filed` counts whole buckets. A bucket past the cap therefore reads as `live < filed`
-    ///      even when every range is live, so truncation is never mistaken for completeness. Pruning stale entries
-    ///      (permissionless) brings live ranges back inside the window.
-    ///
-    /// @param holder Address holding the shares; for a deployed portfolio, the Sickle, not the Safe.
-    /// @return live Entries inside each governed bucket's valuation window that still carry a balance.
-    /// @return filed Entries filed in the governed buckets in total, live or stale, inside the window or not.
-    function coverage(address holder) external view returns (uint256 live, uint256 filed) {
+    /// @return valued Positions that passed every valuation gate ({instanceValued}, summed).
+    /// @return filedLive Filed entries, over both holders' whole buckets, still holding shares or owed fees.
+    /// @return unkeyed Governed instances with no registered PoolKey; each values nothing.
+    function coverage(address account) external view returns (uint256 valued, uint256 filedLive, uint256 unkeyed) {
         bytes32[] memory instances = NAV_CALCULATOR.getMetaInstances(address(this));
-        address[] memory hooks = new address[](instances.length);
-        uint256 hookCount;
+        address sickle = sickleOf(account);
         for (uint256 i; i < instances.length; ++i) {
-            address hook = _poolHook[instances[i]];
-            if (hook == address(0)) continue;
-            bool seen;
-            for (uint256 j; j < hookCount; ++j) {
-                if (hooks[j] == hook) {
-                    seen = true;
-                    break;
-                }
+            PoolKey memory key = _keys[instances[i]];
+            if (key.currency1 == address(0)) {
+                ++unkeyed;
+                continue;
             }
-            if (seen) continue;
-            hooks[hookCount++] = hook;
-            uint256[] memory ids = RANGE_INDEX.indexedRangeIds(holder, hook);
-            filed += ids.length;
-            uint256 n = ids.length > MAX_RANGES ? MAX_RANGES : ids.length;
-            for (uint256 k; k < n; ++k) {
-                if (IFablesHook(hook).balanceOf(holder, ids[k]) != 0) ++live;
-            }
+            // A fresh frame per instance, so memory does not accumulate across the fan-out.
+            valued += this.instanceValued(account, instances[i]);
+            bytes32 poolId = keccak256(abi.encode(key));
+            filedLive += _liveCount(account, key.hooks, poolId);
+            if (sickle != address(0)) filedLive += _liveCount(sickle, key.hooks, poolId);
         }
     }
 
-    /// @notice Record a pool's currencies and hook from its PoolKey preimage.
-    ///
-    /// @dev **A PERMISSIONLESS WRITE ON AN OTHERWISE IMMUTABLE ADAPTER, AND WHY THAT IS NOT A SETTER.** This
-    ///      family's rule is immutable constructor args and no setters. This is neither: it is a
-    ///      SELF-VALIDATING preimage registry. A key is only ever accepted under the pool id it hashes to, and
-    ///      a keccak256 preimage cannot be forged, so the "write" adds no authority to anyone — it only makes
-    ///      a fact the chain already fixed readable from here. There is nothing for an owner to own, hence no
-    ///      owner, hence no operator bottleneck. It exists because Uniswap V4 pool ids are ONE-WAY: nothing on
-    ///      chain maps a poolId back to its currencies, and `underlyingAssetsSupported()` must name assets.
-    ///
-    ///      It stopped being purely descriptive on 24 Sep 2026: the recorded `key.hooks` is now the only hook
-    ///      {_holderPositions} will call for that instance, so an instance whose key has not been registered
-    ///      reports NOTHING. Idempotent — a pool id already recorded is left exactly as it is, so a later
-    ///      caller cannot overwrite a governed pool's hook.
+    /// @notice Positions, over the account and its Sickle, that one instance's valuation actually values.
+    function instanceValued(address account, bytes32 instance) external view returns (uint256 valued) {
+        (, valued) = _walkInstance(account, instance, address(0));
+    }
+
+    /// @inheritdoc IPoolKeyRegistry
+    /// @dev **A PERMISSIONLESS WRITE ON AN OTHERWISE IMMUTABLE ADAPTER, AND WHY THAT IS NOT A SETTER.** It is a
+    ///      SELF-VALIDATING preimage registry: a key is only ever stored under the instance its own hash maps to, and
+    ///      a keccak256 preimage cannot be forged, so the write adds no authority to anyone — it makes a fact the
+    ///      chain already fixed readable from here. Uniswap V4 pool ids are one-way, and both the hook to call and
+    ///      `underlyingAssetsSupported()` need the key. Write-once: an instance already recorded is left as it is.
     function registerPoolKeys(PoolKey[] calldata keys) external {
         uint256 n = keys.length;
         for (uint256 i; i < n; ++i) {
-            _record(keccak256(abi.encode(keys[i])), keys[i]);
+            _record(keys[i]);
         }
     }
 
     /// @notice Same as {registerPoolKeys}, sourcing the keys from live ranges instead of from calldata.
-    /// @dev Convenience for an operator who has rangeIds but not the keys typed out. Equally self-validating:
-    ///      the pool id is derived from the RETURNED key, so a lying hook can only register a pool id that
-    ///      matches no governed instance, which nothing then reads. A lying hook that returns a REAL key
-    ///      records the real `key.hooks`, not itself — `hook` here is only ASKED, never stored.
+    /// @dev Equally self-validating: the instance is derived from the RETURNED key, so a lying hook can only register
+    ///      an instance no governance names, and one returning a REAL key records the real `key.hooks`, not itself.
     function learnPoolKeys(address hook, uint256[] calldata rangeIds) external {
         uint256 n = rangeIds.length;
         for (uint256 i; i < n; ++i) {
             (PoolKey memory key,,, bool set) = IFablesHook(hook).rangeKey(rangeIds[i]);
             if (!set) revert UnknownRange(hook, rangeIds[i]);
-            _record(keccak256(abi.encode(key)), key);
+            _record(key);
         }
     }
 
-    /// @notice The NAV-normalised currencies recorded for `poolId`, or `(0, 0)` if no preimage was submitted.
-    function poolCurrencies(bytes32 poolId) external view returns (address currency0, address currency1) {
-        return (_poolCurrencies[poolId][0], _poolCurrencies[poolId][1]);
-    }
-
-    /// @notice The hook `poolId`'s PoolKey names, or zero if no preimage has been submitted. The only hook
-    ///         this adapter calls when valuing that instance; zero means the instance reports nothing.
-    function poolHook(bytes32 poolId) external view returns (address) {
-        return _poolHook[poolId];
+    /// @inheritdoc IPoolKeyRegistry
+    /// @dev The RAW key, `currency0 == address(0)` for a native pool, so `keccak256(abi.encode(key))` is the pool id.
+    function poolKeyOf(bytes32 instance) external view returns (PoolKey memory key, bool registered) {
+        key = _keys[instance];
+        registered = key.currency1 != address(0);
     }
 
     //
@@ -313,34 +278,21 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     //
 
     /// @inheritdoc SickleHeldPositions
-    /// @dev `instance` is the Uniswap V4 pool id. Runs once for the account and once for its admitted Sickle,
-    ///      inside the base's per-instance isolation, so a single malformed hook that reverts drops only this
-    ///      instance, not the account's whole read (one that exhausts the gas stipend still reverts it).
-    ///
-    ///      Reads ONLY the index bucket of the hook this instance's PoolKey names. Entries filed under any
-    ///      other address are never loaded and never called, so a stranger's entry can neither revert this
-    ///      read nor make it expensive. An instance with no registered key returns no rows at all.
-    ///
-    ///      The walk is capped at the bucket's first {MAX_RANGES} entries and at `budget`. The per-hook bucketing
-    ///      already narrows what can fill that window to ranges the holder held shares in on this one governed
-    ///      hook when they were filed (the index refuses to file anything else), leaving the ERC-6909 dust residual —
-    ///      someone gifting dust shares in many real ranges. That is an OPEN medium finding (2 Oct 2026), and with the
-    ///      cap its failure mode is a SHORT answer, not a revert: entries past the window are not valued, and
-    ///      {coverage} shows the gap as `live < filed`. Stale entries can be pruned out of the window; live
-    ///      dust cannot.
+    /// @dev Runs once per holder inside the base's per-instance isolation. Reads only this pool's bucket and only the
+    ///      hook the registered PoolKey names, walking at most `budget` entries. Owner-only filing means the bucket
+    ///      holds what the fund filed, and dead entries cost a walk slot until pruned or reclaimed.
     function _holderPositions(address holder, bytes32 instance, address assetFilter, uint256 budget)
         internal
         view
         override
         returns (INAVCalculator.PositionBalance[] memory, uint256 walked, uint256 valued)
     {
-        address hook = _poolHook[instance];
-        if (hook == address(0)) return (new INAVCalculator.PositionBalance[](0), 0, 0);
+        PoolKey memory key = _keys[instance];
+        if (key.currency1 == address(0)) return (new INAVCalculator.PositionBalance[](0), 0, 0);
 
-        address[2] memory pair = _poolCurrencies[instance];
-        // Fast path: a non-zero `assetFilter` matching neither currency can only ever yield an empty result,
-        // so skip the registry lookups and the whole bucket walk below.
-        if (assetFilter != address(0) && assetFilter != pair[0] && assetFilter != pair[1]) {
+        address currency0 = _asNavAsset(key.currency0);
+        // Fast path: a filter matching neither currency can only ever yield an empty result.
+        if (assetFilter != address(0) && assetFilter != currency0 && assetFilter != key.currency1) {
             return (new INAVCalculator.PositionBalance[](0), 0, 0);
         }
 
@@ -348,22 +300,26 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         RowCtx memory ctx;
         bool reg0;
         bool reg1;
-        (ctx.asset0, reg0) = _getAssetInfo(pair[0]);
-        (ctx.asset1, reg1) = _getAssetInfo(pair[1]);
+        (ctx.asset0, reg0) = _getAssetInfo(currency0);
+        (ctx.asset1, reg1) = _getAssetInfo(key.currency1);
         if (!reg0 || !reg1) return (new INAVCalculator.PositionBalance[](0), 0, 0);
-        ctx.emit0 = assetFilter == address(0) || assetFilter == pair[0];
-        ctx.emit1 = assetFilter == address(0) || assetFilter == pair[1];
+        ctx.emit0 = assetFilter == address(0) || assetFilter == currency0;
+        ctx.emit1 = assetFilter == address(0) || assetFilter == key.currency1;
+
+        bytes32 poolId = keccak256(abi.encode(key));
+        // Through the hook, so the emitted id is the advertised one by construction.
         ctx.positionId = _instancePositionId(instance);
 
-        uint256[] memory ids = RANGE_INDEX.indexedRangeIds(holder, hook);
-        uint256 n = ids.length > MAX_RANGES ? MAX_RANGES : ids.length;
-        walked = n > budget ? budget : n;
+        uint256[] memory ids = RANGE_INDEX.filedRanges(holder, poolId);
+        walked = ids.length > budget ? budget : ids.length;
+        if (walked == 0) return (new INAVCalculator.PositionBalance[](0), 0, 0);
+        ctx.feesLocked = _feesLocked(key.hooks, poolId);
+
         // Six legs per range at most: unstaked principal x2, staked principal x2, fees x2.
         INAVCalculator.PositionBalance[] memory buf = new INAVCalculator.PositionBalance[](walked * 6);
         uint256 k;
-
         for (uint256 i; i < walked; ++i) {
-            Legs memory legs = _legs(hook, holder, instance, ids[i]);
+            Legs memory legs = _legs(key.hooks, holder, poolId, ids[i]);
             if (!legs.matched) continue;
             ++valued;
             ctx.positionInstanceId = bytes32(ids[i]);
@@ -378,22 +334,25 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     }
 
     /// @inheritdoc MetaBalanceAdapter
-    /// @dev Only pools whose PoolKey preimage has been submitted can be named — Uniswap V4 pool ids are
-    ///      one-way. Returning a short list, or an empty one, is explicitly sanctioned by `IBalanceAdapter`,
-    ///      and nothing on the NAV pricing path depends on this method.
+    /// @dev Only pools whose PoolKey preimage has been submitted can be named — Uniswap V4 pool ids are one-way.
+    ///      Returning an empty list is explicitly sanctioned by `IBalanceAdapter`.
     function _instanceAssets(bytes32 instance) internal view override returns (address[] memory assets) {
-        address[2] memory pair = _poolCurrencies[instance];
-        if (pair[1] == address(0)) return new address[](0);
+        PoolKey storage key = _keys[instance];
+        address currency1 = key.currency1;
+        if (currency1 == address(0)) return new address[](0);
         assets = new address[](2);
-        assets[0] = pair[0];
-        assets[1] = pair[1];
+        assets[0] = _asNavAsset(key.currency0);
+        assets[1] = currency1;
     }
 
     /// @inheritdoc MetaBalanceAdapter
-    /// @dev The coordinate is a raw `bytes32` pool id, not an address, so the base's address-encoding default
-    ///      would both revert on a real pool id and advertise ids no leg ever carries.
-    function _instancePositionId(bytes32 instance) internal view virtual override returns (bytes memory) {
-        return abi.encode(instance);
+    /// @dev The instance is a namespaced hash, so the pool id — the positionId's only word — comes from the
+    ///      registered key. An unregistered instance reverts {UnregisteredInstance}; `positionIds()` isolates that
+    ///      per instance and drops the shape, which is right, since such an instance emits no rows either.
+    function _instancePositionId(bytes32 instance) internal view override returns (bytes memory) {
+        PoolKey memory key = _keys[instance];
+        if (key.currency1 == address(0)) revert UnregisteredInstance(instance);
+        return abi.encode(keccak256(abi.encode(key)));
     }
 
     //
@@ -410,9 +369,13 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     function positionLabels(bytes calldata positionId) external view override returns (string[] memory) {
         (bytes32 poolId, bool ok) = _pidWord(positionId);
         if (!ok) return new string[](0);
-        address[2] memory pair = _poolCurrencies[poolId];
-        if (pair[1] == address(0)) return _labels("AMM Liquidity Pool", "");
-        return _labels("AMM Liquidity Pool", string.concat(_symbolOf(pair[0]), "/", _symbolOf(pair[1])));
+        PoolKey storage key = _keys[instanceOf(poolId)];
+        address currency1 = key.currency1;
+        if (currency1 == address(0)) return _labels("AMM Liquidity Pool", "");
+        return
+            _labels(
+                "AMM Liquidity Pool", string.concat(_symbolOf(_asNavAsset(key.currency0)), "/", _symbolOf(currency1))
+            );
     }
 
     /// @dev Symbol preferred from the NAV's registered-asset record, which already resolves {NATIVE_ADDRESS}
@@ -445,8 +408,7 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ///         addressable stack window. A memory struct costs ONE slot however many fields it carries.
     struct RangeCtx {
         address hook;
-        address holder;
-        bytes32 instance;
+        bytes32 poolId;
         uint256 rangeId;
         int24 tickLower;
         int24 tickUpper;
@@ -454,56 +416,55 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         uint128 unstaked;
     }
 
-    /// @notice Values ONE range, and only if all three authority checks pass.
+    /// @notice Values ONE range of a governed pool.
     ///
-    /// @dev `hook` is the instance's registered hook ({poolHook}), so it is no longer attacker-supplied;
-    ///      `rangeId` still is, since the index is permissionless. The three checks below stay as defence in
-    ///      depth, and check 2 still does real work: one hook hosts several pools, so a range filed under the
-    ///      right hook can belong to a different pool than the instance being read. In this order, and nothing
-    ///      past them runs on a failure:
+    /// @dev `hook` is the registered key's hook and `rangeId` came from the holder's consented bucket for `poolId`,
+    ///      which {FablesRangeIndex.file} only accepts after checking the range's key hashes to that pool and names
+    ///      that hook. Checks, in this order, nothing past them running on a failure:
     ///
-    ///        1. BALANCE. `hook.balanceOf(holder, rangeId) > 0`. Drops the stale entry a re-centre leaves
-    ///           behind, which is the common case, before anything expensive.
-    ///        2. POOL. `keccak256(abi.encode(key)) == instance`, where `key` is what the hook returned.
-    ///           `instance` is governed, so by collision resistance `key` must be THE PoolKey of that pool.
-    ///        3. HOOK. `key.hooks == hook`. This is the check an NFT-based sibling has no analogue for and the
-    ///           one that makes 1 and 2 safe. A hostile contract can simply return the real PoolKey, so check
-    ///           2 alone proves nothing about WHO answered; check 3 says the key we validated names the very
-    ///           contract we called. Together: the instance fixes the key, the key names the hook, and only
-    ///           that hook's numbers are ever used. Without it, a forged hook returning a real key and an
-    ///           enormous balance would inflate the NAV by an arbitrary amount.
+    ///        1. LIVE. `balanceOf > 0`, or `owed0/owed1` non-zero. Drops the stale entry a re-centre leaves behind
+    ///           before the more expensive preimage read.
+    ///        2. POOL. The hook's `rangeKey` is set and hashes to `poolId`. Re-checked at read time as defence in
+    ///           depth; it also fixes the ticks the snapshot needs. (Since `poolId` commits to `key.hooks`, this
+    ///           also proves the returned key names the hook being called.)
     ///
-    ///      The currencies are NOT taken from `key` here: they are the
-    ///      registered pair, resolved once per instance by the caller so the registry gate runs once instead
-    ///      of once per range. That is not a weakening. Check 2 proves `key` hashes to `instance`, and the
-    ///      registered pair was derived from a preimage of the same `instance`, so by collision resistance the
-    ///      two PoolKeys are the same key and the two currency pairs are the same pair.
-    function _legs(address hook, address holder, bytes32 instance, uint256 rangeId)
+    ///      A range with no shares but fees still owed (a full withdraw before `claimFees`) emits only its Fees legs,
+    ///      straight from `owed`, and skips the pool snapshot: with no shares there is no principal and no accrual.
+    ///
+    ///      The currencies are the registered pair, resolved once per instance by the caller; check 2 proves the
+    ///      range's key is the registered key, so the pairs are the same.
+    function _legs(address hook, address holder, bytes32 poolId, uint256 rangeId)
         private
         view
         returns (Legs memory legs)
     {
         uint256 balance = IFablesHook(hook).balanceOf(holder, rangeId);
-        if (balance == 0) return legs; // check 1
+        FablesUserPosition memory pos = IFablesHook(hook).userPosition(rangeId, holder);
+        if (balance == 0 && pos.owed0 == 0 && pos.owed1 == 0) return legs; // check 1
 
         RangeCtx memory c;
         c.hook = hook;
-        c.holder = holder;
-        c.instance = instance;
+        c.poolId = poolId;
         c.rangeId = rangeId;
-
-        // Scoped: `key` is dead once its three facts have been checked, and nothing below needs it.
+        // Scoped: `key` is dead once its hash has been checked, and nothing below needs it.
         {
             (PoolKey memory key, int24 lower, int24 upper, bool set) = IFablesHook(hook).rangeKey(rangeId);
-            if (!set) return legs;
-            if (keccak256(abi.encode(key)) != instance) return legs; // check 2
-            if (key.hooks != hook) return legs; // check 3
+            if (!set || keccak256(abi.encode(key)) != poolId) return legs; // check 2
             c.tickLower = lower;
             c.tickUpper = upper;
         }
 
-        FablesUserPosition memory pos = IFablesHook(hook).userPosition(rangeId, holder);
-        if (balance < pos.staked) return legs; // unreachable on a conforming hook; never underflow
+        legs.matched = true;
+        if (balance == 0) {
+            legs.fees0 = pos.owed0;
+            legs.fees1 = pos.owed1;
+            return legs;
+        }
+
+        if (balance < pos.staked) {
+            legs.matched = false; // unreachable on a conforming hook; never underflow
+            return legs;
+        }
         c.staked = pos.staked;
         // casting to `uint128` is safe because `balance` is a sum of uint128 liquidity mints, bounded by
         // the pool's max liquidity, and the line above proves it is at least `pos.staked`.
@@ -511,14 +472,12 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
         c.unstaked = uint128(balance) - pos.staked;
 
         _valuate(c, pos, legs);
-        legs.matched = true;
     }
 
     /// @dev One `extsload` batch serves both halves: the principal needs the pool price, the fee backlog needs
     ///      the same position's fee-growth pair, and they come back in the same ten words.
     function _valuate(RangeCtx memory c, FablesUserPosition memory pos, Legs memory legs) private view {
-        V4StateLibrary.Snapshot memory s =
-            POOL_MANAGER.snapshot(c.instance, c.hook, c.tickLower, c.tickUpper, bytes32(0));
+        V4StateLibrary.Snapshot memory s = POOL_MANAGER.snapshot(c.poolId, c.hook, c.tickLower, c.tickUpper, bytes32(0));
 
         // Principal. The two share classes are valued SEPARATELY rather than split pro rata, so each leg
         // rounds the way the corresponding `withdraw` would.
@@ -564,8 +523,10 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
             fees1 += _perShare(c.unstaked, st.accFee1X128 - pos.checkpoint1X128);
         }
 
+        // A conforming hook keeps `totalStaked <= totalShares`; anything else skips the backlog rather than
+        // underflowing, which would revert the instance and drop the principal with it.
+        if (st.totalStaked >= st.totalShares) return (fees0, fees1);
         uint256 unstakedTotal = uint256(st.totalShares) - st.totalStaked;
-        if (unstakedTotal == 0) return (fees0, fees1);
 
         uint16 feeBps = _effectiveClaimFee(c.hook, c.rangeId);
         if (feeBps == type(uint16).max) return (fees0, fees1); // rate unknown: report less, never more
@@ -659,17 +620,25 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ///      guessing zero would over-report by up to the cap. The caller drops the backlog entirely instead:
     ///      under-reporting an unsynced sliver is recoverable, over-reporting a NAV is not. A `bps >= 10_000`
     ///      reading is rejected the same way — a rate that takes everything is not a rate.
+    ///
+    ///      Both reads forward a share of the frame ({StaticCallLib.probeWordMetered}) and REVERT
+    ///      {ClaimFeeReadGasExhausted} when starved: a fixed-stipend probe would read an out-of-gas as "rate unknown"
+    ///      and silently drop the backlog, which then could not be rescued by giving the read more gas.
     function _effectiveClaimFee(address hook, uint256 rangeId) private view returns (uint16) {
-        (, bool hasRecipient, uint256 recipientWord) =
-            StaticCallLib.probeWord(hook, abi.encodeCall(IFablesHook.claimFeeRecipient, ()));
+        (, bool hasRecipient, uint256 recipientWord, bool starved, uint256 budget, uint256 consumed) =
+            StaticCallLib.probeWordMetered(hook, abi.encodeCall(IFablesHook.claimFeeRecipient, ()));
+        if (starved) revert ClaimFeeReadGasExhausted(hook, rangeId, budget, consumed);
         if (!hasRecipient || recipientWord >> 160 != 0) return type(uint16).max;
         // casting to `uint160` is safe because the line above already rejected any word with dirty bits
         // above 160 — this is the REJECT policy, not the mask one, because `address(0)` is meaningful here.
         // forge-lint: disable-next-line(unsafe-typecast)
         if (address(uint160(recipientWord)) == address(0)) return 0;
 
-        (, bool hasBps, uint256 bps) =
-            StaticCallLib.probeWord(hook, abi.encodeCall(IFablesHook.effectiveClaimFee, (rangeId)));
+        bool hasBps;
+        uint256 bps;
+        (, hasBps, bps, starved, budget, consumed) =
+            StaticCallLib.probeWordMetered(hook, abi.encodeCall(IFablesHook.effectiveClaimFee, (rangeId)));
+        if (starved) revert ClaimFeeReadGasExhausted(hook, rangeId, budget, consumed);
         if (!hasBps || bps >= 10_000) return type(uint16).max;
         // casting to `uint16` is safe because the line above bounds `bps` below 10_000.
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -677,15 +646,44 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     }
 
     //
+    // Pause and liveness probes
+    //
+
+    /// @dev True only when `paused()` or `pausedFor(poolId)` answers a clean `true` (the word exactly 1). Fail-open:
+    ///      `pausedFor` is absent on most deployed hooks (see {IFablesHook.pausedFor}), and a lock flag is advisory —
+    ///      a missing or malformed answer leaves the legs unlocked rather than dropping anything.
+    function _feesLocked(address hook, bytes32 poolId) private view returns (bool) {
+        (,, uint256 word) = StaticCallLib.probeWord(hook, abi.encodeCall(IFablesHook.paused, ()));
+        if (word == 1) return true;
+        (,, word) = StaticCallLib.probeWord(hook, abi.encodeCall(IFablesHook.pausedFor, (poolId)));
+        return word == 1;
+    }
+
+    /// @dev Entries in (`holder`, `poolId`)'s whole bucket (at most `RANGE_INDEX.MAX_BUCKET`) that still hold shares
+    ///      or owed fees — the liveness rule {FablesRangeIndex.prune} applies.
+    function _liveCount(address holder, address hook, bytes32 poolId) private view returns (uint256 live) {
+        uint256[] memory ids = RANGE_INDEX.filedRanges(holder, poolId);
+        for (uint256 i; i < ids.length; ++i) {
+            if (IFablesHook(hook).balanceOf(holder, ids[i]) != 0) {
+                ++live;
+                continue;
+            }
+            FablesUserPosition memory pos = IFablesHook(hook).userPosition(ids[i], holder);
+            if (pos.owed0 != 0 || pos.owed1 != 0) ++live;
+        }
+    }
+
+    //
     // Row assembly
     //
 
-    /// @notice The fields every row of one range shares, resolved once per instance.
+    /// @notice The fields every row of one range shares, resolved once per holder and instance.
     struct RowCtx {
         INAVCalculator.Asset asset0;
         INAVCalculator.Asset asset1;
         bool emit0;
         bool emit1;
+        bool feesLocked;
         bytes positionId;
         bytes32 positionInstanceId;
     }
@@ -707,9 +705,9 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     }
 
     /// @dev Appends one leg, honouring the batch row contract: a zero amount is not a row, and a currency the
-    ///      `assetFilter` excluded is not a row either. The base's `_leg` hardcodes `positionInstanceId` to
-    ///      `bytes32(0)`; Fables needs the hook's rangeId there, so the struct is built inline — identity
-    ///      fields still come from the `_protocol*` hooks.
+    ///      `assetFilter` excluded is not a row either. Built by the base `_leg`, then given the rangeId and, for a
+    ///      Fees leg on a paused hook, the lock. Principal is never locked: `withdraw` auto-unstakes and carries no
+    ///      pause check.
     function _push(
         INAVCalculator.PositionBalance[] memory buf,
         uint256 k,
@@ -720,41 +718,27 @@ contract FablesSickleRangesMetaBalanceAdapter is MetaBalanceAdapter, SickleHeldP
     ) private view returns (uint256) {
         if (amount == 0) return k;
         if (!(isCurrency0 ? ctx.emit0 : ctx.emit1)) return k;
-        buf[k] = INAVCalculator.PositionBalance({
-            balanceAsset: isCurrency0 ? ctx.asset0 : ctx.asset1,
-            balanceAdapter: address(this),
-            amount: amount,
-            isDebt: false,
-            protocolBrand: _protocolBrand(),
-            protocolId: _protocolId(),
-            protocolSubId: _protocolSubId(),
-            positionId: ctx.positionId,
-            positionKind: kind,
-            // Staked shares cannot be transferred, but they CAN be withdrawn: `withdraw` auto-unstakes and
-            // carries no pause check. Nothing here is locked in the sense the NAV means.
-            isLocked: false,
-            positionInstanceId: ctx.positionInstanceId
-        });
+        INAVCalculator.PositionBalance memory leg =
+            _leg(isCurrency0 ? ctx.asset0 : ctx.asset1, amount, false, ctx.positionId, kind);
+        leg.positionInstanceId = ctx.positionInstanceId;
+        leg.isLocked = kind == PositionKind.Fees && ctx.feesLocked;
+        buf[k] = leg;
         return k + 1;
     }
 
-    /// @dev Stores the NAV-normalised pair under the id derived from the RAW key, so the id stays a genuine
-    ///      preimage of the pool id while the stored currencies are what the NAV can price.
-    function _record(bytes32 poolId, PoolKey memory key) private {
-        if (_poolCurrencies[poolId][1] != address(0)) return;
-        address currency0 = _asNavAsset(key.currency0);
-        address currency1 = _asNavAsset(key.currency1);
-        _poolCurrencies[poolId] = [currency0, currency1];
-        _poolHook[poolId] = key.hooks;
-        emit PoolKeyRegistered(poolId, currency0, currency1);
+    /// @dev Stores the RAW key under the instance its own hash maps to; write-once.
+    function _record(PoolKey memory key) private {
+        bytes32 poolId = keccak256(abi.encode(key));
+        bytes32 instance = instanceOf(poolId);
+        if (_keys[instance].currency1 != address(0)) return;
+        _keys[instance] = key;
+        emit PoolKeyRegistered(instance, poolId, _asNavAsset(key.currency0), key.currency1);
     }
 
-    /// @dev Maps a PoolKey currency onto the asset identifier the NAV actually knows. Only `currency0` can
-    ///      ever be native: Uniswap V4 requires `currency0 < currency1` and native ether is `Currency` zero,
-    ///      so it sorts first in every pool that trades it. Applied to both legs anyway, because the cost is
-    ///      one comparison and the alternative is a rule a future edit can forget — and because `currency1`
-    ///      never being zero is exactly what lets `_poolCurrencies[poolId][1]` serve as the "no key
-    ///      registered" marker.
+    /// @dev Maps a PoolKey currency onto the asset identifier the NAV actually knows. Only `currency0` can ever be
+    ///      native: Uniswap V4 requires `currency0 < currency1` and native ether is `Currency` zero, so it sorts
+    ///      first in every pool that trades it — which is also what lets `currency1 == address(0)` mark an
+    ///      unregistered instance.
     function _asNavAsset(address currency) private pure returns (address) {
         return currency == address(0) ? NATIVE_ADDRESS : currency;
     }

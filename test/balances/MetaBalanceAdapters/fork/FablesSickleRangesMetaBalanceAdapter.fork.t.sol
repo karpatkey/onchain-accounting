@@ -6,7 +6,12 @@ import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
 import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
-import {IFablesHook, FablesRangeState} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
+import {
+    IFablesHook,
+    FablesRangeState,
+    FablesUserPosition
+} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
+import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
 import {IExtsload, PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
 import {LiquidityAmounts} from "src/balances/MetaBalanceAdapters/uniswap/lib/LiquidityAmounts.sol";
@@ -16,7 +21,6 @@ import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 import {ProtocolNames} from "src/utils/ProtocolNames.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {MockGriefHook} from "test/balances/MetaBalanceAdapters/fables/FablesMocks.sol";
 
 /// @notice The deployed chain-4663 Fables adapter, for a cross-build comparison.
 /// @dev Only the one method this suite calls. That contract is an INDEPENDENT build of the same valuation:
@@ -32,6 +36,12 @@ interface ILegacyFablesAdapter {
 
 interface IMetaInstances {
     function getMetaInstances(address adapter) external view returns (bytes32[] memory);
+}
+
+/// @notice The one read this suite needs from the deployed v1 {FablesRangeIndex} (open filing, one bucket per
+///         (holder, hook)). v2 cannot read v1 storage, so the fork copies v1's ranges into a fresh v2 index.
+interface IFablesRangeIndexV1 {
+    function indexedRangeIds(address holder, address hook) external view returns (uint256[] memory);
 }
 
 /// @title FablesSickleRangesMetaBalanceForkTest
@@ -57,6 +67,11 @@ interface IMetaInstances {
 ///          says, and `effectiveClaimFee(rangeId) == 0`.
 ///        - The spot price sits BELOW the range, so the position is entirely currency0: the adapter emits an
 ///          ETH `Supplied` leg and no USDG `Supplied` leg, plus both fee legs.
+///
+/// @dev The adapter under test reads a freshly deployed v2 index, populated the way production will be: the ranges
+///      the deployed v1 index `0xfCda…d55E` holds for the Sickle are copied over by the Avatar Safe, which may file
+///      for its Sickle because both vfat directions agree. Only ranges still holding shares or owed fees are copied —
+///      v2 refuses to file anything else.
 ///
 /// @dev Pinned rather than run at head, unlike the chain-4663 original (which could not pin, because the
 ///      public RPC it used prunes state). Alchemy serves archive state for 4663, so every number below is a
@@ -91,6 +106,7 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
     address public constant CRCL_HOOK = 0x5Eb87F69bE00Df39981622Fd60A8De4b7837e080;
 
     FablesSickleRangesMetaBalanceAdapter public meta;
+    FablesRangeIndex public index;
 
     function setUp() public override {
         super.setUp(); // calls _setupFork()
@@ -99,7 +115,10 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         // code-less address, so the helper's `decimals()` probe has nothing to call.
         balances.registerAssetForTest(NATIVE, 18, "ETH");
 
-        meta = new FablesSickleRangesMetaBalanceAdapter(POOL_MANAGER, LIVE_INDEX, SICKLE_FACTORY, address(balances));
+        index = new FablesRangeIndex(SICKLE_FACTORY);
+        _copyV1Ranges(SICKLE, HOOK);
+
+        meta = new FablesSickleRangesMetaBalanceAdapter(POOL_MANAGER, address(index), SICKLE_FACTORY, address(balances));
         PoolKey[] memory keys = new PoolKey[](1);
         keys[0] = _key();
         meta.registerPoolKeys(keys);
@@ -120,7 +139,35 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         return PoolKey({currency0: address(0), currency1: USDG, fee: DYNAMIC_FEE, tickSpacing: 10, hooks: HOOK});
     }
 
-    function _instances() internal pure returns (bytes32[] memory ins) {
+    /// @dev Files, as the Avatar Safe, every range the v1 index holds for `holder` under `hook` that is still live.
+    function _copyV1Ranges(address holder, address hook) internal {
+        uint256[] memory v1 = IFablesRangeIndexV1(LIVE_INDEX).indexedRangeIds(holder, hook);
+        uint256[] memory live = new uint256[](v1.length);
+        uint256 n;
+        for (uint256 i; i < v1.length; ++i) {
+            if (IFablesHook(hook).balanceOf(holder, v1[i]) != 0) {
+                live[n++] = v1[i];
+                continue;
+            }
+            FablesUserPosition memory p = IFablesHook(hook).userPosition(v1[i], holder);
+            if (p.owed0 != 0 || p.owed1 != 0) live[n++] = v1[i];
+        }
+        uint256[] memory ids = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            ids[i] = live[i];
+        }
+        vm.prank(AVATAR);
+        index.file(holder, hook, ids);
+    }
+
+    /// @dev This adapter's namespaced coordinate for the fixture pool.
+    function _instances() internal view returns (bytes32[] memory ins) {
+        ins = new bytes32[](1);
+        ins[0] = meta.instanceOf(POOL_ID);
+    }
+
+    /// @dev The deployed adapter governs the RAW pool id.
+    function _legacyInstances() internal pure returns (bytes32[] memory ins) {
         ins = new bytes32[](1);
         ins[0] = POOL_ID;
     }
@@ -281,9 +328,10 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
     ///      native side of a position with no revert, no stale flag and no `stalePriceAssets` entry. This pool
     ///      is a native pool, so the mapping is exercised rather than merely present.
     function test_nativeCurrencyUsesTheSentinel() public view {
-        (address c0, address c1) = meta.poolCurrencies(POOL_ID);
-        assertEq(c0, NATIVE, "currency0 normalised");
-        assertEq(c1, USDG, "currency1 untouched");
+        (PoolKey memory stored, bool registered) = meta.poolKeyOf(meta.instanceOf(POOL_ID));
+        assertTrue(registered);
+        assertEq(stored.currency0, address(0), "the registry keeps the raw key");
+        assertEq(keccak256(abi.encode(stored)), POOL_ID, "which hashes to the pool id");
 
         INAVCalculator.PositionBalance[] memory rows = _rows(SICKLE);
         assertGt(rows.length, 0, "no rows");
@@ -336,7 +384,7 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
             assertEq(rows[i].positionInstanceId, bytes32(RANGE_ID), "rangeId rides in positionInstanceId");
             assertEq(rows[i].balanceAdapter, address(meta), "balanceAdapter");
             assertFalse(rows[i].isDebt);
-            assertFalse(rows[i].isLocked, "withdraw auto-unstakes and carries no pause check");
+            assertFalse(rows[i].isLocked, "the hook is not paused at this block");
         }
         assertEq(meta.protocolName(), ProtocolNames.FABLES);
 
@@ -354,7 +402,7 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
     function test_agreesWithTheDeployedChain4663Adapter() public view {
         INAVCalculator.PositionBalance[] memory mine = _rows(SICKLE);
         INAVCalculator.PositionBalance[] memory theirs =
-            ILegacyFablesAdapter(LIVE_ADAPTER).getAdapterPositionsForInstances(SICKLE, _instances(), address(0));
+            ILegacyFablesAdapter(LIVE_ADAPTER).getAdapterPositionsForInstances(SICKLE, _legacyInstances(), address(0));
 
         assertEq(theirs.length, 3, "the deployed adapter's row count at this block");
         assertEq(mine.length, theirs.length, "row count");
@@ -402,15 +450,35 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         assertEq(IFablesHook(HOOK).effectiveClaimFee(RANGE_ID), 0);
     }
 
+    /// @notice `pausedFor(bytes32)` exists on some hooks only, which is why the pause probe is fail-open.
+    /// @dev MEASURED 9 Dec 2026 at the latest block: the CRCL hook answers it, the SPY and kRHETH hooks revert. A
+    ///      typed call would drop every instance on the hooks without it; the adapter reads both pause getters through
+    ///      bounded probes and still values the kRHETH position here, unlocked.
+    function test_pausedForShapeDiffersAcrossHooks() public view {
+        (bool crclOk,) = CRCL_HOOK.staticcall(abi.encodeWithSignature("pausedFor(bytes32)", POOL_ID));
+        (bool spyOk,) = SPY_HOOK.staticcall(abi.encodeWithSignature("pausedFor(bytes32)", POOL_ID));
+        (bool krhethOk,) = HOOK.staticcall(abi.encodeWithSignature("pausedFor(bytes32)", POOL_ID));
+        assertTrue(crclOk, "pausedFor(bytes32) no longer answers on the CRCL hook");
+        assertFalse(spyOk, "pausedFor(bytes32) now answers on the SPY hook");
+        assertFalse(krhethOk, "pausedFor(bytes32) now answers on the kRHETH hook");
+
+        INAVCalculator.PositionBalance[] memory rows = _rows(SICKLE);
+        assertGt(rows.length, 0, "the missing getter does not drop the instance");
+        for (uint256 i; i < rows.length; ++i) {
+            assertFalse(rows[i].isLocked, "an absent pausedFor reads as not paused");
+        }
+    }
+
     //
-    // the pool-key registry, and the 24 Sep 2026 blinding attack
+    // the pool-key registry
     //
 
     /// @notice No registered PoolKey, no rows: the adapter will not guess which hook to call.
     function test_unregisteredInstanceReportsNothing() public {
         FablesSickleRangesMetaBalanceAdapter fresh =
-            new FablesSickleRangesMetaBalanceAdapter(POOL_MANAGER, LIVE_INDEX, SICKLE_FACTORY, address(balances));
-        assertEq(fresh.poolHook(POOL_ID), address(0), "hook before registration");
+            new FablesSickleRangesMetaBalanceAdapter(POOL_MANAGER, address(index), SICKLE_FACTORY, address(balances));
+        (, bool registered) = fresh.poolKeyOf(fresh.instanceOf(POOL_ID));
+        assertFalse(registered, "key before registration");
         assertEq(
             fresh.getAdapterPositionsForInstances(SICKLE, _instances(), address(0)).length,
             0,
@@ -420,7 +488,9 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         PoolKey[] memory keys = new PoolKey[](1);
         keys[0] = _key();
         fresh.registerPoolKeys(keys);
-        assertEq(fresh.poolHook(POOL_ID), HOOK, "hook after registration");
+        (PoolKey memory stored, bool nowRegistered) = fresh.poolKeyOf(fresh.instanceOf(POOL_ID));
+        assertTrue(nowRegistered, "key after registration");
+        assertEq(stored.hooks, HOOK);
         assertGt(
             fresh.getAdapterPositionsForInstances(SICKLE, _instances(), address(0)).length,
             0,
@@ -431,45 +501,53 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
     /// @notice `learnPoolKeys` reaches the same answer from the live rangeId, without the key typed out.
     function test_learnPoolKeysFromTheLiveRange() public {
         FablesSickleRangesMetaBalanceAdapter fresh =
-            new FablesSickleRangesMetaBalanceAdapter(POOL_MANAGER, LIVE_INDEX, SICKLE_FACTORY, address(balances));
+            new FablesSickleRangesMetaBalanceAdapter(POOL_MANAGER, address(index), SICKLE_FACTORY, address(balances));
         uint256[] memory ids = new uint256[](1);
         ids[0] = RANGE_ID;
         fresh.learnPoolKeys(HOOK, ids);
 
-        assertEq(fresh.poolHook(POOL_ID), HOOK);
-        (address c0, address c1) = fresh.poolCurrencies(POOL_ID);
-        assertEq(c0, NATIVE);
-        assertEq(c1, USDG);
+        (PoolKey memory stored, bool registered) = fresh.poolKeyOf(fresh.instanceOf(POOL_ID));
+        assertTrue(registered);
+        assertEq(stored.hooks, HOOK);
+        assertEq(stored.currency0, address(0));
+        assertEq(stored.currency1, USDG);
     }
 
-    /// @notice A stranger files an unprunable entry, against the LIVE index, under a hook that reverts for
-    ///         the adapter. The vault's real position is still valued, row for row.
-    /// @dev The regression test for the review of PR #46 (24 Sep 2026), run against the real index holding
-    ///      the real vault entry. The first version walked every filed entry and called its hook, so this
-    ///      dropped the Sickle's rows for every instance while `coverage()` still read healthy.
-    function test_strangerFiledHookCannotHideTheVaultPosition() public {
+    //
+    // consented filing on the live hook
+    //
+
+    /// @notice The copied v2 bucket holds the vault's range, under the pool the live hook's preimage names.
+    function test_v1RangesWereCopiedIntoThePoolBucket() public view {
+        assertTrue(index.isFiled(SICKLE, POOL_ID, RANGE_ID), "the vault's range is filed under its pool");
+        assertEq(index.hookOf(POOL_ID), HOOK, "the pool's hook comes from the live preimage");
+    }
+
+    /// @notice A stranger cannot file into the vault Sickle's bucket, even a range the Sickle really holds.
+    function test_strangerCannotFileForTheVaultSickle() public {
+        address stranger = makeAddr("stranger");
+        uint256[] memory ids = new uint256[](1);
+        ids[0] = RANGE_ID;
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(HolderFilingConsent.NotAuthorised.selector, stranger, SICKLE));
+        index.file(SICKLE, HOOK, ids);
+    }
+
+    /// @notice Shares in a range nobody consented to file are never read by the walk.
+    /// @dev The gift is simulated by mocking the hook's balance for an unfiled rangeId; no real third-party holder of
+    ///      another range in this pool is pinned at this block.
+    function test_giftedSharesInAnUnfiledRangeAreNeverWalked() public {
         INAVCalculator.PositionBalance[] memory before = _rows(SICKLE);
-        assertGt(before.length, 0, "the vault position is valued before");
-
-        FablesRangeIndex index = FablesRangeIndex(LIVE_INDEX);
-        MockGriefHook grief = new MockGriefHook(LIVE_INDEX, _key());
-        FablesRangeIndex.Entry[] memory e = new FablesRangeIndex.Entry[](1);
-        e[0] = FablesRangeIndex.Entry({hook: address(grief), rangeId: 1});
-        vm.prank(makeAddr("stranger"));
-        index.index(SICKLE, e);
-
-        vm.expectRevert(
-            abi.encodeWithSelector(FablesRangeIndex.EntryStillValid.selector, SICKLE, address(grief), uint256(1))
+        uint256 gift = uint256(keccak256("gift"));
+        vm.mockCall(
+            HOOK, abi.encodeWithSelector(IFablesHook.balanceOf.selector, SICKLE, gift), abi.encode(uint256(1e18))
         );
-        index.prune(SICKLE, e);
-
-        INAVCalculator.PositionBalance[] memory afterGrief = _rows(SICKLE);
-        assertEq(afterGrief.length, before.length, "rows changed");
+        vm.expectCall(HOOK, abi.encodeWithSelector(IFablesHook.balanceOf.selector, SICKLE, gift), 0);
+        INAVCalculator.PositionBalance[] memory afterGift = _rows(SICKLE);
+        assertEq(afterGift.length, before.length, "rows changed");
         for (uint256 i; i < before.length; ++i) {
-            assertEq(afterGrief[i].amount, before[i].amount, "amount changed");
+            assertEq(afterGift[i].amount, before[i].amount, "amount changed");
         }
-        assertEq(index.indexedRangeIds(SICKLE, address(grief)).length, 1, "it IS filed, in its own bucket");
-        assertEq(index.indexedRangeIds(SICKLE, HOOK).length, 1, "the governed bucket is untouched");
     }
 
     //
@@ -483,7 +561,7 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         address[] memory usdgOnly = new address[](1);
         usdgOnly[0] = USDG;
         FablesSickleRangesMetaBalanceAdapter gated = new FablesSickleRangesMetaBalanceAdapter(
-            POOL_MANAGER, LIVE_INDEX, SICKLE_FACTORY, address(_deployBalancesForAdapter(usdgOnly))
+            POOL_MANAGER, address(index), SICKLE_FACTORY, address(_deployBalancesForAdapter(usdgOnly))
         );
         PoolKey[] memory keys = new PoolKey[](1);
         keys[0] = _key();
@@ -511,20 +589,18 @@ contract FablesSickleRangesMetaBalanceForkTest is BalanceAdapterTestBase {
         );
     }
 
-    /// @notice {coverage} counts the live index's bucket for each governed pool's hook, for the vault's Sickle.
-    /// @dev MEASURED at this block: one entry filed, and it still carries a balance. `live == filed` says
-    ///      only that no filed entry has emptied — ERC-6909 has no per-holder range count anywhere on chain,
-    ///      so it says nothing about a range nobody filed. The fork harness NAV governs no instances, so the
-    ///      vault NAV's instance set for this adapter is stood in for by one mocked `getMetaInstances` answer.
-    function test_coverageOfTheVaultSickle() public {
+    /// @notice {coverage} for the vault: the one filed range is live and valued, and the governed key is registered.
+    /// @dev The fork harness NAV governs no instances, so the vault NAV's instance set for this adapter is stood in
+    ///      for by one mocked `getMetaInstances` answer.
+    function test_coverageOfTheVault() public {
         vm.mockCall(
             address(balances),
             abi.encodeWithSignature("getMetaInstances(address)", address(meta)),
             abi.encode(_instances())
         );
-        (uint256 live, uint256 filed) = meta.coverage(SICKLE);
-        assertEq(filed, 1, "one entry filed for the Sickle");
-        assertEq(live, 1, "and it still carries a balance");
-        assertEq(FablesRangeIndex(LIVE_INDEX).indexedRangeIds(SICKLE, HOOK).length, 1, "in the hook's bucket");
+        (uint256 valued, uint256 filedLive, uint256 unkeyed) = meta.coverage(AVATAR);
+        assertEq(valued, 1, "the Sickle's range is valued for the Safe");
+        assertEq(filedLive, 1, "and it is the one live filed entry");
+        assertEq(unkeyed, 0);
     }
 }

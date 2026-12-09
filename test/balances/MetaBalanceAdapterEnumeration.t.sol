@@ -136,6 +136,7 @@ import {
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
+import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {MockSickleFactory, MockSickle} from "test/balances/MetaBalanceAdapters/vfat/SickleMocks.sol";
 
 // Protocol mocks for the emitted-side join, reused from each adapter's own suite rather than re-written.
@@ -567,8 +568,8 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         i += _assertAdvertisedId(
             nav, new BalancerV2PoolsMetaBalanceAdapter(stub, n), RAW_COORD, abi.encode(RAW_COORD), "BalancerV2Pools"
         );
-        // The two vfat Sickle-held venues keyed by a Uniswap V4 pool id: same raw-coordinate rule, reached through
-        // their own `_instancePositionId` override because the base default would reject a word with dirty upper
+        // The vfat Sickle-held Uniswap V4 venue is keyed by a raw pool id: same raw-coordinate rule, reached through
+        // its own `_instancePositionId` override because the base default would reject a word with dirty upper
         // bits — which every pool id has by construction.
         i += _assertAdvertisedId(
             nav,
@@ -577,13 +578,20 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
             abi.encode(RAW_COORD),
             "UniswapV4SicklePools"
         );
-        i += _assertAdvertisedId(
-            nav,
-            new FablesSickleRangesMetaBalanceAdapter(stub, stub, stub, n),
-            RAW_COORD,
-            abi.encode(RAW_COORD),
-            "FablesSickleRanges"
-        );
+        // Fables governs a NAMESPACED coordinate, `keccak256(abi.encode(FABLES, poolId))`, so it can share a pool with
+        // the V4 adapter on one NAV — but its positionId is still the raw pool id, recovered from the registered
+        // PoolKey. Advertising the coordinate here would name an id no row ever carries.
+        {
+            FablesSickleRangesMetaBalanceAdapter fables = new FablesSickleRangesMetaBalanceAdapter(stub, stub, stub, n);
+            PoolKey[] memory keys = new PoolKey[](1);
+            keys[0] =
+                PoolKey({currency0: address(0), currency1: coordStub, fee: 8_388_608, tickSpacing: 10, hooks: stub});
+            fables.registerPoolKeys(keys);
+            bytes32 poolId = keccak256(abi.encode(keys[0]));
+            bytes32 fablesCoord = fables.instanceOf(poolId);
+            assertTrue(fablesCoord != poolId, "FablesSickleRanges: the coordinate is namespaced");
+            i += _assertAdvertisedId(nav, fables, fablesCoord, abi.encode(poolId), "FablesSickleRanges");
+        }
 
         // --- Address-keyed, base default ---------------------------------------------------------------------
         // Aave V4's coordinate is the Spoke, which is already the contract users transact against, so unlike v3
@@ -648,7 +656,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         assertEq(i, META_ADAPTER_COUNT, "exercised count must equal META_ADAPTER_COUNT");
     }
 
-    /// @dev Stops a 22nd adapter from escaping the tripwire silently. Deliberately duplicated from
+    /// @dev Stops a new adapter from escaping the tripwire silently. Deliberately duplicated from
     ///      {ProtocolNameConsistencyTest} (`_countMetaAdapterContracts`) rather than shared: the two censuses
     ///      guard different properties and must be able to fail independently, and both firing together on a new
     ///      adapter is the intended behaviour, not drift.
@@ -742,14 +750,15 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 /// @author KPK
 /// @notice The emitted-side half: for adapters that build `PositionBalance.positionId` INDEPENDENTLY of
 ///         `_instancePositionId`, asserts the bytes they emit are byte-identical to the bytes they advertise.
-/// @dev **The partition, counted rather than asserted.** Of the 22 meta adapters, **19** pass
-///      `_instancePositionId(instance)` straight into `_leg`, so their join holds by construction and asserting it
-///      would only re-test the base (already covered by {MetaBalanceAdapterEnumerationTest}). That 19 includes
+/// @dev **The partition, counted rather than asserted.** Of the 45 meta adapters, **41** build their emitted
+///      positionId through `_instancePositionId(instance)`, so their join holds by construction and asserting it
+///      would only re-test the base (already covered by {MetaBalanceAdapterEnumerationTest}). That 41 includes
 ///      `PancakeSwapV2PoolsMetaBalanceAdapter`, which inherits `UniswapV2Pools`'s `_instancePositions` unchanged,
 ///      **and `AaveV3InstancesMetaBalanceAdapter`** — Aave derives a *different* id from the coordinate, but it
-///      derives it through the hook, so it cannot drift either.
+///      derives it through the hook, so it cannot drift either. So does `FablesSickleRangesMetaBalanceAdapter`, whose
+///      namespaced coordinate maps to the raw pool id through the hook.
 ///
-///      Only **3** compute the id independently of the hook, and those are the drift-capable set:
+///      Only **4** compute the id independently of the hook, and those are the drift-capable set:
 ///        - `UniswapV3PoolsMetaBalanceAdapter` builds `abi.encode(pool)` inline and assigns it through `_row`,
 ///          a SECOND positionId assignment site that exists because Uniswap needs a per-NFT `positionInstanceId`.
 ///        - `PancakeSwapV3PoolsMetaBalanceAdapter` inherits that path unchanged.

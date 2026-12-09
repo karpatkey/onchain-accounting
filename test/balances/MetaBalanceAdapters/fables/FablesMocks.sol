@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
-// Mocks for the Fables family: a configurable hook, the two hostile hook shapes the adapter and the index
-// are required to survive, and a PoolManager that answers `extsload` out of a slot map the test writes
+// Mocks for the Fables family: a configurable hook, a forged hook that returns another hook's PoolKey, and a
+// PoolManager that answers `extsload` out of a slot map the test writes
 // through {V4StateLibrary}'s own key derivations.
 
 import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {V4StateLibrary} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4StateLibrary.sol";
-import {
-    IFablesHook,
-    FablesRangeState,
-    FablesUserPosition
-} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
+import {FablesRangeState, FablesUserPosition} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
 
 /// @notice A Fables hook whose whole observable surface is settable.
 /// @dev Deliberately NOT `is IFablesHook`: several tests need shapes a conforming implementation cannot
@@ -33,6 +29,7 @@ contract MockFablesHook {
 
     address private _claimFeeRecipient;
     bool public paused;
+    mapping(bytes32 => uint256) private _pausedForWord;
 
     /// @dev "This hook does not answer that selector at all" — the measured 4663 ABI drift.
     bool public claimFeeRecipientReverts;
@@ -44,6 +41,10 @@ contract MockFablesHook {
     /// @dev Answer `claimFeeRecipient()` with a word whose upper 96 bits are dirty: answered, but not with
     ///      an address. The typed getter structurally cannot produce it.
     bool public claimFeeRecipientDirty;
+    /// @dev `claimFeeRecipient()` loops until it runs out of gas: a read that never answers.
+    bool public claimFeeRecipientBurnsGas;
+    /// @dev Gas `balanceOf` burns before answering, so a starved probe fails where a full one succeeds.
+    uint256 public balanceOfGasBurn;
 
     constructor(address claimFeeRecipient_) {
         _claimFeeRecipient = claimFeeRecipient_;
@@ -97,6 +98,19 @@ contract MockFablesHook {
         claimFeeRecipientDirty = v;
     }
 
+    function setClaimFeeRecipientBurnsGas(bool v) external {
+        claimFeeRecipientBurnsGas = v;
+    }
+
+    function setBalanceOfGasBurn(uint256 gasToBurn) external {
+        balanceOfGasBurn = gasToBurn;
+    }
+
+    /// @notice The raw word `pausedFor(poolId)` answers; 1 is a clean `true`, anything else is not.
+    function setPausedForWord(bytes32 poolId, uint256 word) external {
+        _pausedForWord[poolId] = word;
+    }
+
     //
     // IFablesHook surface
     //
@@ -108,7 +122,17 @@ contract MockFablesHook {
 
     function balanceOf(address owner, uint256 id) external view returns (uint256) {
         require(!balanceOfReverts, "hook down");
+        uint256 burn = balanceOfGasBurn;
+        if (burn != 0) {
+            uint256 stop = gasleft() - burn;
+            while (gasleft() > stop) {}
+        }
         return _balances[owner][id];
+    }
+
+    /// @dev Answers a full word rather than a `bool`, so a test can make it answer something that is not one.
+    function pausedFor(bytes32 poolId) external view returns (uint256) {
+        return _pausedForWord[poolId];
     }
 
     function rangeState(uint256 id) external view returns (FablesRangeState memory) {
@@ -126,17 +150,19 @@ contract MockFablesHook {
 
     function claimFeeRecipient() external view returns (bytes32) {
         require(!claimFeeRecipientReverts, "no such selector");
+        if (claimFeeRecipientBurnsGas) {
+            while (gasleft() != 0) {}
+        }
         uint256 word = uint256(uint160(_claimFeeRecipient));
         if (claimFeeRecipientDirty) word |= uint256(1) << 255;
         return bytes32(word);
     }
 }
 
-/// @notice A contract that answers {IFablesHook} with whatever it was constructed with.
-/// @dev Exists to prove the adapter's third authority check does something. Returning a REAL PoolKey is
-///      trivially within a hostile contract's power, so a valuer that only checked
-///      `keccak256(abi.encode(key)) == instance` would be fully satisfied by this and would then trust its
-///      balance — which is set to `type(uint128).max` precisely to make the consequence unmissable.
+/// @notice A contract that answers the Fables hook surface with whatever it was constructed with.
+/// @dev Returning a REAL pool's PoolKey is trivially within a hostile contract's power, so this proves the index
+///      refuses a range whose key names a different hook ({FablesRangeIndex.HookMismatch}). Its balance is
+///      `type(uint128).max` so that, were it ever valued, the consequence would be unmissable.
 contract MockForgedHook {
     PoolKey private _key;
     uint256 private _balance;
@@ -172,31 +198,6 @@ contract MockForgedHook {
 
     function claimFeeRecipient() external pure returns (address) {
         return address(0);
-    }
-}
-
-/// @notice Answers the index (so it can be filed, and {FablesRangeIndex.prune} refuses it) and reverts for
-///         everyone else.
-/// @dev The review of PR #46 (24 Sep 2026) used exactly this shape to blind the first version of the
-///      adapter: the read loop walked every filed entry, so one stranger's entry reverted the holder's rows
-///      for every instance. Pinned in the unit suite as well as the fork suite, because it is the single
-///      behaviour the per-(holder, hook) bucketing exists for.
-contract MockGriefHook {
-    address public immutable INDEX;
-    PoolKey private _key;
-
-    constructor(address index_, PoolKey memory key) {
-        INDEX = index_;
-        _key = key;
-    }
-
-    function rangeKey(uint256) external view returns (PoolKey memory, int24, int24, bool) {
-        return (_key, int24(-100), int24(100), true);
-    }
-
-    function balanceOf(address, uint256) external view returns (uint256) {
-        if (msg.sender == INDEX) return 1;
-        revert("grief");
     }
 }
 
@@ -258,28 +259,4 @@ contract MockV4PoolManager {
         _words[bytes32(uint256(pos) + 1)] = bytes32(fgInside0Last);
         _words[bytes32(uint256(pos) + 2)] = bytes32(fgInside1Last);
     }
-}
-
-/// @notice Minimal ERC20 metadata for label and registry assertions.
-contract MockFablesToken {
-    string public symbol;
-    uint8 public decimals;
-
-    constructor(string memory symbol_, uint8 decimals_) {
-        symbol = symbol_;
-        decimals = decimals_;
-    }
-}
-
-/// @notice Compile-time proof that {MockFablesHook}'s conforming subset matches the real interface.
-/// @dev The mock cannot declare `is IFablesHook` (it must be able to answer the non-conforming shapes the
-///      drift tests need), so this records the selectors the adapter depends on and fails the build if
-///      {IFablesHook} ever renames one underneath the mocks.
-library FablesHookSelectors {
-    bytes4 internal constant RANGE_KEY = IFablesHook.rangeKey.selector;
-    bytes4 internal constant BALANCE_OF = IFablesHook.balanceOf.selector;
-    bytes4 internal constant RANGE_STATE = IFablesHook.rangeState.selector;
-    bytes4 internal constant USER_POSITION = IFablesHook.userPosition.selector;
-    bytes4 internal constant EFFECTIVE_CLAIM_FEE = IFablesHook.effectiveClaimFee.selector;
-    bytes4 internal constant CLAIM_FEE_RECIPIENT = IFablesHook.claimFeeRecipient.selector;
 }

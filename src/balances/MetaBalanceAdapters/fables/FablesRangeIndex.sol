@@ -2,232 +2,229 @@
 pragma solidity ^0.8;
 
 import {StaticCallLib} from "src/utils/StaticCallLib.sol";
-import {InvalidArgumentsWithContext} from "src/errors.sol";
-import {IFablesHook} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
+import {PoolKey} from "src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
+import {IFablesHook, FablesUserPosition} from "src/balances/MetaBalanceAdapters/fables/IFablesHook.sol";
+import {HolderFilingConsent} from "src/balances/MetaBalanceAdapters/vfat/HolderFilingConsent.sol";
 
 /// @title FablesRangeIndex
 /// @author KPK
-/// @notice Holder → (hook, rangeId) discovery for Fables positions, because chain state cannot answer it.
+/// @notice Holder → Fables rangeId discovery, bucketed per (holder, Uniswap V4 pool id) and written only with the
+///         holder's consent ({HolderFilingConsent}). Not an adapter and values nothing: the consumer re-reads every
+///         amount from the governed hook.
 ///
-/// @dev **THE PROBLEM, AND WHY IT IS WORSE THAN UNISWAP V4's.** A Fables position is an ERC-6909 balance.
-///      V4-core's `ERC6909` is a bare `mapping(address => mapping(uint256 => uint256)) balanceOf` with no
-///      enumeration and, unlike ERC-721, no `balanceOf(holder)` COUNT either — there is no number anywhere on
-///      chain that says how many ranges a holder has. So this index is required for discovery, and unlike the
-///      Uniswap V4 sibling there is no second number to check it against. That is not hidden: see
-///      {FablesSickleRangesMetaBalanceAdapter.coverage}, which returns `(live, filed)` and says plainly that
-///      no held-total exists.
+/// @dev **WHY AN INDEX AT ALL.** A Fables position is an ERC-6909 balance. V4-core's `ERC6909` is a bare
+///      `mapping(owner => mapping(id => balance))` with no enumeration and, unlike ERC-721, no per-holder count, so
+///      nothing on chain says which ranges a holder has. A `view` on the NAV path therefore cannot discover them, and
+///      an index is the only way to name them.
 ///
-/// @dev **WHY THIS IS SAFE TO LEAVE OPEN.** {index} takes nothing on the caller's word. It reads
-///      `hook.balanceOf(holder, rangeId)` and `hook.rangeKey(rangeId).set` and files the entry only if the
-///      chain agrees. There is no argument that attributes a position to a holder who does not have the
-///      balance, so there is nothing for an owner or an allowlist to protect — hence neither exists, and the
-///      operator never becomes a bottleneck. Every entry a griefer files is a range the named hook confirmed
-///      the holder held shares in, and re-filing an existing entry is a no-op; what such entries can still
-///      cost is stated below.
+/// @dev **WHY FILING NEEDS CONSENT (v2).** The v1 index filed any range the hook confirmed the holder held. Shares are
+///      transferable, so a third party could gift dust shares in real ranges to a Sickle and file them; live entries
+///      cannot be pruned, so they sat ahead of the real ranges in the bounded walk forever. Only the fund can tell a
+///      gift from a range it opened, so only the holder, its verified Sickle owner, or a filer one of them approved
+///      may write a bucket. {prune} stays permissionless because it can only remove entries the read path skips.
 ///
-///      Filing an entry that names a HOSTILE hook is possible and is deliberately not defended here: it
-///      cannot inflate a NAV, because the adapter re-derives the pool id from the returned PoolKey and refuses
-///      any entry whose `key.hooks` is not the hook it just called. Defending it twice would mean an
-///      allowlist, and an allowlist is the operator bottleneck this contract exists to avoid.
+/// @dev **BUCKETS ARE PER (HOLDER, POOL) AND CAPPED AT {MAX_BUCKET}.** The adapter walks one bucket per governed
+///      pool, so the cap bounds the walk and a busy pool cannot crowd out another on the same hook. A full bucket is
+///      not a dead end: {file} reclaims the first dead entry (no shares and nothing owed) before refusing with
+///      {BucketFull}, because every vfat re-centre leaves one behind.
 ///
-/// @dev **CORRECTION, 24 Sep 2026 (review of PR #46).** "Cannot inflate" was true, but a hostile entry COULD
-///      BLIND. A contract that answers this index (so {prune} refuses it) and reverts for the adapter made the
-///      adapter's read of that holder fail for every pool, real ranges included, while the coverage read still
-///      looked healthy. Reproduced on a live chain-4663 fork: a fixture holder's 4 rows went to 0 after one
-///      stranger's entry. Still no allowlist — entries are now ALSO kept per `(holder, hook)`, and the adapter
-///      reads only the bucket of the hook a governed pool's own PoolKey names ({indexedRangeIds}). A hostile
-///      hook's entries sit in their own bucket, which nothing that values a position ever loads.
+/// @dev **AN ENTRY IS LIVE WHILE THE HOLDER HAS SHARES OR FEES OWED.** A full withdraw zeroes the balance but can
+///      leave `owed0/owed1` behind until `claimFees`; those fees are the holder's money, so {file} accepts such a
+///      range and {prune} refuses it.
 ///
-/// @dev **WHY ENTRIES GO STALE, AND WHY THE HOLDER IS AN ARGUMENT.** A vfat re-centre withdraws a range to
-///      zero and deposits a new one, so a filed rangeId is routinely dead. Staleness is the normal state, not
-///      an error: {liveRanges} and {liveCount} re-check the balance at read time, the adapter re-checks it
-///      again before valuing anything, and {prune} reclaims the storage. `prune` refuses to touch an entry
-///      whose balance is still non-zero, so an open pruning function cannot be used to blind the adapter.
+/// @dev **THE BUCKET KEY IS ATTESTED BY THE PREIMAGE, NOT BY THE FILER.** {file} derives the pool id from the key the
+///      hook returns and requires `key.hooks` to be the hook it asked. A contract that returns a real pool's key
+///      therefore fails unless it IS that pool's hook, and {hookOf} — the only hook {prune} and the adapter ever call
+///      for a pool — is fixed by the first such filing, by keccak256 rather than by anyone's word.
 ///
-///      The holder is an explicit argument rather than derived (as an ERC-721 index derives it from
-///      `ownerOf`) for the same reason the whole contract exists: a balance has no owner to ask for. It is
-///      validated, not trusted.
-///
-/// @dev **WHAT IS STILL OPEN, STATED RATHER THAN PAPERED OVER.** Two residuals, both recorded against the
-///      chain-4663 build and neither closed by the bucketing above:
-///        1. Dust. Someone can send a holder dust shares in many REAL ranges on a real governed hook and file
-///           them; those land in the governed hook's own bucket. This is the ERC-6909 analogue of NFT dust.
-///        2. Unbounded writes (medium finding, 2 Oct 2026, open). {index} has no per-holder or per-bucket cap,
-///           so a bucket grows with what is filed into it. SIMULATED on the Uniswap V4 sibling of this index:
-///           roughly 330k gas per junk entry against a 10.0M read. The adapter therefore bounds its read: it
-///           walks only the first {FablesSickleRangesMetaBalanceAdapter.MAX_RANGES} entries of a bucket, so a
-///           flooded bucket reads SHORT rather than reverting, and the gap shows in
-///           {FablesSickleRangesMetaBalanceAdapter.coverage} as `live < filed`.
-contract FablesRangeIndex {
-    /// @notice One filed position: which hook, which range on it.
-    struct Entry {
-        address hook;
-        uint256 rangeId;
-    }
+///      The v1 index (one list per holder, open filing) is not readable through this interface; {INDEX_VERSION} lets
+///      a deploy script refuse it.
+contract FablesRangeIndex is HolderFilingConsent {
+    /// @notice Storage/semantics generation; v1 had open filing and one unbounded list per holder.
+    uint256 public constant INDEX_VERSION = 2;
 
-    /// @dev holder → filed entries. May contain stale entries; never duplicates.
-    mapping(address => Entry[]) private _entries;
+    /// @notice Most ranges one (holder, pool) bucket holds — the bound on the adapter's per-pool walk.
+    uint256 public constant MAX_BUCKET = 64;
 
-    /// @dev holder → keccak256(hook, rangeId) → 1-based position in `_entries[holder]` (0 = not filed).
-    mapping(address => mapping(bytes32 => uint256)) private _slotOf;
+    /// @notice Gas a fail-open liveness read must be able to forward in full.
+    /// @dev A permissionless {prune} reads a failed probe as "dead". If the caller could pick a gas limit that starves
+    ///      the probe, an out-of-gas would read as dead and evict a live entry, so the probe refuses to run unless the
+    ///      whole {StaticCallLib.PROBE_GAS} stipend can be forwarded (63/64 rule, plus the cold-account surcharge).
+    uint256 internal constant PROBE_FLOOR = StaticCallLib.PROBE_GAS + StaticCallLib.PROBE_GAS / 63 + 5000;
 
-    /// @dev holder → hook → the rangeIds filed under that hook. The same entries as `_entries`, bucketed so a
-    ///      reader can load one hook's ranges without touching anyone else's. See the 24 Sep 2026 correction.
-    mapping(address => mapping(address => uint256[])) private _idsByHook;
+    /// @notice Pool id → the hook that pool's PoolKey names. Written once, by the first {file} into that pool.
+    mapping(bytes32 poolId => address) public hookOf;
 
-    /// @dev holder → keccak256(hook, rangeId) → 1-based position in `_idsByHook[holder][hook]`.
-    mapping(address => mapping(bytes32 => uint256)) private _hookSlotOf;
+    mapping(address holder => mapping(bytes32 poolId => uint256[])) private _buckets;
 
-    event Indexed(address indexed holder, address indexed hook, uint256 indexed rangeId);
-    event Pruned(address indexed holder, address indexed hook, uint256 indexed rangeId);
+    /// @dev 1-based position of a rangeId in its bucket; 0 = not filed.
+    mapping(address holder => mapping(bytes32 poolId => mapping(uint256 rangeId => uint256))) private _slotOf;
 
-    /// @notice `holder` has no shares in this range, so there is nothing to file.
-    error NoBalance(address holder, address hook, uint256 rangeId);
+    event Filed(address indexed holder, bytes32 indexed poolId, uint256 indexed rangeId);
+    event Unfiled(address indexed holder, bytes32 indexed poolId, uint256 indexed rangeId);
+    event Pruned(address indexed holder, bytes32 indexed poolId, uint256 indexed rangeId);
+    event HookRecorded(bytes32 indexed poolId, address indexed hook);
+
     /// @notice The hook has no preimage for this id: it was never deposited into.
     error UnknownRange(address hook, uint256 rangeId);
-    /// @notice Nothing filed for this (holder, hook, rangeId) triple.
-    error NotIndexed(address holder, address hook, uint256 rangeId);
-    /// @notice The entry still carries a balance; pruning live data is not a thing this contract does.
-    error EntryStillValid(address holder, address hook, uint256 rangeId);
+    /// @notice The range's PoolKey names a different hook from the one asked.
+    error HookMismatch(address hook, uint256 rangeId, address keyHook);
+    /// @notice `holder` has neither shares nor owed fees in this range.
+    error NothingHeld(address holder, address hook, uint256 rangeId);
+    /// @notice The bucket is at {MAX_BUCKET} and every entry in it is still live.
+    error BucketFull(address holder, bytes32 poolId);
+    error NotFiled(address holder, bytes32 poolId, uint256 rangeId);
+    /// @notice The holder still has shares or owed fees in the range; pruning only removes dead entries.
+    error EntryStillValid(address holder, bytes32 poolId, uint256 rangeId);
+    /// @notice Too little gas left to forward a full liveness probe; retry with more.
+    error ProbeGasTooLow(uint256 gasLeft);
 
-    /// @notice File each entry under `holder`, after the chain confirms the balance exists.
-    /// @dev Idempotent: an entry already filed for that holder is skipped, never duplicated. Reverts on the
-    ///      first entry the chain does not confirm, rather than skipping it, so a caller who got the list
-    ///      wrong finds out instead of quietly succeeding and leaving a hole in the NAV.
-    ///
-    ///      Both reads here are TYPED calls, deliberately unlike {_balanceOf} below: this is a write path with
-    ///      a human behind it, where a hook that will not answer must be an error the caller sees, not an
-    ///      entry silently dropped.
-    /// @param holder The address holding the shares — for a deployed portfolio, the Sickle, not the Safe.
-    /// @param entries The (hook, rangeId) pairs to file.
-    function index(address holder, Entry[] calldata entries) external {
-        if (holder == address(0)) revert InvalidArgumentsWithContext("holder: zero address");
-        uint256 n = entries.length;
+    /// @param sickleFactory_ vfat SickleFactory for this chain, or `address(0)` for none (only holders and their
+    ///                       filers can then consent).
+    constructor(address sickleFactory_) HolderFilingConsent(sickleFactory_) {}
+
+    /// @notice File ranges of `hook` that `holder` holds shares or owed fees in, each into its pool's bucket.
+    /// @dev Consent-gated. Typed reads on purpose: a write with a human behind it should see a hook that will not
+    ///      answer as an error, not as a silently skipped range. Skips a range already filed; reverts the whole batch
+    ///      on the first range the chain does not confirm, so a wrong list never half-succeeds.
+    /// @param holder The address holding the shares — for a deployed portfolio, the Sickle.
+    /// @param hook The Fables hook the ranges live on.
+    /// @param rangeIds The ranges to file.
+    function file(address holder, address hook, uint256[] calldata rangeIds) external {
+        _requireConsent(holder);
+        uint256 n = rangeIds.length;
         for (uint256 i; i < n; ++i) {
-            address hook = entries[i].hook;
-            uint256 id = entries[i].rangeId;
-            if (hook == address(0)) revert InvalidArgumentsWithContext("hook: zero address");
-
-            bytes32 slotKey = _key(hook, id);
-            if (_slotOf[holder][slotKey] != 0) continue;
-
-            (,,, bool set) = IFablesHook(hook).rangeKey(id);
+            uint256 id = rangeIds[i];
+            (PoolKey memory key,,, bool set) = IFablesHook(hook).rangeKey(id);
             if (!set) revert UnknownRange(hook, id);
-            if (IFablesHook(hook).balanceOf(holder, id) == 0) revert NoBalance(holder, hook, id);
+            if (key.hooks != hook) revert HookMismatch(hook, id, key.hooks);
+            bytes32 poolId = keccak256(abi.encode(key));
+            if (_slotOf[holder][poolId][id] != 0) continue;
 
-            _entries[holder].push(Entry({hook: hook, rangeId: id}));
-            _slotOf[holder][slotKey] = _entries[holder].length;
-            _idsByHook[holder][hook].push(id);
-            _hookSlotOf[holder][slotKey] = _idsByHook[holder][hook].length;
-            emit Indexed(holder, hook, id);
-        }
-    }
-
-    /// @notice Drop entries whose balance has gone to zero.
-    /// @dev Permissionless because it is not a privilege: the only entries it can remove are ones whose
-    ///      `balanceOf` reads zero — empty, or on a hook that will not answer ({_balanceOf}), which the adapter's
-    ///      typed read could not value either. Reverts {EntryStillValid} on a non-zero balance rather than
-    ///      skipping, so an open pruning function can never be the way someone blinds the adapter.
-    function prune(address holder, Entry[] calldata entries) external {
-        Entry[] storage filed = _entries[holder];
-        uint256 n = entries.length;
-        for (uint256 i; i < n; ++i) {
-            address hook = entries[i].hook;
-            uint256 id = entries[i].rangeId;
-            bytes32 slotKey = _key(hook, id);
-
-            uint256 slot = _slotOf[holder][slotKey];
-            if (slot == 0) revert NotIndexed(holder, hook, id);
-            if (_balanceOf(hook, holder, id) != 0) revert EntryStillValid(holder, hook, id);
-
-            uint256 last = filed.length;
-            if (slot != last) {
-                Entry memory moved = filed[last - 1];
-                filed[slot - 1] = moved;
-                _slotOf[holder][_key(moved.hook, moved.rangeId)] = slot;
+            if (IFablesHook(hook).balanceOf(holder, id) == 0) {
+                FablesUserPosition memory pos = IFablesHook(hook).userPosition(id, holder);
+                if (pos.owed0 == 0 && pos.owed1 == 0) revert NothingHeld(holder, hook, id);
             }
-            filed.pop();
-            delete _slotOf[holder][slotKey];
-            _dropFromBucket(holder, hook, slotKey);
-            emit Pruned(holder, hook, id);
+
+            // `poolId` commits to `key.hooks == hook`, so a recorded hook can only ever equal this one.
+            if (hookOf[poolId] == address(0)) {
+                hookOf[poolId] = hook;
+                emit HookRecorded(poolId, hook);
+            }
+
+            uint256[] storage list = _buckets[holder][poolId];
+            uint256 len = list.length;
+            if (len < MAX_BUCKET) {
+                list.push(id);
+                _slotOf[holder][poolId][id] = len + 1;
+            } else {
+                uint256 j = _firstDead(holder, hook, list);
+                if (j == type(uint256).max) revert BucketFull(holder, poolId);
+                uint256 dead = list[j];
+                delete _slotOf[holder][poolId][dead];
+                emit Pruned(holder, poolId, dead);
+                list[j] = id;
+                _slotOf[holder][poolId][id] = j + 1;
+            }
+            emit Filed(holder, poolId, id);
         }
     }
 
-    /// @dev Swap-and-pop the entry out of its per-hook bucket, mirroring what {prune} does to `_entries`.
-    ///      A function of its own so the two swap-and-pops read side by side rather than as one long body.
-    function _dropFromBucket(address holder, address hook, bytes32 slotKey) private {
-        uint256[] storage bucket = _idsByHook[holder][hook];
-        uint256 slot = _hookSlotOf[holder][slotKey];
-        uint256 last = bucket.length;
+    /// @notice Remove filed ranges from `holder`'s `poolId` bucket, live or not. Consent-gated.
+    function unfile(address holder, bytes32 poolId, uint256[] calldata rangeIds) external {
+        _requireConsent(holder);
+        uint256 n = rangeIds.length;
+        for (uint256 i; i < n; ++i) {
+            _remove(holder, poolId, rangeIds[i]);
+            emit Unfiled(holder, poolId, rangeIds[i]);
+        }
+    }
+
+    /// @notice Remove filed ranges in which `holder` has neither shares nor owed fees left. Permissionless: it can only
+    ///         remove entries the adapter would value at nothing.
+    /// @dev Reverts {EntryStillValid} on a live entry rather than skipping it, so a caller who got the list wrong finds
+    ///      out. The liveness read is fail-open (a hook that will not answer reads as dead) and refuses to run on a
+    ///      starved stipend ({PROBE_FLOOR}), so the caller's gas limit cannot make a live entry look dead.
+    function prune(address holder, bytes32 poolId, uint256[] calldata rangeIds) external {
+        address hook = hookOf[poolId];
+        uint256 n = rangeIds.length;
+        for (uint256 i; i < n; ++i) {
+            uint256 id = rangeIds[i];
+            if (_slotOf[holder][poolId][id] == 0) revert NotFiled(holder, poolId, id);
+            if (_isLive(hook, holder, id)) revert EntryStillValid(holder, poolId, id);
+            _remove(holder, poolId, id);
+            emit Pruned(holder, poolId, id);
+        }
+    }
+
+    /// @notice Every range filed for (`holder`, `poolId`), at most {MAX_BUCKET}, dead entries included.
+    function filedRanges(address holder, bytes32 poolId) external view returns (uint256[] memory) {
+        return _buckets[holder][poolId];
+    }
+
+    /// @notice How many ranges are filed for (`holder`, `poolId`).
+    function bucketLength(address holder, bytes32 poolId) external view returns (uint256) {
+        return _buckets[holder][poolId].length;
+    }
+
+    /// @notice Whether `rangeId` is filed in (`holder`, `poolId`). Does not check liveness.
+    function isFiled(address holder, bytes32 poolId, uint256 rangeId) external view returns (bool) {
+        return _slotOf[holder][poolId][rangeId] != 0;
+    }
+
+    /// @dev Index of the first entry with nothing left for `holder`, or `type(uint256).max` if all are live.
+    function _firstDead(address holder, address hook, uint256[] storage list) private view returns (uint256) {
+        uint256 len = list.length;
+        for (uint256 j; j < len; ++j) {
+            if (!_isLive(hook, holder, list[j])) return j;
+        }
+        return type(uint256).max;
+    }
+
+    /// @dev Swap-and-pop removal; reverts {NotFiled} when the range is not in the bucket.
+    function _remove(address holder, bytes32 poolId, uint256 rangeId) private {
+        uint256 slot = _slotOf[holder][poolId][rangeId];
+        if (slot == 0) revert NotFiled(holder, poolId, rangeId);
+        uint256[] storage list = _buckets[holder][poolId];
+        uint256 last = list.length;
         if (slot != last) {
-            uint256 movedId = bucket[last - 1];
-            bucket[slot - 1] = movedId;
-            _hookSlotOf[holder][_key(hook, movedId)] = slot;
+            uint256 moved = list[last - 1];
+            list[slot - 1] = moved;
+            _slotOf[holder][poolId][moved] = slot;
         }
-        bucket.pop();
-        delete _hookSlotOf[holder][slotKey];
+        list.pop();
+        delete _slotOf[holder][poolId][rangeId];
     }
 
-    /// @notice Everything filed for `holder`, stale entries included. Discovery hint only — the consumer is
-    ///         expected to re-verify the balance itself.
-    function indexedRanges(address holder) external view returns (Entry[] memory) {
-        return _entries[holder];
-    }
+    /// @dev True while `holder` has shares or owed fees in the range. Fail-open: a read that fails or answers short
+    ///      counts as zero. Each read is a bounded staticcall into a fixed output window, so a hostile reply can
+    ///      neither burn more than {StaticCallLib.PROBE_GAS} nor make this frame copy its returndata.
+    function _isLive(address hook, address holder, uint256 rangeId) private view returns (bool) {
+        _requireProbeGas();
+        (,, uint256 balance) = StaticCallLib.probeWord(hook, abi.encodeCall(IFablesHook.balanceOf, (holder, rangeId)));
+        if (balance != 0) return true;
 
-    /// @notice The rangeIds filed for `holder` under `hook` alone, stale ones included.
-    /// @dev What {FablesSickleRangesMetaBalanceAdapter} values from, with `hook` taken from a governed pool's
-    ///      own PoolKey. Loads nothing filed under any other address, so entries a stranger files under a
-    ///      hostile contract cannot make that read revert or grow. This is the 24 Sep 2026 fix.
-    function indexedRangeIds(address holder, address hook) external view returns (uint256[] memory) {
-        return _idsByHook[holder][hook];
-    }
-
-    /// @notice Filed entries that still carry a balance, re-checked now.
-    function liveRanges(address holder) external view returns (Entry[] memory live) {
-        Entry[] memory filed = _entries[holder];
-        uint256 n = filed.length;
-        Entry[] memory buf = new Entry[](n);
-        uint256 k;
-        for (uint256 i; i < n; ++i) {
-            if (_balanceOf(filed[i].hook, holder, filed[i].rangeId) != 0) buf[k++] = filed[i];
+        _requireProbeGas();
+        bytes memory data = abi.encodeCall(IFablesHook.userPosition, (rangeId, holder));
+        uint256 gasStipend = StaticCallLib.PROBE_GAS;
+        bool ok;
+        uint256 size;
+        uint256 owed0;
+        uint256 owed1;
+        assembly ("memory-safe") {
+            // Scratch past the free-memory pointer: the reply's first three words (staked, owed0, owed1) only.
+            let out := mload(0x40)
+            ok := staticcall(gasStipend, hook, add(data, 0x20), mload(data), out, 0x60)
+            size := returndatasize()
+            owed0 := mload(add(out, 0x20))
+            owed1 := mload(add(out, 0x40))
         }
-        live = new Entry[](k);
-        for (uint256 i; i < k; ++i) {
-            live[i] = buf[i];
-        }
+        // `UserPosition` is nine static words; anything shorter is not one.
+        if (!ok || size < 0x120) return false;
+        return owed0 != 0 || owed1 != 0;
     }
 
-    /// @notice How many filed entries still carry a balance.
-    function liveCount(address holder) external view returns (uint256 count) {
-        Entry[] memory filed = _entries[holder];
-        uint256 n = filed.length;
-        for (uint256 i; i < n; ++i) {
-            if (_balanceOf(filed[i].hook, holder, filed[i].rangeId) != 0) ++count;
-        }
-    }
-
-    /// @notice How many entries are filed for `holder`, live or stale.
-    function indexedCount(address holder) external view returns (uint256) {
-        return _entries[holder].length;
-    }
-
-    /// @notice Whether this exact (holder, hook, rangeId) entry is filed. Cheap; does not check the balance.
-    function isIndexed(address holder, address hook, uint256 rangeId) external view returns (bool) {
-        return _slotOf[holder][_key(hook, rangeId)] != 0;
-    }
-
-    function _key(address hook, uint256 rangeId) private pure returns (bytes32) {
-        return keccak256(abi.encodePacked(hook, rangeId));
-    }
-
-    /// @dev A hostile or non-conforming hook must not be able to revert a read that spans many entries, so a
-    ///      failed `balanceOf` reads as ZERO: the entry is treated as empty, which makes it prunable and keeps
-    ///      it out of {liveRanges}. Fail-open is correct at this depth — one SLOAD behind one bounded
-    ///      staticcall, so there is no nested read whose out-of-gas could hide inside it. {StaticCallLib}
-    ///      rather than `try`/`catch` for the usual two reasons: a typed call to a CODE-LESS address reverts
-    ///      before the `catch` arm can see it, and `catch` does not cover a decode failure either.
-    function _balanceOf(address hook, address holder, uint256 rangeId) private view returns (uint256) {
-        (, uint256 balance) = StaticCallLib.safeUint(hook, abi.encodeCall(IFablesHook.balanceOf, (holder, rangeId)));
-        return balance;
+    function _requireProbeGas() private view {
+        if (gasleft() < PROBE_FLOOR) revert ProbeGasTooLow(gasleft());
     }
 }

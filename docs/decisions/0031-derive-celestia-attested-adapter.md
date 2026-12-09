@@ -313,9 +313,9 @@ at once, so a request takes at most 525 s. Celestia blocks use the same request 
 the provider's message, never the URL. Feed responses are cached per currency with their arrival time. A currency
 is fetched when it is not cached, or when its response lacks the settlement item (forward timestamp equal to the
 expiry), or the forward item, of a needed expiry that has passed while Derive's snapshot (the newest item timestamp
-the response holds for that currency) is less than 60 s past the expiry, and was at most 240 s old when the response
-arrived; an older one means Derive's feed is stuck, which no refetch cures. Within those 60 s a refetch may still
-bring the item: it is fetched again after a 3 s pause while that holds, but only within the 5 fetch rounds below
+the response holds for that currency) is less than 60 s past the expiry. Such a response more than 240 s old on
+arrival is reported as Derive's feed being stuck, with no refetch, as none cures it. Within those 60 s a refetch may
+still bring the item: it is fetched again after a 3 s pause while that holds, but only within the 5 fetch rounds below
 (about 12 s); then a missing or unpublished item is reported as itself, and the operator values again later. A live
 item counts as stale when older than the pricer's 300 s minus 60 s of headroom for inclusion. A stale feed item, aged
 in the cache or while

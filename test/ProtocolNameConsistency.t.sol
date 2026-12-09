@@ -144,6 +144,7 @@ import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3Positi
 import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
+import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
@@ -504,7 +505,9 @@ contract ProtocolNameConsistencyTest is Test {
             "UniswapV3SicklePools"
         );
         i += _expectName(
-            new UniswapV4SicklePoolsMetaBalanceAdapter(stub, stub, stub, n, stub).protocolName(),
+            new UniswapV4SicklePoolsMetaBalanceAdapter(
+                    stub, stub, address(new V4PositionIndex(stub, address(0))), n, stub
+                ).protocolName(),
             ProtocolNames.UNISWAP_V4,
             "UniswapV4SicklePools"
         );

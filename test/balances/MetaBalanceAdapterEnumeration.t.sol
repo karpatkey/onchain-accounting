@@ -134,6 +134,7 @@ import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3Positi
 import {
     UniswapV4SicklePoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
+import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
 import {
     FablesSickleRangesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
@@ -574,7 +575,9 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         // bits — which every pool id has by construction.
         i += _assertAdvertisedId(
             nav,
-            new UniswapV4SicklePoolsMetaBalanceAdapter(stub, stub, stub, n, stub),
+            new UniswapV4SicklePoolsMetaBalanceAdapter(
+                stub, stub, address(new V4PositionIndex(stub, address(0))), n, stub
+            ),
             RAW_COORD,
             abi.encode(RAW_COORD),
             "UniswapV4SicklePools"

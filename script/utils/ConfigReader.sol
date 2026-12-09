@@ -502,12 +502,21 @@ library ConfigReader {
         keys = new PoolKey[](n);
         for (uint256 i; i < n; ++i) {
             string memory at = string.concat(path, "[", vm.toString(i), "].");
+            uint256 fee = vm.parseJsonUint(json, string.concat(at, "fee"));
+            int256 tickSpacing = vm.parseJsonInt(json, string.concat(at, "tickSpacing"));
+            // A bare cast would truncate an out-of-range value into a different, valid-looking key, whose hash the
+            // checks downstream would then trust.
+            require(fee <= type(uint24).max, string.concat(at, "fee: out of uint24 range"));
+            require(
+                tickSpacing >= type(int24).min && tickSpacing <= type(int24).max,
+                string.concat(at, "tickSpacing: out of int24 range")
+            );
             // forge-lint: disable-next-line(unsafe-typecast)
             keys[i] = PoolKey({
                 currency0: vm.parseJsonAddress(json, string.concat(at, "currency0")),
                 currency1: vm.parseJsonAddress(json, string.concat(at, "currency1")),
-                fee: uint24(vm.parseJsonUint(json, string.concat(at, "fee"))),
-                tickSpacing: int24(vm.parseJsonInt(json, string.concat(at, "tickSpacing"))),
+                fee: uint24(fee),
+                tickSpacing: int24(tickSpacing),
                 hooks: vm.parseJsonAddress(json, string.concat(at, "hooks"))
             });
         }

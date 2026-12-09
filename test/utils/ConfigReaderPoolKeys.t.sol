@@ -51,4 +51,39 @@ contract ConfigReaderPoolKeysTest is Test {
 
         assertEq(keys.length, 0);
     }
+
+    /// @notice 16780216 truncates to 3000 and 16777276 to 60 as 24-bit values: a cast would turn a typo into a
+    ///         different, valid-looking pool instead of an error.
+    function test_poolKeysRejectOutOfRangeFee() public {
+        vm.expectRevert(bytes(".poolKeys[0].fee: out of uint24 range"));
+        this.decode(_oneKey("16780216", "60"));
+    }
+
+    function test_poolKeysRejectOutOfRangeTickSpacing() public {
+        vm.expectRevert(bytes(".poolKeys[0].tickSpacing: out of int24 range"));
+        this.decode(_oneKey("3000", "16777276"));
+        vm.expectRevert(bytes(".poolKeys[0].tickSpacing: out of int24 range"));
+        this.decode(_oneKey("3000", "-8388609"));
+    }
+
+    function test_poolKeysAcceptTheRangeBounds() public view {
+        PoolKey[] memory keys = this.decode(_oneKey("16777215", "-8388608"));
+        assertEq(keys[0].fee, type(uint24).max);
+        assertEq(keys[0].tickSpacing, type(int24).min);
+    }
+
+    function decode(string memory json) external view returns (PoolKey[] memory) {
+        return ConfigReader.decodePoolKeys(vm, json, ".poolKeys");
+    }
+
+    function _oneKey(string memory fee, string memory tickSpacing) internal pure returns (string memory) {
+        return string.concat(
+            '{"poolKeys":[{"currency0":"0x0000000000000000000000000000000000000001",',
+            '"currency1":"0x0000000000000000000000000000000000000002","fee":',
+            fee,
+            ',"tickSpacing":',
+            tickSpacing,
+            ',"hooks":"0x00000000000000000000000000000000000000aA"}]}'
+        );
+    }
 }

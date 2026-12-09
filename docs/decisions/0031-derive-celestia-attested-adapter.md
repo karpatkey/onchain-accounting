@@ -311,17 +311,21 @@ status's `Retry-After` in seconds (as a 429 or 503 sends) sets the pause instead
 at once, so a request takes at most 525 s. Celestia blocks use the same request retries: a node behind answers HTTP
 500, which is retried, and a 4xx error is reported at once. An error carries the curl exit code or HTTP status and
 the provider's message, never the URL. Feed responses are cached per currency with their arrival time; a currency is
-fetched when it is not cached. The builder values first and reports at once a refusal no refetch can cure. A live
-item counts as stale when older than the pricer's 300 s minus 60 s of headroom for inclusion. A stale item, aged in
-the cache or while other currencies were fetched, has its currency refetched at once, only the currencies with a stale
-item, unless it was already stale when its response arrived (more than 240 s old then): Derive's feed is then stuck,
-and it is reported at once. A passed expiry's missing or unpublished settlement item (forward timestamp equal to the
-expiry) has its currency refetched after a 3 s pause while Derive's feed time (the newest live forward still within
-its deadline, else spot; the forward feed publishes the settlement item, and a passed expiry's own forward stops at
-the expiry) is less than 60 s past the expiry, within 5 fetch rounds (about 12 s). Otherwise it is reported, as
-Derive's feed being stuck when the feed time was more than 240 s old on arrival, and the operator values again later.
-A market's feeds are refetched after a 3 s pause when its expiries' items are not within 60 s of its spot. A
-valuation makes up to 5 fetch rounds. Caps: 8 subaccounts per
+fetched when it is not cached. The builder values first and reports at once a refusal no refetch can cure; it
+collects every refusal of a valuation that a refetch may cure and reports them together. A live item is stale when
+older than the pricer's 300 s minus 60 s of headroom for inclusion. A passed expiry lacks its settlement item when its
+forward item is missing or its timestamp is not the expiry. A market's live items must lie within 60 s of its spot.
+Derive's feed time for a currency is the newest live forward still within its deadline, else its spot: the forward
+feed publishes the settlement item, and a passed expiry's own forward stops at the expiry. The builder first reports
+a stuck feed, naming its currency: a stale item, or the feed time of a currency lacking a settlement item, already
+more than 240 s old when its response arrived. Next it reports a settlement item no refetch brings, naming its
+currency and expiry: the currency has no feed time, or one 60 s or more past that expiry; the operator values again
+later. Otherwise it refetches in one round the currencies with a stale item or lacking a settlement item, and every
+needed currency when items spread: after a 3 s pause when an item is unpublished or items spread, else at once, as
+stale items aged in the cache or while other currencies were fetched. A valuation makes up to 5 fetch rounds (about
+12 s of pauses). Known limit: a forward feed frozen longer than its items' signature lifetime (about 1 h) while the
+spot is fresh is dated by the spot, so it reads as an unpublished settlement item, not as a stuck feed.
+Caps: 8 subaccounts per
 submit; a subaccount record's own span of 32 shares from the one it starts in
 (about 330 options), plus one share for the next record's head; up to 96 shares for a framing previous record, the
 boundary share included; 8 tokens per account, 8 option markets, 32 feed items of each kind. The per-transaction gas

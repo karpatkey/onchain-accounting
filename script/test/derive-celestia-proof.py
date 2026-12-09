@@ -481,25 +481,22 @@ class FeedError(ValueError):
     """The records cannot be valued from the feeds at hand (DeriveOptionPricer or the adapter would revert)."""
 
 
-class FeedSpreadError(FeedError):
-    """A live option's items in one response are more than MAX_FEED_SPREAD apart: a later fetch can cure it."""
+class FeedRetryError(FeedError):
+    """Every refusal of one valuation that a later fetch may cure: live items older than FEED_STALE_AGE, passed
+    expiries lacking their settlement item, a live option's items more than MAX_FEED_SPREAD apart. Its message is the
+    first of these, in that order."""
 
-
-class FeedStaleError(FeedError):
-    """Live items older than FEED_STALE_AGE: a later fetch can cure them, unless they were stale on arrival."""
-
-    def __init__(self, stale, now):
-        super().__init__(", ".join(f"{cur}: item from {ts}" for cur, ts in sorted(stale.items()))
-                         + f" stale at {now}")
+    def __init__(self, stale, unpublished, spread, now):
+        if stale:
+            msg = ", ".join(f"{cur}: item from {ts}" for cur, ts in sorted(stale.items())) + f" stale at {now}"
+        elif unpublished:
+            msg = unpublished[min(unpublished)][0][1]
+        else:
+            msg = spread
+        super().__init__(msg)
         self.stale = stale  # currency -> its oldest stale item's timestamp
-
-
-class FeedUnpublishedError(FeedError):
-    """A passed expiry's forward item is missing or not yet its settlement item: a later fetch may bring it."""
-
-    def __init__(self, message, unpublished):
-        super().__init__(message)
-        self.unpublished = unpublished  # currency -> its passed expiries lacking the settlement item
+        self.unpublished = unpublished  # currency -> [(passed expiry, its refusal)], by expiry
+        self.spread = spread  # the first live option's spread refusal, or None
 
 
 def _check_window(cur, expiry, now):
@@ -558,15 +555,15 @@ def build_feeds(signed, opts, now, spot_currencies=()):
     Exactly the items used, as the pricer rejects unused ones: a spot per currency with a live option or in
     `spot_currencies`; per (currency, expiry) a forward, plus a rate and a vol when the expiry is live.
 
-    Refusals no fetch can cure are raised at once; then FeedStaleError; then FeedUnpublishedError, for the passed
-    expiries whose settlement item is missing or unpublished (a passed expiry takes no other item); then
-    FeedSpreadError.
+    Refusals no fetch can cure are raised at once. Those a later fetch can cure are collected over the whole scan and
+    raised together as one FeedRetryError: stale live items, passed expiries whose settlement item is missing or
+    unpublished (a passed expiry takes no other item), and a live option's items more than MAX_FEED_SPREAD apart.
     """
     need = feed_needs(opts, spot_currencies)
     for cur, expiries in sorted(need.items()):
         for e in sorted(expiries):
             _check_window(cur, e, now)
-    feeds, stale, unpublished, first = {"spots": [], "expiries": []}, {}, {}, None
+    feeds, stale, unpublished = {"spots": [], "expiries": []}, {}, {}
     for cur, expiries in sorted(need.items()):
         f = signed[cur]
         if cur in spot_currencies or any(e > now for e in expiries):
@@ -578,12 +575,12 @@ def build_feeds(signed, opts, now, spot_currencies=()):
         for e in sorted(expiries):
             live, k = e > now, str(e)
             fw = _items(f, "fwd_data", cur).get(k)
-            if fw is None and live:
-                raise FeedError(f"{cur} {e}: no signed forward item")
-            if not live and (fw is None or _unsettled(fw, e)):
-                unpublished.setdefault(cur, []).append(e)
-                first = first or (f"{cur} {e}: no signed forward item" if fw is None else
-                                  f"{cur} {e}: expired, and Derive has not published its settlement item")
+            if fw is None or (not live and _unsettled(fw, e)):
+                msg = f"{cur} {e}: " + ("no signed forward item" if fw is None else
+                                        "expired, and Derive has not published its settlement item")
+                if live:
+                    raise FeedError(msg)
+                unpublished.setdefault(cur, []).append((e, msg))
                 continue
             entry = {"currency": cur, "forward": {
                 "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
@@ -601,18 +598,17 @@ def build_feeds(signed, opts, now, spot_currencies=()):
                                 "refTau": _wad(v["SVI_refTau"]), "confidence": _wad(vo["confidence"]),
                                 **_signed(vo, now, True, stale)}
             feeds["expiries"].append(entry)
-    if stale:
-        raise FeedStaleError(stale, now)
-    if unpublished:
-        raise FeedUnpublishedError(first, unpublished)
-    spot_ts = {s["currency"]: s["timestamp"] for s in feeds["spots"]}
+    spot_ts, spread = {s["currency"]: s["timestamp"] for s in feeds["spots"]}, None
     for entry in feeds["expiries"]:
         if entry["forward"]["expiry"] <= now:
             continue
         ts = [spot_ts[entry["currency"]]] + [entry[kind]["timestamp"] for kind in ("forward", "rate", "vol")]
         if max(ts) - min(ts) > MAX_FEED_SPREAD:
-            raise FeedSpreadError(f"{entry['currency']} {entry['forward']['expiry']}: items span "
-                                  f"{min(ts)}..{max(ts)}, more than {MAX_FEED_SPREAD} s: fetch again")
+            spread = (f"{entry['currency']} {entry['forward']['expiry']}: items span {min(ts)}..{max(ts)}, more than "
+                      f"{MAX_FEED_SPREAD} s: fetch again")
+            break
+    if stale or unpublished or spread:
+        raise FeedRetryError(stale, unpublished, spread, now)
     return feeds
 
 
@@ -799,6 +795,8 @@ def _feed_time(f, cur, now):
     """Derive's clock for response `f`: the newest forward item of a live `cur` expiry still signed at `now`, else the
     spot item, else None.
     Forwards first, as they publish the settlement item; a passed expiry's stops at it; an unsigned one is not a clock.
+    Known limit: a forward feed frozen longer than its items' signature lifetime (about 1 h) while the spot is fresh
+    leaves only the spot, so it reads as an unpublished settlement item, not as a stuck feed.
     """
     live = [i["timestamp"] for k, i in _items(f, "fwd_data", cur).items() if int(k) > now and i["deadline"] >= now]
     spot = f.get("spot_data", {}).get(cur)
@@ -822,13 +820,12 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
     An option inside the settlement window is refused before any fetch, as no fetch can cure it. Each round fetches
     the pending currencies, at first those not cached, then reads `now`, so the items are judged at the time they are
     valued, and values; build_feeds decides what is wrong, and only a refusal a fetch may cure is retried.
-    On FeedStaleError the currencies with a stale item are fetched again, at once: an item ages in the cache, and while
-    other currencies were fetched. Only those, as fetching a slow one again would age the others again. An item already
-    stale when its response arrived (_stuck) is raised as Derive's feed being stuck.
-    On FeedUnpublishedError each such currency is fetched again, FEED_RETRY_PAUSE s later, while its _feed_time is less
-    than SETTLEMENT_GRACE s past the expiry; a response _stuck by its _feed_time is raised as stuck, and one with no
-    _feed_time, or past the grace, is reported.
-    On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s later. Up to FEED_ATTEMPTS rounds;
+    On FeedRetryError, a stuck feed is raised first (_stuck): judged by a stale item's timestamp, then, for a currency
+    lacking a settlement item, by its _feed_time. Then a passed expiry whose currency has no _feed_time, or one
+    SETTLEMENT_GRACE s or more past the expiry, is reported. Otherwise one round fetches again the currencies with a
+    stale item or lacking a settlement item, and every needed currency when items spread: FEED_RETRY_PAUSE s later, or
+    at once for stale items only. These aged in the cache or while other currencies were fetched; only their
+    currencies are fetched again, as fetching a slow one again would age the others again. Up to FEED_ATTEMPTS rounds;
     in the last, whatever is still wrong is raised.
     """
     need = feed_needs([o for r in recs for o in r["options"]], spot_currencies(recs))
@@ -845,27 +842,20 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
         now = int(clock())
         try:
             return (*value_with_feeds(recs, signed, now), now)
-        except FeedStaleError as e:
-            cur = next((c for c in sorted(e.stale) if _stuck(arrived[c], e.stale[c])), None)
-            if cur is not None:
-                raise _stuck_error(cur, e.stale[cur], arrived[cur]) from e
+        except FeedRetryError as e:
+            times = {cur: _feed_time(signed[cur], cur, now) for cur in e.unpublished}
+            for cur, ts in [*sorted(e.stale.items()), *sorted(times.items())]:
+                if ts is not None and _stuck(arrived[cur], ts):
+                    raise _stuck_error(cur, ts, arrived[cur]) from e
+            for cur, items in sorted(e.unpublished.items()):
+                for expiry, msg in items:
+                    if times[cur] is None or times[cur] >= expiry + SETTLEMENT_GRACE:
+                        raise FeedError(msg) from e
             if last:
                 raise
-            pending = sorted(e.stale)
-        except FeedSpreadError:
-            if last:
-                raise
-            pending = sorted(need)
-            sleep(FEED_RETRY_PAUSE)
-        except FeedUnpublishedError as e:
-            for cur, expiries in sorted(e.unpublished.items()):
-                t = _feed_time(signed[cur], cur, now)
-                if t is not None and _stuck(arrived[cur], t):
-                    raise _stuck_error(cur, t, arrived[cur]) from e
-                if t is None or t >= max(expiries) + SETTLEMENT_GRACE or last:
-                    raise
-            pending = sorted(e.unpublished)
-            sleep(FEED_RETRY_PAUSE)
+            pending = sorted(need) if e.spread else sorted({*e.stale, *e.unpublished})
+            if e.unpublished or e.spread:
+                sleep(FEED_RETRY_PAUSE)
 
 
 def is_option_candidate(r, max_options=12):

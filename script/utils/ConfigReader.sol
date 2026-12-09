@@ -511,12 +511,16 @@ library ConfigReader {
                 tickSpacing >= type(int24).min && tickSpacing <= type(int24).max,
                 string.concat(at, "tickSpacing: out of int24 range")
             );
+            // casting to 'uint24' / 'int24' is safe because both values were range-checked just above
             // forge-lint: disable-next-line(unsafe-typecast)
+            uint24 fee24 = uint24(fee);
+            // forge-lint: disable-next-line(unsafe-typecast)
+            int24 tickSpacing24 = int24(tickSpacing);
             keys[i] = PoolKey({
                 currency0: vm.parseJsonAddress(json, string.concat(at, "currency0")),
                 currency1: vm.parseJsonAddress(json, string.concat(at, "currency1")),
-                fee: uint24(fee),
-                tickSpacing: int24(tickSpacing),
+                fee: fee24,
+                tickSpacing: tickSpacing24,
                 hooks: vm.parseJsonAddress(json, string.concat(at, "hooks"))
             });
         }

@@ -245,11 +245,12 @@ contract RobinhoodEquity_CustomPriceFeedForkTest is TestEnvConfigurator {
         RobinhoodEquityBinding.check(META_FEED, META_TOKEN, "META");
     }
 
-    /// @dev A SPY block with META's token: RateFeedGuard passes it (the aggregator is SPY's), this does not.
+    /// @dev A SPY block with META's token: RateFeedGuard passes it (the aggregator is SPY's), this does not. The
+    ///      pinned-address check fires first; META's real token is not SPY's pin.
     function test_binding_spyAggregatorWithMetaToken_reverts() public {
         vm.expectRevert(
             abi.encodeWithSelector(
-                RobinhoodEquityBinding.EquityUnderlyingSymbolMismatch.selector, META_TOKEN, "SPY", "META"
+                RobinhoodEquityBinding.EquityUnderlyingNotPinned.selector, "SPY", SPY_TOKEN, META_TOKEN
             )
         );
         this.exposedBindingCheck(SPY_FEED, META_TOKEN, "SPY");

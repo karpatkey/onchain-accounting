@@ -97,10 +97,13 @@ MAX_FEED_SPREAD = 60  # DeriveOptionPricer.MAX_FEED_SPREAD
 SETTLEMENT_WINDOW = 1800  # DeriveOptionPricer: a live option nearer its expiry is refused (InSettlementWindow)
 SETTLEMENT_SAMPLES = 1800
 # All expiries of a market share its one spot item, so one response can hold a live option's items more than
-# MAX_FEED_SPREAD apart; the feeds are then fetched again, FEED_RETRY_PAUSE s later, as is a response that lacks a
-# passed expiry's settlement item. FEED_ATTEMPTS bounds a valuation's fetch rounds, every refetch included.
+# MAX_FEED_SPREAD apart; the feeds are then fetched again, FEED_RETRY_PAUSE s later, as is a response that arrived
+# before a passed expiry's settlement item. FEED_ATTEMPTS bounds a valuation's fetch rounds, every refetch included.
 FEED_ATTEMPTS = 5
 FEED_RETRY_PAUSE = 3
+# s: a response cached longer is fetched again when a valuation starts. Headroom: its items stay well inside
+# MAX_FEED_AGE at inclusion, which can come up to MAX_FEED_AGE after the valuation.
+FEED_CACHE_TTL = 60
 MAX_SUBACCOUNTS = 8  # DeriveCelestiaAttestedBalanceAdapter.MAX_SUBACCOUNTS
 MAX_SHARES_PER_SUBACCOUNT = 32  # DeriveRecordReader.MAX_SHARES_PER_SUBACCOUNT
 MAX_PREVIOUS_SHARES = 96  # DeriveRecordReader.MAX_PREVIOUS_SHARES
@@ -557,7 +560,7 @@ def build_feeds(signed, opts, now, spot_currencies=()):
             fw = f["fwd_data"][cur].get(k)
             if fw is None:
                 raise FeedError(f"{cur} {e}: no signed forward item")
-            if not live and fw["timestamp"] != e:
+            if not live and _unsettled(fw, e):
                 raise FeedError(f"{cur} {e}: expired, and Derive has not published its settlement item")
             entry = {"currency": cur, "forward": {
                 "expiry": e, "start": str(int(Decimal(fw["spot_aggregate_start"]))),
@@ -757,11 +760,19 @@ def value_with_feeds(recs, signed, now):
     return feeds, expected_amounts(recs, feeds, now)
 
 
-def _lacking(need, signed, now):
-    """The needed currencies not in `signed`, or whose cached response lacks the settlement item (forward timestamp
-    == expiry) of a needed expiry that has passed: the response arrived before Derive published it."""
+def _unsettled(fw, e):
+    """Whether the forward item `fw` of passed expiry `e` is not yet its settlement item (forward timestamp == e).
+    A missing item (None) is not: no fetch brings it, so it is reported as itself."""
+    return fw is not None and fw["timestamp"] != e
+
+
+def _lacking(need, signed, now, arrived=None):
+    """The needed currencies not in `signed`, or whose cached response holds an _unsettled forward item of a needed
+    expiry that has passed. Given `arrived`, only those whose response arrived at or before such an expiry: it passed
+    during the round, or in the response's own second, so Derive may publish the item shortly."""
     return [cur for cur, expiries in sorted(need.items())
-            if cur not in signed or any(e <= now and signed[cur]["fwd_data"][cur].get(str(e), {}).get("timestamp") != e
+            if cur not in signed or any(e <= now and (arrived is None or arrived[cur] <= e)
+                                        and _unsettled(signed[cur]["fwd_data"][cur].get(str(e)), e)
                                         for e in expiries)]
 
 
@@ -769,29 +780,31 @@ def value_fresh(recs, fetch, signed, arrived, clock=time.time, sleep=time.sleep)
     """(feeds, expected, now) for `recs`, from a cache: `signed` (currency -> response) and `arrived` (currency ->
     the clock() s its response arrived), both filled with each currency `fetch(currency)` returns.
 
-    An option inside the settlement window is refused before any fetch, as no fetch can cure it. A needed currency
-    is pending when _lacking names it. Each round fetches the pending currencies, then reads `now`, so the items are
-    judged at the time they are valued. A currency still lacking after a round is fetched again, FEED_RETRY_PAUSE s
-    later, before valuing: an expiry passed during the round, or Derive has not published its settlement item yet. On
-    FeedStaleError the currencies with a stale item are fetched again, at once: an item ages in the cache, and while
-    other currencies are fetched. Only those, as fetching a slow one again would age the others again. An item
-    already stale when its response arrived is raised, as Derive's feed is stuck. On FeedSpreadError every needed
-    currency is fetched again, FEED_RETRY_PAUSE s later. Up to FEED_ATTEMPTS rounds; in the last, build_feeds raises
-    whatever is still wrong.
+    An option inside the settlement window is refused before any fetch, as no fetch can cure it. The first round
+    fetches the needed currencies that _lacking names or that were cached more than FEED_CACHE_TTL s ago. Each round
+    then reads `now`, so the items are judged at the time they are valued. A currency whose response arrived at or
+    before a passed expiry, without its settlement item, is fetched again, FEED_RETRY_PAUSE s later; any other
+    missing or unpublished item is valued at once, and build_feeds reports it. On FeedStaleError the currencies with a
+    stale item are fetched again, at once: an item ages in the cache, and while other currencies are fetched. Only
+    those, as fetching a slow one again would age the others again. An item already stale when its response arrived
+    is raised, as Derive's feed is stuck. On FeedSpreadError every needed currency is fetched again, FEED_RETRY_PAUSE s
+    later. Up to FEED_ATTEMPTS rounds; in the last, build_feeds raises whatever is still wrong.
     """
     need = feed_needs([o for r in recs for o in r["options"]], spot_currencies(recs))
     now = int(clock())
     for cur, expiries in sorted(need.items()):
         for e in sorted(expiries):
             _check_window(cur, e, now)
-    pending = _lacking(need, signed, now)
+    lacking = set(_lacking(need, signed, now))
+    # The TTL applies here only: after a slow round it would refetch a currency just fetched.
+    pending = [cur for cur in sorted(need) if cur in lacking or now - arrived[cur] > FEED_CACHE_TTL]
     for attempt in range(FEED_ATTEMPTS):
         last = attempt == FEED_ATTEMPTS - 1
         for cur in pending:
             signed[cur] = fetch(cur)
             arrived[cur] = int(clock())
         now = int(clock())
-        pending = _lacking(need, signed, now)
+        pending = _lacking(need, signed, now, arrived)
         if pending and not last:
             sleep(FEED_RETRY_PAUSE)
             continue

@@ -310,11 +310,13 @@ and 4 s pauses between them; it retries a curl failure and HTTP 408, 429 and 5xx
 status's `Retry-After` in seconds (as a 429 or 503 sends) sets the pause instead, up to 15 s; a longer one is raised
 at once, so a request takes at most 525 s. Celestia blocks use the same request retries: a node behind answers HTTP
 500, which is retried, and a 4xx error is reported at once. An error carries the curl exit code or HTTP status and
-the provider's message, never the URL. Feed responses are cached per currency with their arrival time. At the start
-of each round, a currency is fetched when it is not cached or its cached response lacks the settlement item of a
-needed expiry that has passed (forward timestamp equal to the expiry). A round that ends with such a response is
-followed by a 3 s pause: the expiry passed during it, or Derive has not published the item yet. A stale feed item,
-aged in the cache or while
+the provider's message, never the URL. Feed responses are cached per currency with their arrival time. When a
+valuation starts, a currency is fetched when it is not cached, was cached more than 60 s ago, or its cached response
+lacks the settlement item of a needed expiry that has passed (forward timestamp equal to the expiry). The 60 s TTL is
+headroom: a cached item stays well inside the pricer's 300 s at inclusion. A response that still lacks a settlement
+item after a round is fetched again after a 3 s pause only when the expiry passed during the round (or in the
+response's own second). Otherwise a missing forward item, or one Derive has not published, is reported as itself,
+with no pause. A stale feed item, aged in the cache or while
 other currencies were fetched, has its currency refetched, only the currencies with a stale item, unless it was
 already stale when its response arrived (more than 300 s old then): Derive's feed is then stuck, and it is raised at
 once. A market's feeds are refetched when its expiries' items are not within 60 s of its spot. A valuation makes up

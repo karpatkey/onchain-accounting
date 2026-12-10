@@ -14,6 +14,8 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 import {DeploySalts} from "script/deploy/DeploySalts.sol";
+// forge-lint: disable-next-line(unaliased-plain-import)
+import "src/errors.sol";
 
 interface IOriginARMFull {
     function asset() external view returns (address);
@@ -293,12 +295,18 @@ contract OriginARMWithdrawalQueueForkTest is BalanceAdapterTestBase {
         queue.submitFor(address(safe), abi.encode(id));
         assertApproxEqAbs(_requested(address(safe)), 10 ether, ROUNDING);
 
-        // A keeper cannot file someone else's request for the Safe.
-        uint256 otherId = id - 1;
-        (address w,,,,) = arm.withdrawalRequests(otherId);
-        assertTrue(w != address(safe));
+        // A keeper cannot file someone else's open request for the Safe.
+        address stranger = makeAddr("stranger");
+        deal(WETH, stranger, 1 ether);
+        vm.startPrank(stranger);
+        IERC20(WETH).approve(ARM, 1 ether);
+        (uint256 otherId,) = arm.requestRedeem(arm.deposit(1 ether));
+        vm.stopPrank();
+        (address w, bool claimed,,,) = arm.withdrawalRequests(otherId);
+        assertEq(w, stranger);
+        assertFalse(claimed);
         vm.prank(keeper);
-        vm.expectRevert();
+        vm.expectRevert(abi.encodeWithSelector(CoordinateNotOwned.selector, address(safe), otherId));
         queue.submitFor(address(safe), abi.encode(otherId));
     }
 

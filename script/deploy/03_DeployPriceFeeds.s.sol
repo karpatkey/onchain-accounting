@@ -50,6 +50,7 @@ import {CrossRateCustomPriceFeed} from "../../src/prices/protocols/CrossRateCust
 import {InvertedChainlinkCustomPriceFeed} from "src/prices/protocols/InvertedChainlinkCustomPriceFeed.sol";
 import {ankrETH_CustomPriceFeed} from "../../src/prices/protocols/ankrETH_CustomPriceFeed.sol";
 import {NXM_CustomPriceFeed} from "../../src/prices/protocols/NXM_CustomPriceFeed.sol";
+import {DeriveCelestiaSpot_CustomPriceFeed} from "../../src/prices/protocols/DeriveCelestiaSpot_CustomPriceFeed.sol";
 import {RateFeedGuard} from "../utils/RateFeedGuard.sol";
 
 /// @title DeployPriceFeeds
@@ -342,6 +343,11 @@ contract DeployPriceFeeds is BaseDeployScript {
         }
         if (ConfigReader.isAdapterEnabled(vm, currentChainId, "priceFeeds", "wNXM")) {
             _deployNxm("wNXM");
+        }
+
+        // Derive HYPE spot, proven from Derive's Celestia batch (ADR 0031). Gated on its own config entry.
+        if (ConfigReader.isPriceFeedEnabled(vm, currentChainId, "DeriveHypeSpot")) {
+            _deployDeriveSpot("DeriveHypeSpot");
         }
 
         vm.stopBroadcast();
@@ -714,6 +720,27 @@ contract DeployPriceFeeds is BaseDeployScript {
         NXM_CustomPriceFeed nxmAdapter = new NXM_CustomPriceFeed(token, ramm, nav, baseAsset);
         ConfigReader.writeAdapterAddress(vm, currentChainId, "priceFeeds", name, address(nxmAdapter));
         console2.log("NXM_CustomPriceFeed deployed at:", address(nxmAdapter));
+    }
+
+    /// @notice Deploys DeriveCelestiaSpot_CustomPriceFeed for the given config name. `currency` is the entry's name in
+    ///         the Derive blob (ASCII, at most 16 bytes, zero padded on the right).
+    function _deployDeriveSpot(string memory name) internal {
+        address deployed = _readAdapterDeployed("priceFeeds", name);
+        if (deployed != address(0)) {
+            console2.log("DeriveCelestiaSpot_CustomPriceFeed already deployed at:", deployed);
+            return;
+        }
+
+        address vapp = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "vapp"));
+        bytes32 vkey = vm.parseBytes32(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "programVKey"));
+        address verifier = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "verifier"));
+        address asset = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "asset"));
+        bytes memory currency = bytes(ConfigReader.readPriceFeedParam(vm, currentChainId, name, "currency"));
+
+        DeriveCelestiaSpot_CustomPriceFeed feed =
+            new DeriveCelestiaSpot_CustomPriceFeed(vapp, vkey, verifier, asset, bytes16(currency));
+        ConfigReader.writeAdapterAddress(vm, currentChainId, "priceFeeds", name, address(feed));
+        console2.log("DeriveCelestiaSpot_CustomPriceFeed deployed at:", address(feed));
     }
 
     function _deployCbEth() internal {

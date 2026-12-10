@@ -385,8 +385,7 @@ contract ProtocolNameConsistencyTest is Test {
     function test_stakeWiseV3Group_reportsOneProtocolName() public {
         string memory exitQueue = new StakeWiseV3ExitQueueAssistedBalanceAdapter(
                 stub, stub, "osETH", address(nav), 1 days, address(this)
-            )
-            .protocolName();
+            ).protocolName();
         string memory vaults = new StakeWiseV3VaultsMetaBalanceAdapter(stub, stub, address(nav)).protocolName();
 
         assertEq(exitQueue, vaults, "exit queue and vaults share stakewise-v3 but disagree");

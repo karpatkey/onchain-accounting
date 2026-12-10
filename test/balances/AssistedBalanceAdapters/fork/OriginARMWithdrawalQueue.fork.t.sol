@@ -264,7 +264,7 @@ contract OriginARMWithdrawalQueueForkTest is BalanceAdapterTestBase {
         assertApproxEqRel(n3, n2AtClaim, 1e10, "claim: NAV flat, claimed request not double counted");
     }
 
-    /// @notice Without the adapters the same deposit is invisible to the NAV: they are what carries the value.
+    /// @notice DECLARED PIN: without the adapters the same deposit is invisible to the NAV, so they carry its value.
     function test_fork_liveNav_unregistered_dropsOnDeposit() public {
         deal(WETH, address(safe), DEPOSIT);
         int256 n0 = _navWeth(address(safe));
@@ -273,7 +273,7 @@ contract OriginARMWithdrawalQueueForkTest is BalanceAdapterTestBase {
         assertLt(_navWeth(address(safe)), n0 / 1000, "ARM shares are not a registered NAV asset");
     }
 
-    /// @notice Registering the adapters leaves the fund Safe's NAV byte-identical (it holds none of these yet).
+    /// @notice DECLARED PIN: registering the adapters leaves the fund Safe's NAV byte-identical (it holds none yet).
     function test_fork_register_fundSafeNavUnchanged() public {
         bytes memory before = _navRaw(FUND_SAFE);
         _register();

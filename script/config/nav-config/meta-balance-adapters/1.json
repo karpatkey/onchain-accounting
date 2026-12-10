@@ -203,6 +203,22 @@
     ],
     "$instanceComment_yoUsdEdge": "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7 = 'yoUSD Edge' (YoVault behind a TransparentUpgradeable proxy, impl 0xc84a6E01BFF58996540F1ABC22355A9DFE0d78DC; asset USDC, 6 dp). Verified on-chain 2026-11-12: previewRedeem(1e6) = 1,026,445 vs convertToAssets 1,026,456 (feeOnWithdraw 1e13 = 0.001%), pendingRedeemRequest(address) -> (grossAssets, shares)."
   },
+  "OriginARMsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Origin ARM LP shares (held leg only), identity origin / origin-arms. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x68025A4615407993A680102b08a23A61D11C657C"
+    ],
+    "$instanceComment_armWeth": "0x68025A4615407993A680102b08a23A61D11C657C = Origin 'ARM-WETH' (MultiAssetARM proxy; liquidity asset WETH, 18 dp; base assets stETH, wstETH, eETH, weETH; claimDelay 600s). Not a registered NAV asset, so no double count with the ERC-20 default adapter. Held by the ETH Alpha Fund V2 Portfolio Safe."
+  },
+  "YieldBasisMarketsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Yield Basis LTs, wallet + gauge-staked legs at pricePerShare, identity yield-basis / yield-basis-markets. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa"
+    ],
+    "$instanceComment_ybWeth": "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa = Yield Basis 'yb-WETH' LT (ASSET_TOKEN WETH, 18 dp; gauge = staker() 0xd829456FD63Ada7DE0657714A3A7A26DE403E3D8, ERC-4626 over the LT). Neither the LT nor the gauge is a registered NAV asset. Held by the ETH Alpha Fund V2 Portfolio Safe."
+  },
   "PolygonStakingMeta": {
     "enabled": true,
     "$comment": "Active Polygon PoS ValidatorShare set. SELECTION: all 209 live ValidatorShares were enumerated via StakeManager.getValidatorContract(1..209) and probed for every fixture account (2026-08-26); exactly one delegation exists - validator 192, share 0x97997023aab1d6b9760538eb621bf10cfcd84868 ('Delegated POL #c0', dPOLc0), held by 0x0EFcCBb9E2C09Ea29551879bd9Da32362b32fc89 at 106,114.233772 POL plus ~734 POL rewards. The other 208 are deliberately omitted: _instancePositions costs one external call PER CONFIGURED INSTANCE per account per NAV read, so registering all 209 would buy 208 empty results on every read. Adding one is an addMetaInstances TX, not a deploy. All 209 share a single implementation (0xbe63b977...e9e8) and answer getStakeAndRewards, so any of them can be added without a code change.",

@@ -654,6 +654,7 @@ CANONICAL_KEYS = {
     "NexusMutualStakingPoolsAssistant": "NexusMutualStakingPoolsAssistant",
     "EtherFiWithdrawalQueueAssistant": "EtherFiWithdrawalQueueAssistant",
     "StakeWiseV3ExitQueueAssistant": "StakeWiseV3ExitQueueAssistant",
+    "OriginARMWithdrawalQueueAssistant": "OriginARMWithdrawalQueueAssistant",
 }
 
 # `retiredCustomPriceFeeds` is here for COMPLETENESS, and leaving it out was the trap. A section that

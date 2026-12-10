@@ -30,6 +30,10 @@ import {
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
 import {FluidVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidVaultsMetaBalanceAdapter.sol";
 import {YoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/YoVaultsMetaBalanceAdapter.sol";
+import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/OriginARMsMetaBalanceAdapter.sol";
+import {
+    YieldBasisMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 
 /// @title Create2FleetWideAddresses — pins the addresses that must be identical on every chain
 /// @notice Derives each CREATE2 address from (creation code, NAV proxy, salt) and asserts it equals the value
@@ -201,6 +205,34 @@ contract Create2FleetWideAddressesTest is Test {
             derived,
             0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3,
             "YoVaultsMeta address moved - re-derive the governance batch calldata"
+        );
+    }
+
+    function testOriginARMsMetaAddress() public {
+        address derived = _derive(
+            type(OriginARMsMetaBalanceAdapter).creationCode,
+            "OriginARMsMetaBalanceAdapter",
+            DeploySalts.ORIGIN_ARMS_META
+        );
+        emit log_named_address("OriginARMsMeta CREATE2 address", derived);
+        assertEq(
+            derived,
+            0x003b1A24e55181026d25e1E6D187D1dF51e1B5e0,
+            "OriginARMsMeta address moved - re-derive the governance batch calldata"
+        );
+    }
+
+    function testYieldBasisMarketsMetaAddress() public {
+        address derived = _derive(
+            type(YieldBasisMarketsMetaBalanceAdapter).creationCode,
+            "YieldBasisMarketsMetaBalanceAdapter",
+            DeploySalts.YIELD_BASIS_MARKETS_META
+        );
+        emit log_named_address("YieldBasisMarketsMeta CREATE2 address", derived);
+        assertEq(
+            derived,
+            0x8A301651eD393029E75eDC8383A90bF79332c2d3,
+            "YieldBasisMarketsMeta address moved - re-derive the governance batch calldata"
         );
     }
 

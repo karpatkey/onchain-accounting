@@ -610,7 +610,7 @@ Thin subclasses of the UniswapV3/V2 adapters with different factory/`pair` addre
 `pancakeswap-v3` / `pancakeswap-v2` protocol slugs. All field schemas are identical (V3 positionId = pool
 address, NFT id in `positionInstanceId`; V2 positionId = pair address).
 
-#### `walletYield` family — wallet-held yield-bearing tokens (17 adapters)
+#### `walletYield` family: wallet-held yield-bearing tokens (17 adapters)
 
 Each adapter reclassifies a wallet-held yield token: it values the raw `balanceOf` (`balanceAsset` = the token
 itself, no conversion, `isDebt = false`) and is governed on-chain by the token address as its single meta
@@ -1040,6 +1040,8 @@ schemas are in the next section and in the per-adapter table above.)
 | `euler-vaults` | `EULER_VAULTS` | `EulerVaultsMetaBalanceAdapter` — Euler V2 vault supply/collateral/borrow |
 | `symbiotic-vaults` | `SYMBIOTIC_VAULTS` | `SymbioticVaultsMetaBalanceAdapter` — Symbiotic **ERC-4626** vault supply. NOT Symbiotic core vaults (epoch-based `activeBalanceOf` + withdrawal queue), which this adapter does not value |
 | `yo-vaults` | `YO_VAULTS` | `YoVaultsMetaBalanceAdapter` — YO Protocol vaults (`YoVault`): held shares + pending escrowed redeem |
+| `origin-arms` | `ORIGIN_ARMS` | `OriginARMsMetaBalanceAdapter`: Origin ARM LP shares (held leg only) |
+| `yield-basis-markets` | `YIELD_BASIS_MARKETS` | `YieldBasisMarketsMetaBalanceAdapter`: Yield Basis LTs: wallet + gauge-staked legs |
 | `gearbox-v3-markets` | `GEARBOX_V3_MARKETS` | `GearboxV3MarketsMetaBalanceAdapter` — Gearbox V3 passive-pool deposit |
 | `gearbox-v3-credit-accounts` | `GEARBOX_V3_CREDIT_ACCOUNTS` | `GearboxV3CreditAccountsMetaBalanceAdapter` — Gearbox V3 credit-account collateral/debt |
 | `compound-v3-comets` | `COMPOUND_V3_COMETS` | `CompoundV3CometsMetaBalanceAdapter` — Compound V3 Comet base/collateral/rewards |
@@ -1065,6 +1067,7 @@ schemas are in the next section and in the per-adapter table above.)
 | `stader-withdrawal` | `STADER_WITHDRAWAL` | `StaderWithdrawalQueueBalanceAdapter` — ETH owed from the Stader ETHx withdrawal queue |
 | `kelp-withdrawal` | `KELP_WITHDRAWAL` | `KelpWithdrawalQueueBalanceAdapter` — assets owed from the Kelp rsETH exit queue |
 | `etherfi-withdrawal` | `ETHERFI_WITHDRAWAL` | `EtherFiWithdrawalQueueAssistedBalanceAdapter` — ETH owed from the ether.fi eETH withdrawal queue |
+| `origin-arm-withdrawal` | `ORIGIN_ARM_WITHDRAWAL` | `OriginARMWithdrawalQueueAssistedBalanceAdapter`: liquidity asset owed on open Origin ARM redeem requests |
 | `stakewise-v3-exit` | `STAKEWISE_V3_EXIT` | `StakeWiseV3ExitQueueAssistedBalanceAdapter` — assets owed from the StakeWise V3 exit queue |
 | `erc4626` | `ERC4626` | Reserved generic ERC4626 wrapper slug — no live adapter on `main` (the former `ERC4626WrapperBalanceAdapter` was removed) |
 | `ethena-cooldown` | `ETHENA_COOLDOWN` | `EthenaCooldownBalanceAdapter` — USDe in the sUSDe unstaking cooldown |
@@ -1093,6 +1096,8 @@ rather than overloading an existing one.
 | `euler-vaults` | `(address vault)` |
 | `symbiotic-vaults` | `(address vault)` |
 | `yo-vaults` | `(address vault)` — static; up to two legs (held `isLocked=false` + pending `isLocked=true`) sharing it |
+| `origin-arms` | `(address arm)`: static; one held leg |
+| `yield-basis-markets` | `(address lt)`: static; up to two legs (wallet `Supplied` + gauge `Staking`) sharing it, told apart by `positionKind` |
 | `gearbox-v3-markets` | `(address market)` |
 | `gearbox-v3-credit-accounts` | `(address creditAccount)` |
 | `compound-v3-comets` | `(address comet)` |
@@ -1119,6 +1124,7 @@ rather than overloading an existing one.
 | `kelp-withdrawal` | `(address withdrawalManager)` — static; up to two legs (claimable + locked) sharing it, told apart by `isLocked`; payout asset in `balanceAsset` |
 | `lido-withdrawal` | `(address withdrawalQueue)` — static; up to two legs (claimable + locked) sharing it, told apart by `isLocked` |
 | `etherfi-withdrawal` | `(address withdrawRequestNFT)` — static; up to two legs (claimable + locked) sharing it, told apart by `isLocked` |
+| `origin-arm-withdrawal` | `(address arm)`: static; one leg per open request (request id in `positionInstanceId`), told apart by `isLocked` |
 | `stakewise-v3-exit` | `(address vault)` — static, per vault; claimable (exited) + locked (queued) legs sharing it, told apart by `isLocked` |
 | `ethena-cooldown` | `(address sUSDe)` — static; single cooldown leg, `isLocked` while still cooling |
 | `bridge-escrow` | `(address escrow, address token)` |
@@ -1258,6 +1264,8 @@ decodes use `AbiCoder.defaultAbiCoder()` from ethers.js. Protocol ID constants c
 | `EulerVaultsMeta` | `euler-vaults` | `Supplied`, `Collateral`, `Borrowed` |
 | `SymbioticVaultsMeta` | `symbiotic-vaults` | `Supplied` |
 | `YoVaultsMeta` | `yo-vaults` | `Supplied` (held, unlocked) + `Supplied` (pending redeem, `isLocked`) |
+| `OriginARMsMeta` | `origin-arms` | `Supplied` (held, unlocked) |
+| `YieldBasisMarketsMeta` | `yield-basis-markets` | `Supplied` (wallet) + `Staking` (gauge) |
 | `GearboxV3MarketsMeta` | `gearbox-v3-markets` | `Supplied` |
 | `FluidFTokensMeta` | `fluid-ftokens` | `Supplied` |
 | `FluidVaultsMeta` | `fluid-vaults` | `Collateral`, `Borrowed` |
@@ -1668,6 +1676,8 @@ the same on every chain. Default `positionId` = base `_instancePositionId` (inst
 | `EulerVaultsMetaBalanceAdapter` | `euler-vaults` | `"Euler"` | `["Vault", <vault.name()>]` (derived) | `abi.encode(address vault)` | Collateral/Supplied / Borrowed | `["Euler","Vault","eUSDC"]` |
 | `SymbioticVaultsMetaBalanceAdapter` | `symbiotic-vaults` | `"Symbiotic"` | `["Vault", <vault.name()>]` (derived) | `abi.encode(address vault)` | `Supplied` | `["Symbiotic","Vault","KPK USDC LiquidLane"]` |
 | `YoVaultsMetaBalanceAdapter` | `yo-vaults` | `"YO"` | `["Vault", <vault.name()>]` (derived) | `abi.encode(address vault)` | `Supplied` ×2 (held + pending, told apart by `isLocked`) | `["YO","Vault","yoUSD Edge"]` |
+| `OriginARMsMetaBalanceAdapter` | `origin-arms` | `"Origin"` | `["ARM", <arm.symbol()>]` (derived) | `abi.encode(address arm)` | `Supplied` (held) | `["Origin","ARM","ARM-WETH"]` |
+| `YieldBasisMarketsMetaBalanceAdapter` | `yield-basis-markets` | `"Yield Basis"` | `["Market", <lt.symbol()>]` (derived) | `abi.encode(address lt)` | `Supplied` (wallet) + `Staking` (gauge) | `["Yield Basis","Market","yb-WETH"]` |
 | `FluidFTokensMetaBalanceAdapter` | `fluid-ftokens` | `"Fluid"` | `["Lending", <fToken.symbol()>]` (derived) | `abi.encode(address fToken)` | Supplied | `["Fluid","Lending","fUSDC"]` |
 | `FluidVaultsMetaBalanceAdapter` | `fluid-vaults` | `"Fluid"` | `["Vault", "<collateral>/<debt> #<vaultId>"]` (derived) | `abi.encode(address vault)` | Collateral / Borrowed | `["Fluid","Vault","wstETH/USDC #4"]` |
 | `GearboxV3MarketsMetaBalanceAdapter` | `gearbox-v3-markets` | `"Gearbox"` | `["Market", <market.name()>]` (derived) | `abi.encode(address market)` | Supplied | `["Gearbox","Market","dDAI"]` |
@@ -1692,6 +1702,7 @@ the same on every chain. Default `positionId` = base `_instancePositionId` (inst
 | Adapter | `protocolSubId` | `protocolName()` | `positionLabels()` → (source) | `positionId` schema | `PositionKind` legs | Example breadcrumb |
 |---|---|---|---|---|---|---|
 | `EtherFiWithdrawalQueueAssistedBalanceAdapter` | `etherfi-withdrawal` | `"ether.fi"` (const) | `["Withdrawal Queue", "eETH"]` (const) | `abi.encode(address withdrawRequestNFT)` | Supplied — one leg **per request** (cached NFT tokenId in `positionInstanceId`; each `isLocked` = pending), shared positionId | `["ether.fi","Withdrawal Queue","eETH"]` |
+| `OriginARMWithdrawalQueueAssistedBalanceAdapter` | `origin-arm-withdrawal` | `"Origin"` (const) | `["Withdrawal Queue", <arm.symbol()>]` (one ARM per adapter) | `abi.encode(address arm)` | Supplied: one leg **per request** (cached request id in `positionInstanceId`; `isLocked` until claimable), shared positionId | `["Origin","Withdrawal Queue","ARM-WETH"]` |
 | `StakeWiseV3ExitQueueAssistedBalanceAdapter` | `stakewise-v3-exit` | `"StakeWise V3"` (const) | `["Exit Queue", <receiptSymbol>]` (gov — constructor arg; bare `["Exit Queue"]` when empty) | `abi.encode(address vault)` (per vault) | Supplied — **per request (ticket)** with the `positionTicket` in `positionInstanceId`, up to two legs (claimable + still-queued) sharing the per-vault positionId | `["StakeWise V3","Exit Queue","osETH"]` |
 | `NexusMutualStakingPoolsAssistedBalanceAdapter` | `nexus-mutual-staking-pools` | `"Nexus Mutual"` (const) | `["Staking Pools", "Pool #<id>"]` (derived) | `abi.encode(address stakingPool)` | Staking / Rewards | `["Nexus Mutual","Staking Pools","Pool #5"]` |
 

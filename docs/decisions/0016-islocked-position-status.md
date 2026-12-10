@@ -69,6 +69,9 @@ performs the claimable/locked split.
 | `etherfi-withdrawal` | `abi.encode(address withdrawRequestNFT)` | claimable + locked |
 | `ethena-cooldown` | `abi.encode(address sUSDe)` | single leg, `isLocked` while cooling |
 | `yo-vaults` | `abi.encode(address vault)` (per vault) | held shares (`isLocked=false`) + pending escrowed redeem (`isLocked=true`; no claimable state — the YO operator settles straight to the receiver) |
+| `origin-arms` | `abi.encode(address arm)` (per ARM) | held shares only (`isLocked=false`); open redeem requests are `origin-arm-withdrawal` |
+| `origin-arm-withdrawal` | `abi.encode(address arm)` | one leg per request: locked until `claimTimestamp` has passed and the queue is covered (`queued <= claimable()`), then claimable |
+| `yield-basis-markets` | `abi.encode(address lt)` (per LT) | wallet (`Supplied`) + gauge-staked (`Staking`), both `isLocked=false` |
 | `aave-v3-safety-module` | `abi.encode(address stakeToken)` (both staking legs; reward leg too) | locked stake (`isLocked=true`) + unlocked stake (`isLocked=false`, cooldown elapsed-and-in-window) |
 | `aave-v3-umbrella` | `abi.encode(address stakeToken)` (both staking legs; reward leg too) | locked stake (`isLocked=true`) + unlocked stake (`isLocked=false`, cooldown elapsed-and-in-window) |
 

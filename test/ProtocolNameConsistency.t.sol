@@ -100,6 +100,13 @@ import {
     SymbioticVaultsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/SymbioticVaultsMetaBalanceAdapter.sol";
 import {YoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/YoVaultsMetaBalanceAdapter.sol";
+import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/OriginARMsMetaBalanceAdapter.sol";
+import {
+    YieldBasisMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
+import {
+    OriginARMWithdrawalQueueAssistedBalanceAdapter
+} from "src/balances/AssistedBalanceAdapters/OriginARMWithdrawalQueueAssistedBalanceAdapter.sol";
 import {FluidFTokensMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidFTokensMetaBalanceAdapter.sol";
 import {FluidVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidVaultsMetaBalanceAdapter.sol";
 import {
@@ -142,6 +149,13 @@ import {BalancesHarness} from "test/balances/Balances.t.sol";
 ///      dependencies (`AddressCheckLib.requireContract`); none of those dependencies are *called* by
 ///      `protocolName()`, which is `pure`/`view` over a constant, so an empty contract is sufficient.
 contract CodeStub {}
+
+/// @dev The Origin ARM assisted adapter's constructor checks `arm.asset() == underlying`; this stub is its own asset.
+contract OriginARMAssetStub {
+    function asset() external view returns (address) {
+        return address(this);
+    }
+}
 
 /// @dev Fluid's constructor probes `getVaultType(address(0))` and requires a >=32-byte answer
 ///      (`FluidVaultLib.supportsVaultType`, added by #161), so a bare CodeStub is not enough here.
@@ -234,7 +248,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @dev Number of concrete meta adapters. Pinned so adding one fails `test_metaAdapterCensus` until the
     ///      author also adds it to `test_everyMetaAdapterReportsItsProtocolName`.
-    uint256 internal constant META_ADAPTER_COUNT = 42;
+    uint256 internal constant META_ADAPTER_COUNT = 44;
 
     /// @dev Number of concrete plain + assisted adapters, i.e. the family whose name is a bytecode LITERAL rather
     ///      than derived. Pinned so adding one fails `test_hardcodedAdapterCensus` until the author also adds it to
@@ -248,7 +262,8 @@ contract ProtocolNameConsistencyTest is Test {
     ///      sibling can appear — so both are asserted in {test_hardcodedAdapters_matchCanonicalNames} above.
     ///      `CapBalanceAdapterBase` is abstract and is not counted (the census walks `out/` for deployable artifacts).
     ///      13 -> **14** when `MerklRewardsAttestedBalanceAdapter` (attested family) was added.
-    uint256 internal constant HARDCODED_ADAPTER_COUNT = 14;
+    ///      14 -> **15** when `OriginARMWithdrawalQueueAssistedBalanceAdapter` (assisted family) was added.
+    uint256 internal constant HARDCODED_ADAPTER_COUNT = 15;
 
     BalancesHarness internal nav;
     address internal stub;
@@ -326,6 +341,13 @@ contract ProtocolNameConsistencyTest is Test {
             ProtocolNames.STAKEWISE_V3,
             "StakeWiseV3ExitQueue"
         );
+        address armStub = address(new OriginARMAssetStub());
+        assertEq(
+            new OriginARMWithdrawalQueueAssistedBalanceAdapter(armStub, armStub, address(nav), address(this))
+                .protocolName(),
+            ProtocolNames.ORIGIN,
+            "OriginARMWithdrawalQueue"
+        );
         assertEq(
             new ERC20DefaultBalanceAdapter(address(nav), new address[](0)).protocolName(),
             ProtocolNames.WALLET,
@@ -363,7 +385,8 @@ contract ProtocolNameConsistencyTest is Test {
     function test_stakeWiseV3Group_reportsOneProtocolName() public {
         string memory exitQueue = new StakeWiseV3ExitQueueAssistedBalanceAdapter(
                 stub, stub, "osETH", address(nav), 1 days, address(this)
-            ).protocolName();
+            )
+            .protocolName();
         string memory vaults = new StakeWiseV3VaultsMetaBalanceAdapter(stub, stub, address(nav)).protocolName();
 
         assertEq(exitQueue, vaults, "exit queue and vaults share stakewise-v3 but disagree");
@@ -414,6 +437,10 @@ contract ProtocolNameConsistencyTest is Test {
             new SymbioticVaultsMetaBalanceAdapter(n).protocolName(), ProtocolNames.SYMBIOTIC, "SymbioticVaults"
         );
         i += _expectName(new YoVaultsMetaBalanceAdapter(n).protocolName(), ProtocolNames.YO, "YoVaults");
+        i += _expectName(new OriginARMsMetaBalanceAdapter(n).protocolName(), ProtocolNames.ORIGIN, "OriginARMs");
+        i += _expectName(
+            new YieldBasisMarketsMetaBalanceAdapter(n).protocolName(), ProtocolNames.YIELD_BASIS, "YieldBasisMarkets"
+        );
         i += _expectName(new FluidFTokensMetaBalanceAdapter(n).protocolName(), ProtocolNames.FLUID, "FluidFTokens");
         i += _expectName(
             new FluidVaultsMetaBalanceAdapter(address(new FluidVaultResolverStub()), n).protocolName(),

@@ -675,7 +675,20 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
     /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
     ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The whole
     ///      point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
+    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool live) {
+        // Each artifact JSON is several MB and Solidity never frees memory, so the census outgrew the 1 GiB test gas
+        // limit through memory expansion. Nothing allocated here outlives the call, so rewind the free pointer.
+        uint256 freePtr;
+        assembly ("memory-safe") {
+            freePtr := mload(0x40)
+        }
+        live = _readIsLiveConcreteArtifact(artifactPath);
+        assembly ("memory-safe") {
+            mstore(0x40, freePtr)
+        }
+    }
+
+    function _readIsLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
         string memory json = vm.readFile(artifactPath);
         if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
         if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it

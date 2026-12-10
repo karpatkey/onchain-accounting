@@ -596,25 +596,15 @@ contract ProtocolNameConsistencyTest is Test {
     ///      `forProtocolId` branch and a wrong `_protocolId()`. Without this census the coverage list is a
     ///      hand-maintained snapshot that silently rots.
     ///
-    ///      Counts CONTRACTS, not source files. Each `out/<file>.sol/` directory holds one JSON per contract
-    ///      declared in that file, so counting directories would miss a meta adapter declared as a SECOND contract
-    ///      inside an existing file — exactly the thin-subclass shape `PancakeSwapV2Pools` already uses over
-    ///      `UniswapV2Pools`. Such an adapter would escape both this census and the name test while compiling and
-    ///      deploying perfectly well.
-    ///
-    ///      Counts `out/` rather than `src/`: `fs_permissions` grants read on `out` but not `src`, and adding a
-    ///      permission would mean editing `foundry.toml`, which is off-limits while the library pin is being
-    ///      coordinated across parallel branches. The trade-off is that this is a function of BUILD state, not
-    ///      source state, so it over-counts on a stale artifact from a deleted adapter or on any non-production
-    ///      source (a test mock, a script) whose contract name ends in `MetaBalanceAdapter`. Both are loud
-    ///      failures, never silent passes — hence the message below names them, since the obvious reading of a
-    ///      red census ("register the new adapter") is the wrong fix in those cases. CI always builds fresh.
+    ///      Counts `out/` artifacts because that is the compiler's contract inventory and allows multiple contracts
+    ///      declared in one source file to be counted. A source-tree basename check filters stale artifacts left
+    ///      by the shared build cache without parsing each artifact's JSON.
     function test_metaAdapterCensus() public view {
         uint256 found = _countMetaAdapterContracts("out");
         assertEq(
             found,
             META_ADAPTER_COUNT,
-            "meta-adapter contract count changed: if you added one, add it to test_everyMetaAdapterReportsItsProtocolName and bump META_ADAPTER_COUNT; if you did not, suspect a stale out/ artifact (forge clean) or a non-production contract named *MetaBalanceAdapter"
+            "meta-adapter contract count changed: if you added one, add it to test_everyMetaAdapterReportsItsProtocolName and bump META_ADAPTER_COUNT; if you did not, inspect the shared artifact inventory for a foreign or unexpected *MetaBalanceAdapter contract"
         );
     }
 
@@ -626,13 +616,13 @@ contract ProtocolNameConsistencyTest is Test {
     ///      family that still writes the string by hand, so a new adapter naming a PRODUCT, or naming a protocol
     ///      absent from `ProtocolNames` altogether, fails here until it is asserted above.
     ///
-    ///      Same build-state caveat as the meta census — see `test_metaAdapterCensus` for why `out/` and not `src/`.
+    ///      Same artifact/source filter as the meta census.
     function test_hardcodedAdapterCensus() public view {
         uint256 found = _countHardcodedAdapterContracts("out");
         assertEq(
             found,
             HARDCODED_ADAPTER_COUNT,
-            "plain/assisted adapter contract count changed: if you added one, add it to test_hardcodedAdapters_matchCanonicalNames and bump HARDCODED_ADAPTER_COUNT; if you did not, suspect a stale out/ artifact (forge clean) or a non-production contract named *BalanceAdapter"
+            "plain/assisted adapter contract count changed: if you added one, add it to test_hardcodedAdapters_matchCanonicalNames and bump HARDCODED_ADAPTER_COUNT; if you did not, inspect the shared artifact inventory for a foreign or unexpected *BalanceAdapter contract"
         );
     }
 
@@ -650,88 +640,76 @@ contract ProtocolNameConsistencyTest is Test {
         return ProtocolNames.forProtocolId(protocolId);
     }
 
-    /// @dev Counts concrete meta-adapter CONTRACT artifacts, excluding the abstract base and the interface. Walks
-    ///      one level into each `out/<file>.sol/` directory so a contract declared alongside another in the same
-    ///      file is counted too; `vm.readDir` is non-recursive, and every artifact sits exactly one level down.
+    /// @dev Counts concrete meta-adapter contracts from matching `out/<file>.sol/` directories, filtering stale
+    ///      artifacts by checking their source-file basenames against the current `src/` tree. It deliberately
+    ///      avoids parsing each artifact's JSON, which is prohibitively expensive with the shared build cache.
     function _countMetaAdapterContracts(string memory relDir) internal view returns (uint256 count) {
         Vm.DirEntry[] memory dirs = vm.readDir(string.concat(vm.projectRoot(), "/", relDir));
+        Vm.DirEntry[] memory sources = vm.readDir(string.concat(vm.projectRoot(), "/src"), 8);
         for (uint256 i = 0; i < dirs.length; i++) {
-            // Filter on the DIRECTORY name, not just the artifact name: `out/` has one directory per *source file*,
-            // including test files, and mocks named `*BalanceAdapter` live inside `out/<something>.t.sol/`. A
-            // production adapter always occupies a file named after itself, so requiring the directory to match too
-            // excludes test/mock artifacts while still descending into the adapter's own file.
             if (!_endsWith(dirs[i].path, "MetaBalanceAdapter.sol")) continue;
+            if (!_hasSourceFile(sources, dirs[i].path)) continue;
             Vm.DirEntry[] memory artifacts = vm.readDir(dirs[i].path);
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue;
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (_endsWith(artifacts[j].path, "/MetaBalanceAdapter.json")) continue;
+                if (_endsWith(artifacts[j].path, "/IMetaBalanceAdapter.json")) continue;
                 count++;
             }
         }
     }
 
-    /// @dev Counts concrete plain + assisted adapter CONTRACT artifacts — everything whose name ends in
-    ///      `BalanceAdapter` but NOT in `MetaBalanceAdapter` — excluding the three interfaces (`IBalanceAdapter`,
-    ///      `IAssistedBalanceAdapter`, `IAttestedBalanceAdapter`). `AssistedCoordCache` is naturally excluded by the
-    ///      name rule, as is the `MetaBalanceAdapter` base.
+    /// @dev Counts concrete plain + assisted adapter contracts, excluding meta adapters, interfaces, and abstract
+    ///      bases. Source-file matching filters artifacts left by another branch's shared build cache.
     function _countHardcodedAdapterContracts(string memory relDir) internal view returns (uint256 count) {
         Vm.DirEntry[] memory dirs = vm.readDir(string.concat(vm.projectRoot(), "/", relDir));
+        Vm.DirEntry[] memory sources = vm.readDir(string.concat(vm.projectRoot(), "/src"), 8);
         for (uint256 i = 0; i < dirs.length; i++) {
-            // Same directory-name filter as the meta census, and load-bearing here rather than merely tidy: this
-            // family's suffix (`BalanceAdapter`) is shared by numerous test mocks (`Mock_ManyLegsBalanceAdapter`
-            // and friends), so counting artifacts across all of `out/` over-counts by however many mocks exist.
             if (!_endsWith(dirs[i].path, "BalanceAdapter.sol")) continue;
-            if (_endsWith(dirs[i].path, "MetaBalanceAdapter.sol")) continue; // the meta family, counted above
+            if (_endsWith(dirs[i].path, "MetaBalanceAdapter.sol")) continue;
+            if (!_hasSourceFile(sources, dirs[i].path)) continue;
             Vm.DirEntry[] memory artifacts = vm.readDir(dirs[i].path);
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "BalanceAdapter.json")) continue;
-                if (_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue; // the meta family
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue;
+                if (_endsWith(artifacts[j].path, "/BalanceAdapter.json")) continue;
+                if (_endsWith(artifacts[j].path, "/AssistedBalanceAdapter.json")) continue;
+                if (_endsWith(artifacts[j].path, "/IBalanceAdapter.json")) continue;
+                if (_endsWith(artifacts[j].path, "/IAssistedBalanceAdapter.json")) continue;
+                if (_endsWith(artifacts[j].path, "/IAttestedBalanceAdapter.json")) continue;
                 count++;
             }
         }
     }
 
-    /// @dev True when `artifactPath` is a CONCRETE contract that is still part of the tree. Two independent
-    ///      checks, because the census has two distinct ways of over-counting and neither subsumes the other.
-    /// @dev **1. Kind, not spelling.** Interfaces and abstract contracts have no creation bytecode, so an empty
-    ///      `bytecode.object` identifies them by what they ARE. This replaces the hand-maintained
-    ///      `/IBalanceAdapter.json` / `/IAssistedBalanceAdapter.json` / `/IMetaBalanceAdapter.json` /
-    ///      `/MetaBalanceAdapter.json` exclusions, which were a filename rule: every future interface, marker
-    ///      interface or abstract base is handled without editing this list, and a stale artifact of a DELETED
-    ///      interface or base — which no such list could name in advance — is handled too.
-    /// @dev **2. The source must still exist.** The artifact records the file it was compiled from, and a stale
-    ///      artifact's file is gone. This is the case that actually broke `main`: the artifact directory `out/` is
-    ///      restored in CI from a cache keyed on the repository alone, with no tree or lockfile component, so it
-    ///      accumulates artifacts of adapters deleted long ago and `forge build` never prunes them. Every deleted
-    ///      `*BalanceAdapter.sol` in this repo's history is a latent +1 on a census that only reads `out/`.
-    /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
-    ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The
-    ///      whole point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
-        string memory json = vm.readFile(artifactPath);
-        if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
-        if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it
-        string memory sourcePath = vm.parseJsonString(json, ".ast.absolutePath");
-        // `vm.exists` REVERTS — it does not return false — on a path outside `fs_permissions`, and
-        // only `src`, `script`, `lib`, `out`, `safe-transactions` and `test/integration` are
-        // granted. The premise of this filter is an `out/` carrying artifacts from arbitrary other
-        // branches, so a branch with a matching source under, say, `test/mocks/` would blow up the
-        // census with an fs-permission revert instead of its own message. A production adapter
-        // always lives under `src/`, so anything else is foreign by construction: filter it rather
-        // than probing the filesystem for it.
-        if (!_startsWith(sourcePath, "src/")) return false;
-        return vm.exists(string.concat(vm.projectRoot(), "/", sourcePath));
+    function _hasSourceFile(Vm.DirEntry[] memory sources, string memory artifactDirectory)
+        internal
+        pure
+        returns (bool)
+    {
+        for (uint256 i = 0; i < sources.length; i++) {
+            if (!sources[i].isDir && _sameBasename(sources[i].path, artifactDirectory)) return true;
+        }
+        return false;
     }
 
-    function _startsWith(string memory value, string memory prefix) internal pure returns (bool) {
-        bytes memory v = bytes(value);
-        bytes memory pfx = bytes(prefix);
-        if (v.length < pfx.length) return false;
-        for (uint256 i = 0; i < pfx.length; i++) {
-            if (v[i] != pfx[i]) return false;
+    function _sameBasename(string memory a, string memory b) internal pure returns (bool) {
+        bytes memory aa = bytes(a);
+        bytes memory bb = bytes(b);
+        uint256 aStart = _basenameStart(aa);
+        uint256 bStart = _basenameStart(bb);
+        if (aa.length - aStart != bb.length - bStart) return false;
+        for (uint256 i = 0; i < aa.length - aStart; i++) {
+            if (aa[aStart + i] != bb[bStart + i]) return false;
         }
         return true;
+    }
+
+    function _basenameStart(bytes memory value) internal pure returns (uint256) {
+        for (uint256 i = value.length; i > 0; i--) {
+            if (value[i - 1] == bytes1("/")) return i;
+        }
+        return 0;
     }
 
     function _endsWith(string memory value, string memory suffix) internal pure returns (bool) {

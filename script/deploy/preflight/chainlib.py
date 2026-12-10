@@ -80,6 +80,7 @@ PUBLIC_FALLBACK_RPC = {
     143: "https://rpc.monad.xyz",
     196: "https://rpc.xlayer.tech",
     204: "https://opbnb-mainnet-rpc.bnbchain.org",
+    5042: "https://rpc.mainnet.arc.io",
 }
 
 
@@ -470,10 +471,10 @@ def fork_rpc_spec(chain_id: int, allow_public_fallback: bool = True) -> tuple[st
     if chain_id in PUBLIC_FALLBACK_RPC:
         # The fallback is a public endpoint for the SAME chain, so it never violates the "never
         # another chain's endpoint" rule — but it does let a caller proceed in a credential state
-        # where the DEPLOY would fail. It is on by default because the five chains that reach here
-        # (143, 196, 204, 43111, 16661) have a credential-gated config rpc and no CHAIN_URL_ENV var set (143/196/204's
-        # are normally unset; 43111/16661 have none), so without it they cannot be rehearsed at all; and the caller
-        # announces it loudly.
+        # where the DEPLOY would fail. It is on by default because the six chains that reach here
+        # (143, 196, 204, 5042, 43111, 16661) have a credential-gated config rpc and no CHAIN_URL_ENV var set
+        # (143/196/204's are normally unset; 5042/43111/16661 have none), so without it they cannot be rehearsed at
+        # all; and the caller announces it loudly.
         # `allow_public_fallback=False` gives the strict behaviour to anyone who wants a missing
         # credential to be fatal rather than degraded.
         if allow_public_fallback:
@@ -673,6 +674,11 @@ CANONICAL_KEYS = {
 # un-redeployed feed can never pass. Both properties were verified by running the enumeration.
 # Its bytecode verdict is still reported, but a STALE one never fails the drift gate: a retired feed is an
 # older generation by definition (`bytecode_audit.evaluate_drift`, RETIRED_SECTION).
+# `retiredAssistedAdapters` (ADR 0030 redeploy) is deliberately NOT here, unlike `retiredCustomPriceFeeds`: those
+# contracts run SUPERSEDED code by design (the ADR 0030 change is the reason they were replaced), so every one would
+# read STALE forever, and after the NAV swap their old Assistants point at unregistered adapters (ORPHAN) forever too.
+# Auditing them would only add permanent noise to the drift gate. The section stays visible to
+# `published_addresses_guard.RETIRED_MAPS`, so a retired address still cannot be published as current.
 NESTED_KEYS = ("balanceAdapters", "customPriceFeeds", "retiredCustomPriceFeeds", "bridgeAdapters")
 
 

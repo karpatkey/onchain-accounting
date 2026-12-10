@@ -4,7 +4,7 @@
 `StakeWiseV3ExitQueueAssistedBalanceAdapter` (`src/balances/AssistedBalanceAdapters/StakeWiseV3ExitQueueAssistedBalanceAdapter.sol`). Reports the in-flight assets owed to an account in StakeWise V3's exit queue (`enterExitQueue(shares, receiver)` moves vault shares into the queue and returns a `positionTicket`; the queued value is claimable once validator exits complete).
 
 ### Inheritance + per-chain scope (Phase 0)
-- Extends the shared `AssistedCoordCache` base (permissionless, `msg.sender`-keyed `submit`/`remove` — no roles, no `AccessControl`) and implements `IPositionDescribable` — a member of the **assisted balance-adapter family** (**ADR 0015**), the documented mutable-cache exception, fed on-chain by a delegatecall `BalanceAdapterAssistant` (**ADR 0018**; sibling of `EtherFiWithdrawalQueueAssistedBalanceAdapter` and `NexusMutualStakingPoolsAssistedBalanceAdapter`). The mutability is a per-account `(vault, positionTicket, timestamp)` coordinate cache only; identity + all addresses are immutable.
+- Extends the shared `AssistedCoordCache` base (owner `submit`/`remove` are `msg.sender`-keyed; since ADR 0030 it also carries `AccessControl` for the keeper `submitFor`) and implements `IPositionDescribable` — a member of the **assisted balance-adapter family** (**ADR 0015**), the documented mutable-cache exception, fed on-chain by a delegatecall `BalanceAdapterAssistant` (**ADR 0018**; sibling of `EtherFiWithdrawalQueueAssistedBalanceAdapter` and `NexusMutualStakingPoolsAssistedBalanceAdapter`). The mutability is a per-account `(vault, positionTicket, timestamp)` coordinate cache only; identity + all addresses are immutable.
 - **This evidence pack covers the mainnet (1) deployment.** Every StakeWise V3 vault on mainnet settles in ETH, so that deployment's single `UNDERLYING_TOKEN` (native-ETH sentinel) is correct. Do not deploy against this underlying on a chain with a non-ETH staking asset (e.g. GNO on Gnosis) — and note that advice was followed: **the adapter is also enabled on Gnosis (100)**, as a separate deployment with a GNO `underlyingToken` and `receiptSymbol: osGNO` (`contracts-deployment-config/balance-adapters/100.json`, address recorded in `deployments/100.json`). So the adapter is no longer mainnet-only, even though the coverage below is.
 
 ### Math branches (`_owedForPosition`)
@@ -73,6 +73,10 @@ Up to two native-ETH legs per cached exit position (claimable + locked, gated on
 - **Debank:** does not surface StakeWise exit-queue positions — this adapter is net-new coverage beyond the Debank baseline.
 
 ## 9. Wiring the live dev-anvil dashboard
+> **Outdated (2026-11):** this section used the ADR 0014-era `deploy-*`/`submit-*` dev scripts, which targeted the
+> agent-fed adapters (`submitTokenIds`/`submitPositions`, since removed) and were deleted with them. Kept as a record
+> of the original verification; current adapters are fed through the ADR 0030 Assistants or the keeper (`submitFor`).
+
 StakeWise has real holders, so no seeding — the submit helper plays the agent. The exact ENS position only renders while open, so pin the anvil fork in its open window (~block 25,378,000–25,382,000), or pass a currently-open tuple.
 ```bash
 bash script/development/anvil/start-forks.sh 1

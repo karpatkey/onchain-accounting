@@ -74,6 +74,7 @@ CLEAR_TOP = [
     "NexusMutualStakingPoolsAssistant",
     "EtherFiWithdrawalQueueAssistant",
     "StakeWiseV3ExitQueueAssistant",
+    "OriginARMWithdrawalQueueAssistant",
 ]
 # Keys to CREATE (blank) when the record lacks them. Deliberately NOT all of CLEAR_TOP: for the
 # three `*Assistant` keys, ABSENCE IS A SIGNAL that another tool reads. `deployer_balances.scope()`

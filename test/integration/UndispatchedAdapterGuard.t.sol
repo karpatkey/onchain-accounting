@@ -43,6 +43,7 @@ contract UndispatchedAdapterGuardTest is Test {
         "LidoWithdrawalQueue",
         "MerklRewards",
         "NexusMutualStakingPoolsAssisted",
+        "OriginARMWithdrawalQueueAssisted",
         "StakeWiseV3ExitQueueAssisted"
     ];
 

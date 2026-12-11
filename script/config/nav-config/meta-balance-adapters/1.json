@@ -57,7 +57,10 @@
       "0x37e7484d642d90f14451f1910ba4b7b8e4c3ccdd0ec28f8b2bdb35479e472ba7",
       "0xba761af4134efb0855adfba638945f454f0a704af11fc93439e20c7c5ebab942",
       "0xfb7d54e0ce71efc8fffd3f4e1db0afa9265882da5cc76604b62adfac64501e80",
-      "0xd601632eb1345413cde7418f228513bae6ca7fdc52a00384ea9239c2a9f9a935"
+      "0xd601632eb1345413cde7418f228513bae6ca7fdc52a00384ea9239c2a9f9a935",
+      "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99",
+      "0x7e585a933ffe8443c371b4f8cfeb4430f5f6a14c2f32a898c26662c67a1cb8b8",
+      "0x85252bb8485c99bba46fe149c7dd2aad83672640f53c630890673cf1848ba16e"
     ]
   },
   "GearboxV3MarketsMeta": {
@@ -202,6 +205,22 @@
       "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7"
     ],
     "$instanceComment_yoUsdEdge": "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7 = 'yoUSD Edge' (YoVault behind a TransparentUpgradeable proxy, impl 0xc84a6E01BFF58996540F1ABC22355A9DFE0d78DC; asset USDC, 6 dp). Verified on-chain 2026-11-12: previewRedeem(1e6) = 1,026,445 vs convertToAssets 1,026,456 (feeOnWithdraw 1e13 = 0.001%), pendingRedeemRequest(address) -> (grossAssets, shares)."
+  },
+  "OriginARMsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Origin ARM LP shares (held leg only), identity origin / origin-arms. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x68025A4615407993A680102b08a23A61D11C657C"
+    ],
+    "$instanceComment_armWeth": "0x68025A4615407993A680102b08a23A61D11C657C = Origin 'ARM-WETH' (MultiAssetARM proxy; liquidity asset WETH, 18 dp; base assets stETH, wstETH, eETH, weETH; claimDelay 600s). Not a registered NAV asset, so no double count with the ERC-20 default adapter. Held by the ETH Alpha Fund V2 Portfolio Safe."
+  },
+  "YieldBasisMarketsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Yield Basis LTs, wallet + gauge-staked legs at pricePerShare, identity yield-basis / yield-basis-markets. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa"
+    ],
+    "$instanceComment_ybWeth": "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa = Yield Basis 'yb-WETH' LT (ASSET_TOKEN WETH, 18 dp; gauge = staker() 0xd829456FD63Ada7DE0657714A3A7A26DE403E3D8, ERC-4626 over the LT). Neither the LT nor the gauge is a registered NAV asset. Held by the ETH Alpha Fund V2 Portfolio Safe."
   },
   "PolygonStakingMeta": {
     "enabled": true,

@@ -59,7 +59,7 @@ class Chain:
             if sel != m.SEL_GET_ALL_ADAPTERS:
                 raise AssertionError(sel)
             return addr_array(self.nav_adapters)
-        if sel in m.SEL_CAP:
+        if sel in m.SEL_CAP.values():
             if sel != self.cap_sel:
                 raise c.RpcError("eth_call: {'message': 'execution reverted'}")
             return word(self.cap)
@@ -81,7 +81,7 @@ class Chain:
         return [granted(x.lower()) for x in self.granted[topics["topic1"]]]
 
 
-RECORD = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"FooAssisted": ADAPTER, "BarMeta": A2, "Empty": ""}}
+RECORD = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"EtherFiWithdrawalQueueAssisted": ADAPTER, "BarMeta": A2, "Empty": ""}}
 
 
 def run(chain, accounts=(A1,), expect_submitter=(), record=RECORD):
@@ -149,6 +149,16 @@ class Report(unittest.TestCase):
         sw = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"StakeWiseV3ExitQueueAssisted": ADAPTER}}
         ad = run(Chain(cap_sel="f7b24e08", cap=256), record=sw)["adapters"][0]
         self.assertEqual(ad["keeperLimit"], 224)
+
+    def test_origin_arm_cap_getter(self):
+        """The Origin ARM queue adapter's cap is MAX_REQUEST_IDS(); reading MAX_TOKEN_IDS() on it reverts."""
+        rec = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"OriginARMWithdrawalQueueAssisted": ADAPTER}}
+        ad = run(Chain(cap_sel="0c04b24d", cap=256), record=rec)["adapters"][0]
+        self.assertEqual((ad["cap"], ad["keeperLimit"]), (256, 224))
+
+    def test_unknown_assisted_family_names_itself(self):
+        with self.assertRaisesRegex(m.MonitorError, "FooAssisted"):
+            m.read_cap(Chain().call, ADAPTER, "FooAssisted")
 
     def test_registered_on_nav(self):
         self.assertTrue(run(Chain(nav_adapters=[ADAPTER]))["adapters"][0]["registeredOnNav"])
@@ -221,7 +231,7 @@ class Misc(unittest.TestCase):
         self.assertEqual(m.verdict([run(Chain()), failed]), 2)
 
     def test_one_adapter_failure_keeps_siblings_alert(self):
-        rec = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"AAssisted": ADAPTER, "BAssisted": A2}}
+        rec = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"EtherFiWithdrawalQueueAssisted": ADAPTER, "NexusMutualStakingPoolsAssisted": A2}}
         chain = Chain(used={A1: 224})
         base = chain.call
         def call(to, data):

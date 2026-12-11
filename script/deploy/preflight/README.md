@@ -188,7 +188,7 @@ A chunk is all-or-nothing, so keep `--chunk` small and re-run right before sendi
 
 Read-only free-slot and role monitor, required before any `SUBMITTER_ROLE` grant (ADR 0030 Rollout step 1, S13). For each
 chain (default 1 and 100) and each `*Assisted` adapter in `deployments/<chainId>.json` `balanceAdapters` it reads the
-per-account cap (`MAX_TOKEN_IDS()` / `MAX_POSITIONS()`) and `OWNER_RESERVE()` from the contract, and per `--accounts`
+per-account cap (`MAX_TOKEN_IDS()`, `MAX_POSITIONS()` or `MAX_REQUEST_IDS()`, by record key; an unknown key is an error) and `OWNER_RESERVE()` from the contract, and per `--accounts`
 account compares `coordsOf(account).length` with the keeper limit (cap − `OWNER_RESERVE`, 224 today): **WARN** at ≥ 80 %
 of it, **ALERT** at ≥ it (the keeper path is closed and the owner has only what is left of its reserve — recovery is
 `evict`). It also lists every `SUBMITTER_ROLE` and `DEFAULT_ADMIN_ROLE` holder (`RoleGranted` logs plus a direct probe of every expected holder, each confirmed with `hasRole`; an unexpected

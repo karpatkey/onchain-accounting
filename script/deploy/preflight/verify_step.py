@@ -66,13 +66,14 @@ IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
 DEFAULT_ADMIN_ROLE = bytes(32)
 MANAGER_ROLE = keccak(text="MANAGER")
 
-# The three assisted adapters and their paired assistants. `04._deployAssistantsIfEnabled`
+# The assisted adapters and their paired assistants. `04._deployAssistantsIfEnabled`
 # (grep `Assistant(` in 04_DeployBalanceAdapters.s.sol) deploys an assistant iff its adapter's address is in
 # the record, so the expectation is record-driven, not config-driven.
 ASSISTED_PAIRS = [
     ("EtherFiWithdrawalQueueAssisted", "EtherFiWithdrawalQueueAssistant"),
     ("NexusMutualStakingPoolsAssisted", "NexusMutualStakingPoolsAssistant"),
     ("StakeWiseV3ExitQueueAssisted", "StakeWiseV3ExitQueueAssistant"),
+    ("OriginARMWithdrawalQueueAssisted", "OriginARMWithdrawalQueueAssistant"),
 ]
 
 LIB_KEYS = {"PriceFeedLib": "PRICE_FEED_LIB", "NavRegistryLib": "NAV_REGISTRY_LIB"}

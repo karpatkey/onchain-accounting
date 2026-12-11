@@ -102,6 +102,15 @@
       "positionId": "0x3a0008a588772446f6e656133C2D5029CC4FC20E"
     }
   },
+  "OriginARMWithdrawalQueueAssisted": {
+    "enabled": true,
+    "$comment": "Origin ARM redeem-request assisted adapter (ADR 0015/0018/0030) for ONE immutable ARM (ARM-WETH). Caches request ids only, never amounts; values each live as min(request.assets, convertToAssets(withdrawalRequestShares(id))), exactly what claimRedeem pays, and re-checks withdrawer == account and !claimed on every read. isLocked until claimTimestamp has passed and queued <= claimable(). Fed by the owner Safe through OriginARMWithdrawalQueueAssistant (msg.sender-keyed submit/remove) and, for requests not opened through it, by a SUBMITTER_ROLE keeper.",
+    "constructor": {
+      "arm": "0x68025A4615407993A680102b08a23A61D11C657C",
+      "underlyingToken": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+      "positionId": "0x68025A4615407993A680102b08a23A61D11C657C"
+    }
+  },
   "MerklRewards": {
     "enabled": true,
     "constructor": {

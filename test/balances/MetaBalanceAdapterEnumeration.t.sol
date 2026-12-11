@@ -91,6 +91,10 @@ import {
     SymbioticVaultsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/SymbioticVaultsMetaBalanceAdapter.sol";
 import {YoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/YoVaultsMetaBalanceAdapter.sol";
+import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/OriginARMsMetaBalanceAdapter.sol";
+import {
+    YieldBasisMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 import {FluidFTokensMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidFTokensMetaBalanceAdapter.sol";
 import {FluidVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidVaultsMetaBalanceAdapter.sol";
 import {
@@ -497,7 +501,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 
     /// @dev Pinned so adding an adapter fails `test_metaAdapterEnumerationCensus` until the author also adds it to
     ///      `test_everyMetaAdapter_advertisesItsCoordinateUnlessItDeclaresOtherwise`.
-    uint256 internal constant META_ADAPTER_COUNT = 42;
+    uint256 internal constant META_ADAPTER_COUNT = 44;
 
     /// @dev A coordinate with dirty high bits, for the two adapters whose instance is a raw `bytes32` rather than
     ///      an address. Deliberately un-address-like: it proves those adapters really do override
@@ -569,6 +573,8 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         i += _assertAdvertisesCoordinate(new EulerVaultsMetaBalanceAdapter(n), "EulerVaults");
         i += _assertAdvertisesCoordinate(new SymbioticVaultsMetaBalanceAdapter(n), "SymbioticVaults");
         i += _assertAdvertisesCoordinate(new YoVaultsMetaBalanceAdapter(n), "YoVaults");
+        i += _assertAdvertisesCoordinate(new OriginARMsMetaBalanceAdapter(n), "OriginARMs");
+        i += _assertAdvertisesCoordinate(new YieldBasisMarketsMetaBalanceAdapter(n), "YieldBasisMarkets");
         i += _assertAdvertisesCoordinate(new FluidFTokensMetaBalanceAdapter(n), "FluidFTokens");
         i += _assertAdvertisesCoordinate(
             new FluidVaultsMetaBalanceAdapter(address(new FluidVaultResolverStub()), n), "FluidVaults"
@@ -669,7 +675,20 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
     /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
     ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The whole
     ///      point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
+    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool live) {
+        // Each artifact JSON is several MB and Solidity never frees memory, so the census outgrew the 1 GiB test gas
+        // limit through memory expansion. Nothing allocated here outlives the call, so rewind the free pointer.
+        uint256 freePtr;
+        assembly ("memory-safe") {
+            freePtr := mload(0x40)
+        }
+        live = _readIsLiveConcreteArtifact(artifactPath);
+        assembly ("memory-safe") {
+            mstore(0x40, freePtr)
+        }
+    }
+
+    function _readIsLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
         string memory json = vm.readFile(artifactPath);
         if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
         if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it

@@ -60,8 +60,10 @@
       "0xba761af4134efb0855adfba638945f454f0a704af11fc93439e20c7c5ebab942",
       "0xfb7d54e0ce71efc8fffd3f4e1db0afa9265882da5cc76604b62adfac64501e80",
       "0xd601632eb1345413cde7418f228513bae6ca7fdc52a00384ea9239c2a9f9a935",
+      "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99",
       "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877"
     ],
+    "$instanceComment_wbtcUsdt86": "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99 = Morpho market WBTC (collateral 0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599) / USDT (loan 0xdAC17F958D2ee523a2206206994597C13D831ec7), LLTV 86%, oracle 0x008bF4B1cDA0cc9f0e882E0697f036667652E1ef, IRM 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC. CONFIG SYNC ONLY: it is already in the live NAV's MorphoMarketsMeta instance set (position 15, added on-chain outside this file), read on-chain via getMetaInstances at block 26,630,966. Backup borrow venue of the WBTC Carry fund Safe 0x0295E5d0530C23E560CdbFc097C488a0A0D7752D (MANAGER in client-configs wbtc-carry-fund); no position at that block. Without this entry a future 06_Configure reconcile would removeMetaInstances it, and a later borrow there would show the USDT but not the debt.",
     "$instanceComment_xautUsdt77": "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877 = Morpho market XAUt (collateral 0x68749665FF8D2d112Fa859AA293F07A622782F38) / USDT (loan 0xdAC17F958D2ee523a2206206994597C13D831ec7), LLTV 77%, oracle 0xc7d1FE3fBe90e8f755250CA3Ce4d2aE50873d9dc, IRM 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC. The most liquid XAUt/USDT market on Ethereum (about $2.8M supplied, 83% utilisation per the Morpho API on 2026-12-14; idToMarketParams and market() confirmed on-chain at that date, supply 2.8375e12 USDT units). Both tokens are registered NAV assets, so the adapter emits an XAUt Collateral leg and a USDT debt leg. For the XAUt Carry (original) fund Safe 0x67269455871526A052cA89329218a41e810Ecc15. Config leads the chain: carried by the same Security Council timelock batch as the KPK USDT Yield vault."
   },
   "GearboxV3MarketsMeta": {

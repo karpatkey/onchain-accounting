@@ -506,6 +506,15 @@ def fork_rpc(chain_id: int) -> tuple[str | None, str]:
     return (_materialise_spec(spec) if spec else None), note
 
 
+_URL_RE = re.compile(r"(?:https?|wss?)://\S+|with url: \S+|/v[0-9]/[A-Za-z0-9_-]+|host='[^']*'|'[\w.-]+\.[a-z]{2,}(?:/\S*)?'")
+
+
+def scrub(e) -> str:
+    """Text with any URL, API-key path or host removed: transport errors from `requests` embed the full RPC URL, key
+    included, and these messages are printed and pasted into reviews."""
+    return _URL_RE.sub("<rpc>", str(e))
+
+
 class RpcError(RuntimeError):
     pass
 
@@ -579,7 +588,7 @@ def rpc(url: str, method: str, params: list, retries: int = 4, timeout: int = 60
         except Exception as e:  # transport / json / rate limit
             last = e
             time.sleep(1.5 * (attempt + 1))
-    raise RpcError(f"{method} failed after {retries} attempts: {last}")
+    raise RpcError(f"{method} failed after {retries} attempts: {scrub(last)}")
 
 
 def eth_call(url: str, to: str, data: str, block: str = "latest") -> str:
@@ -614,7 +623,7 @@ def rpc_batch(url: str, calls: list[tuple[str, list]], chunk: int = 40,
                 time.sleep(2.0 * (attempt + 1))
         if body is None:
             for i in range(len(window)):
-                out[base + i] = RpcError(f"batch failed: {last}")
+                out[base + i] = RpcError(f"batch failed: {scrub(last)}")
             continue
         by_id = {item.get("id"): item for item in body}
         for i, (m, _p) in enumerate(window):

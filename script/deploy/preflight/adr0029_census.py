@@ -43,7 +43,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -67,13 +66,10 @@ SEL_SEQUENCER_FEED = "0x35834599"  # chainlinkL2SequencerUptimeFeed()
 SEL_NAV = "0x52fd856b"  # NAV()
 
 
-_URL_RE = re.compile(r"(?:https?|wss?)://\S+|with url: \S+|/v[0-9]/[A-Za-z0-9_-]+|host='[^']*'|'[\w.-]+\.[a-z]{2,}(?:/\S*)?'")
-
-
 def _safe(e: Exception, n: int = 160) -> str:
     """An exception's text with any URL, API-key path or host removed: transport errors from `requests` embed the
     full RPC URL, and these messages are printed and pasted into reviews."""
-    return _URL_RE.sub("<rpc>", str(e))[:n]
+    return c.scrub(e)[:n]
 
 
 class CensusError(Exception):

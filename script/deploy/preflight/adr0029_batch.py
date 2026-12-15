@@ -249,23 +249,27 @@ def governance_transactions(chain: int, reader, proxy: str = ac.NAV_PROXY,
     if not raw or len(raw) < 66:
         raise BatchError(f"chain {chain}: getMinDelay on {tl} returned {raw!r} — no timelock there?")
     current = int(raw, 16)
-    if current != delay:
-        if current != 0:
-            raise BatchError(f"chain {chain}: timelock delay is {current}, not 0 — the same-transaction "
-                             "schedule+execute of updateDelay only works at 0; refusing")
+    if current not in (0, delay):
+        raise BatchError(f"chain {chain}: timelock delay is {current}, not 0 — the same-transaction "
+                         "schedule+execute of updateDelay only works at 0; refusing")
+    renounce = [(role, name) for role, name in ((ROLE_MANAGER, "MANAGER"), (ROLE_DEFAULT_ADMIN, "DEFAULT_ADMIN_ROLE"))
+                if _has_role(reader, proxy, role, council)]
+    # Checked for the renounces too, not only for updateDelay: once the Council drops its direct roles, the timelock is
+    # the only path to the NAV, so someone must be able to propose and execute on it.
+    if current != delay or renounce:
         if not _has_role(reader, tl, ROLE_TL_PROPOSER, council):
             raise BatchError(f"chain {chain}: the Council is not a proposer on the timelock — refusing")
         if not (_has_role(reader, tl, ROLE_TL_EXECUTOR, "0x" + "00" * 20)
                 or _has_role(reader, tl, ROLE_TL_EXECUTOR, council)):
             raise BatchError(f"chain {chain}: neither open execution nor the Council can execute — refusing")
+    if current != delay:
         data = enc_update_delay(delay)
         txs.append({"to": tl, "value": "0", "operation": 0, "data": enc_tl_schedule(tl, data, UPDATE_DELAY_SALT, 0)})
         txs.append({"to": tl, "value": "0", "operation": 0, "data": enc_tl_execute(tl, data, UPDATE_DELAY_SALT)})
         notes.append(f"timelock updateDelay({delay}) scheduled+executed")
-    for role, name in ((ROLE_MANAGER, "MANAGER"), (ROLE_DEFAULT_ADMIN, "DEFAULT_ADMIN_ROLE")):
-        if _has_role(reader, proxy, role, council):
-            txs.append({"to": proxy, "value": "0", "operation": 0, "data": enc_renounce_role(role, council)})
-            notes.append(f"Council renounces {name}")
+    for role, name in renounce:
+        txs.append({"to": proxy, "value": "0", "operation": 0, "data": enc_renounce_role(role, council)})
+        notes.append(f"Council renounces {name}")
     return txs, notes
 
 

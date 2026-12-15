@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -209,6 +210,30 @@ class Wrap(unittest.TestCase):
             self.assertEqual(d["meta"]["checksum"], ab.checksum(d["transactions"]))
             self.assertEqual(len(d["transactions"]), 1)
 
+
+class RpcKeyNeverPrinted(unittest.TestCase):
+    """A transport failure during the live reads must not print the RPC URL: it carries the API key."""
+    KEY = "SECRETkey123"
+
+    def setUp(self):
+        self.url = f"https://eth-mainnet.g.alchemy.com/v2/{self.KEY}"
+        self.err = ab.c.requests.exceptions.ConnectionError(
+            f"HTTPSConnectionPool(host='eth-mainnet.g.alchemy.com', port=443): Max retries exceeded with url: "
+            f"/v2/{self.KEY} (Caused by NameResolutionError(\"Failed to resolve 'eth-mainnet.g.alchemy.com'\"))")
+
+    def check(self, text):
+        self.assertIn("failed", text)
+        self.assertNotIn(self.KEY, text)
+        self.assertNotIn("alchemy", text)
+
+    def test_single_and_batch_transport_errors_are_scrubbed(self):
+        with mock.patch.object(ab.c.requests, "post", side_effect=self.err), mock.patch.object(ab.c.time, "sleep"):
+            with self.assertRaises(ab.c.RpcError) as single:
+                ab.c.rpc(self.url, "eth_call", [])
+            batch = ab.c.rpc_batch(self.url, [("eth_call", [])])
+        self.check(str(single.exception))
+        self.assertIsInstance(batch[0], ab.c.RpcError)
+        self.check(str(batch[0]))
 
 if __name__ == "__main__":
     unittest.main()

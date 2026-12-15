@@ -396,6 +396,20 @@ class Governance(unittest.TestCase):
         with self.assertRaises(ab.BatchError):
             ab.governance_transactions(1, self.reader(roles=roles), proxy=self.NAV)
 
+    def test_refuses_to_renounce_without_a_proposer_or_executor_when_the_delay_is_already_set(self):
+        zero = "0x" + "00" * 20
+        for role in (ab.ROLE_MANAGER, ab.ROLE_DEFAULT_ADMIN):
+            full = {(self.NAV, ab.ROLE_DEFAULT_ADMIN, self.TL), (self.NAV, ab.ROLE_MANAGER, self.TL),
+                    (self.TL, ab.ROLE_DEFAULT_ADMIN, self.TL), (self.TL, ab.ROLE_TL_PROPOSER, self.COUNCIL),
+                    (self.TL, ab.ROLE_TL_EXECUTOR, zero), (self.NAV, role, self.COUNCIL)}
+            txs, _ = ab.governance_transactions(
+                1, self.reader(delay=ab.TIMELOCK_DELAY_S, roles=full), proxy=self.NAV)
+            self.assertEqual([t["data"] for t in txs], [ab.enc_renounce_role(role, self.COUNCIL)])
+            for missing in ((self.TL, ab.ROLE_TL_PROPOSER, self.COUNCIL), (self.TL, ab.ROLE_TL_EXECUTOR, zero)):
+                with self.assertRaises(ab.BatchError, msg=str((role, missing))):
+                    ab.governance_transactions(
+                        1, self.reader(delay=ab.TIMELOCK_DELAY_S, roles=full - {missing}), proxy=self.NAV)
+
     def test_refuses_a_nonzero_delay_that_is_not_the_target(self):
         with self.assertRaises(ab.BatchError):
             ab.governance_transactions(1, self.reader(delay=60), proxy=self.NAV)

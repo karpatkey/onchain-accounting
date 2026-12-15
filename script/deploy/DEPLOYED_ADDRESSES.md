@@ -101,10 +101,10 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. The address is a pure function
+Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2; the assisted `OriginARMWithdrawalQueueAssisted`, which is plain CREATE, is likewise unregistered). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
-wallet-yield adapters (added 2026-09-29 by PR #338) are NAV-only too, and are confirmed identical across every chain
+wallet-yield adapters (added 2026-09-29 by PR #338; Renzo's has since been removed from the NAV and is no longer listed) are NAV-only too, and are confirmed identical across every chain
 that deploys them by `published_addresses_guard.py` against the records.
 
 **Every other balance adapter and all custom price feeds remain plain CREATE, and correctly so:** their

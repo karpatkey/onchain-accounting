@@ -107,7 +107,7 @@ contract OriginARMsMetaBalanceAdapterTest is Test {
     }
 
     function test_zeroAccount_zero() public {
-        arm.mint(address(0xdead), 1e18);
+        arm.mint(address(0), 1e18);
         assertEq(adapter.heldValue(address(arm), address(0)), 0);
     }
 

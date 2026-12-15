@@ -213,6 +213,7 @@ contract YieldBasisMarketsMetaBalanceAdapterTest is Test {
 
     function test_zeroAccount_zero() public {
         lt.setBalance(address(0), 1e18);
+        gauge.setBalance(address(0), 1e18);
         assertEq(adapter.walletValue(address(lt), address(0)), 0);
         assertEq(adapter.stakedValue(address(lt), address(0)), 0);
     }

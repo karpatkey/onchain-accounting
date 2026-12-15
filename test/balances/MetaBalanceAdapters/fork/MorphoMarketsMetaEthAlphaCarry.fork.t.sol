@@ -35,7 +35,7 @@ interface IMetaInstancesReader {
         returns (INAVCalculator.PositionBalance[] memory);
 }
 
-/// @notice Mainnet fork: the two Morpho Blue markets ETH Alpha Fund V2's carry trade manager may borrow on
+/// @notice Mainnet fork: the two Morpho markets ETH Alpha Fund V2's carry trade manager may borrow on
 ///         (wstETH/USDC 86% and weETH/USDC 86%), added to the LIVE MorphoMarketsMeta instance set through the
 ///         timelock. Asserts the configured ids are the markets they claim to be, that a real borrow is reported
 ///         as collateral plus a USDC debt leg, and that the borrower's NAV stays flat across the borrow once

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity ^0.8.0;
+pragma solidity ^0.8;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.sol";
@@ -64,7 +64,8 @@ contract ArmForkSafe {
 ///         exactly the request leg, and, with the adapters registered on the live NAV the way the TimelockController
 ///         would, that the holder's NAV in WETH does not move across deposit, request and claim (no double count).
 contract OriginARMWithdrawalQueueForkTest is BalanceAdapterTestBase {
-    uint256 internal constant FORK_BLOCK = 26_599_500;
+    /// @dev After the ARM's latest implementation upgrade (block 26,628,820).
+    uint256 internal constant FORK_BLOCK = 26_631_500;
 
     address internal constant ARM = 0x68025A4615407993A680102b08a23A61D11C657C;
     address internal constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
@@ -308,6 +309,60 @@ contract OriginARMWithdrawalQueueForkTest is BalanceAdapterTestBase {
         vm.prank(keeper);
         vm.expectRevert(abi.encodeWithSelector(CoordinateNotOwned.selector, address(safe), otherId));
         queue.submitFor(address(safe), abi.encode(otherId));
+    }
+
+    // ---- gas ----
+
+    /// @notice A non-holder's held leg is a `balanceOf` read, not a `previewRedeem` walk of `totalAssets` (~0.4M).
+    function test_fork_heldValue_nonHolder_isCheap() public {
+        address nobody = makeAddr("nobody");
+        uint256 g = gasleft();
+        uint256 v = meta.heldValue(ARM, nobody);
+        uint256 used = g - gasleft();
+        assertEq(v, 0);
+        assertLt(used, 50_000, "non-holder read must skip previewRedeem");
+    }
+
+    /// @notice A full cache of matured requests (the keeper's 32 plus the owner's reserve) is valued in one read under
+    ///         30M gas on the real ARM. Matured is the worst case: each request also reads `claimable()`.
+    function test_fork_readAtCap_staysWithinGas() public {
+        uint256 cap = queue.MAX_REQUEST_IDS();
+        uint256 keeperLimit = cap - queue.OWNER_RESERVE();
+        address keeper = makeAddr("keeper");
+        queue.grantRole(queue.SUBMITTER_ROLE(), keeper);
+        uint256 shares = _deposit(cap * 1 ether);
+        for (uint256 i; i < cap; ++i) {
+            bytes memory ret = safe.exec(ARM, abi.encodeCall(IOriginARMFull.requestRedeem, (shares / cap)));
+            (uint256 id,) = abi.decode(ret, (uint256, uint256));
+            if (i < keeperLimit) {
+                vm.prank(keeper);
+                queue.submitFor(address(safe), abi.encode(id));
+            } else {
+                safe.exec(address(queue), abi.encodeCall(queue.submit, (id)));
+            }
+        }
+        vm.warp(block.timestamp + arm.claimDelay());
+
+        uint256 g = gasleft();
+        INAVCalculator.PositionBalance[] memory legs = queue.getAdapterPositions(address(safe), address(0));
+        uint256 used = g - gasleft();
+        emit log_named_uint("full-cap read gas", used);
+        assertEq(legs.length, cap);
+        assertLt(used, 30_000_000, "full-cap read fits a block");
+    }
+
+    /// @notice A reverting `claimable()` on the real ARM keeps a matured request's value, reported locked.
+    function test_fork_claimableReverts_valueKept_locked() public {
+        uint256 shares = _deposit(10 ether);
+        _requestViaAssistant(shares);
+        vm.warp(block.timestamp + arm.claimDelay());
+        uint256 before = _requested(address(safe));
+        assertApproxEqAbs(before, 10 ether, ROUNDING);
+        vm.mockCallRevert(ARM, abi.encodeWithSignature("claimable()"), "");
+        INAVCalculator.PositionBalance[] memory r = queue.getAdapterPositions(address(safe), address(0));
+        assertEq(r.length, 1);
+        assertEq(r[0].amount, before);
+        assertTrue(r[0].isLocked);
     }
 
     function test_fork_emptyHolder_zero() public {

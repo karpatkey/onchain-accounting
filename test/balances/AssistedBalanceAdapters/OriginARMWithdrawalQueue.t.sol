@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity ^0.8.0;
+pragma solidity ^0.8;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
@@ -109,6 +109,48 @@ contract OriginARMWithdrawalQueueAssistedBalanceAdapterTest is Test {
         assertEq(adapter.requestIdsOf(holder).length, 0);
     }
 
+    /// @notice The ARM operator claims the holder's matured request: it reports nothing and anyone can drop the id.
+    function test_operatorClaim_reportsNothing_removable() public {
+        address operator = makeAddr("operator");
+        arm.setOperator(operator);
+        uint256 id = _request(holder, 1e18);
+        adapter.submit(id);
+        vm.warp(block.timestamp + 600);
+        vm.prank(operator);
+        arm.claimRedeem(id);
+        assertEq(_positions().length, 0);
+        vm.prank(other);
+        adapter.removeFor(holder, abi.encode(id));
+        assertEq(adapter.requestIdsOf(holder).length, 0);
+    }
+
+    /// @notice Cap 64: the keeper fills up to 32, the owner keeps the last 32 (OWNER_RESERVE).
+    function test_cap_keeperAndOwnerLimits() public {
+        uint256 cap = adapter.MAX_REQUEST_IDS();
+        uint256 keeperLimit = cap - adapter.OWNER_RESERVE();
+        assertEq(cap, 64);
+        assertEq(keeperLimit, 32);
+        adapter.grantRole(adapter.SUBMITTER_ROLE(), keeper);
+        for (uint256 i; i < cap; ++i) {
+            uint256 id = _request(holder, 1e18);
+            if (i < keeperLimit) {
+                vm.prank(keeper);
+                adapter.submitFor(holder, abi.encode(id));
+            } else {
+                if (i == keeperLimit) {
+                    vm.prank(keeper);
+                    vm.expectRevert(abi.encodeWithSelector(CoordinateCacheFull.selector, holder, keeperLimit));
+                    adapter.submitFor(holder, abi.encode(id));
+                }
+                adapter.submit(id);
+            }
+        }
+        uint256 extra = _request(holder, 1e18);
+        vm.expectRevert(abi.encodeWithSelector(CoordinateCacheFull.selector, holder, cap));
+        adapter.submit(extra);
+        assertEq(_positions().length, cap);
+    }
+
     function test_removeFor_permissionless_onlyWhenDead() public {
         uint256 id = _request(holder, 1e18);
         adapter.submit(id);
@@ -168,6 +210,21 @@ contract OriginARMWithdrawalQueueAssistedBalanceAdapterTest is Test {
         adapter.submit(id);
         vm.warp(block.timestamp + 600);
         assertFalse(_positions()[0].isLocked);
+    }
+
+    /// @notice A reverting `claimable()` on a matured request keeps its full value and reports it locked.
+    function test_claimableReverts_maturedRequest_keepsValue_locked() public {
+        uint256 id = _request(holder, 2e18);
+        adapter.submit(id);
+        vm.warp(block.timestamp + 600);
+        arm.setRevertClaimable(true);
+        INAVCalculator.PositionBalance[] memory p = _positions();
+        assertEq(p.length, 1, "value kept");
+        assertEq(p[0].amount, 2e18);
+        assertTrue(p[0].isLocked);
+        (uint256 owed, bool claimable) = adapter.requestValue(holder, id);
+        assertEq(owed, 2e18);
+        assertFalse(claimable);
     }
 
     function test_queueNotCovered_staysLocked() public {

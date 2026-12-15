@@ -153,8 +153,8 @@ class Report(unittest.TestCase):
     def test_origin_arm_cap_getter(self):
         """The Origin ARM queue adapter's cap is MAX_REQUEST_IDS(); reading MAX_TOKEN_IDS() on it reverts."""
         rec = {"NAVCalculatorProxy": NAV, "balanceAdapters": {"OriginARMWithdrawalQueueAssisted": ADAPTER}}
-        ad = run(Chain(cap_sel="0c04b24d", cap=256), record=rec)["adapters"][0]
-        self.assertEqual((ad["cap"], ad["keeperLimit"]), (256, 224))
+        ad = run(Chain(cap_sel="0c04b24d", cap=64), record=rec)["adapters"][0]
+        self.assertEqual((ad["cap"], ad["keeperLimit"]), (64, 32))
 
     def test_unknown_assisted_family_names_itself(self):
         with self.assertRaisesRegex(m.MonitorError, "FooAssisted"):

@@ -19,7 +19,8 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 /// @dev **Value per request** (in the ARM's liquidity asset, e.g. WETH): `min(request.assets,
 ///      convertToAssets(withdrawalRequestShares(id)))`, exactly what `claimRedeem` pays, so the leg is never above the
 ///      claim. `isLocked` is true until the request is claimable (`claimTimestamp <= now` and
-///      `queued <= claimable()`). A request whose withdrawer is not the account, or that is claimed, reports nothing.
+///      `queued <= claimable()`; locked while `claimable()` is unreadable). A request whose withdrawer is not the
+///      account, or that is claimed, reports nothing.
 ///
 ///      **No double count with {OriginARMsMetaBalanceAdapter}.** The escrowed shares sit at the ARM, not the requester,
 ///      so the held-share leg excludes them; after the claim the shares are burned and the request reports zero.
@@ -30,8 +31,10 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 ///      {OriginARMWithdrawalQueueAssistant}, or a keeper calling `submitFor`; a request made outside both is
 ///      under-reported until submitted. See ADR 0018 / 0030.
 contract OriginARMWithdrawalQueueAssistedBalanceAdapter is AssistedCoordCache, IPositionDescribable {
-    /// @notice Per-account cap on cached request ids.
-    uint256 public constant MAX_REQUEST_IDS = 256;
+    /// @notice Per-account cap on cached request ids: OWNER_RESERVE (32) for the owner plus 32 for the keeper.
+    /// @dev Bounds the read: each matured request costs ~0.37M gas warm (`convertToAssets` and `claimable` each walk
+    ///      the ARM's `totalAssets`), so a full cache stays under 30M.
+    uint256 public constant MAX_REQUEST_IDS = 64;
 
     bytes32 private constant PROTOCOL_BRAND = ProtocolIds.ORIGIN;
     bytes32 private constant PROTOCOL_ID = ProtocolIds.ORIGIN;
@@ -84,7 +87,16 @@ contract OriginARMWithdrawalQueueAssistedBalanceAdapter is AssistedCoordCache, I
         if (withdrawer != account || claimed || account == address(0)) return (0, false);
         uint256 atClaim = arm.convertToAssets(arm.withdrawalRequestShares(requestId));
         owed = assets < atClaim ? assets : atClaim;
-        claimable = claimTimestamp <= block.timestamp && queued <= arm.claimable();
+        claimable = claimTimestamp <= block.timestamp && _queueCovered(arm, queued);
+    }
+
+    /// @dev An unreadable `claimable()` reports the request as locked rather than dropping its value.
+    function _queueCovered(IOriginARMQueue arm, uint128 queued) private view returns (bool) {
+        try arm.claimable() returns (uint256 frontier) {
+            return queued <= frontier;
+        } catch {
+            return false;
+        }
     }
 
     //

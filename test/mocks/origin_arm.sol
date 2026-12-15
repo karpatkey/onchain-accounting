@@ -35,6 +35,9 @@ contract MockOriginARM {
     uint256 public totalSupply = 1e18;
     bool public revertPreview;
     bool public revertRequests;
+    bool public revertClaimable;
+    /// @dev The real ARM lets its operator claim any matured request; the assets still go to the withdrawer.
+    address public operator;
 
     constructor(address asset_) {
         asset = asset_;
@@ -61,6 +64,14 @@ contract MockOriginARM {
         revertRequests = r;
     }
 
+    function setRevertClaimable(bool r) external {
+        revertClaimable = r;
+    }
+
+    function setOperator(address o) external {
+        operator = o;
+    }
+
     /// @dev Test hook: hand a request to another withdrawer (the real ARM never does this).
     function setWithdrawer(uint256 id, address w) external {
         _requests[id].withdrawer = w;
@@ -82,6 +93,7 @@ contract MockOriginARM {
     }
 
     function claimable() external view returns (uint256) {
+        require(!revertClaimable, "claimable");
         return claimableShares;
     }
 
@@ -110,7 +122,7 @@ contract MockOriginARM {
         WithdrawalRequest memory r = _requests[id];
         require(r.claimTimestamp <= block.timestamp, "ClaimDelayNotMet");
         require(r.queued <= claimableShares, "QueuePendingLiquidity");
-        require(r.withdrawer == msg.sender, "NotRequester");
+        require(r.withdrawer == msg.sender || msg.sender == operator, "NotRequesterOrOperator");
         require(!r.claimed, "AlreadyClaimed");
         uint256 shares = withdrawalRequestShares(id);
         uint256 atClaim = convertToAssets(shares);

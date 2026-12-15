@@ -632,7 +632,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
             " also override _instancePositionId, but the join cannot guard that -- the value assertion here can.)"
             " Artifacts whose source is absent from this tree are already filtered, so a count that changed"
             " without you adding an adapter means a NEW artifact shape this census cannot classify -- read"
-            " _isLiveConcreteArtifact before reaching for forge clean."
+            " isLiveConcreteArtifact before reaching for forge clean."
         );
     }
 
@@ -646,7 +646,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
             Vm.DirEntry[] memory artifacts = vm.readDir(dirs[i].path);
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue;
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (!this.isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
                 count++;
             }
         }
@@ -669,7 +669,9 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
     /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
     ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The whole
     ///      point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
+    /// @dev External and called through `this` so each artifact is read in its own call frame; see the original
+    ///      in `test/ProtocolNameConsistency.t.sol` for why (MemoryOOG on CI's shared `out/`).
+    function isLiveConcreteArtifact(string memory artifactPath) external view returns (bool) {
         string memory json = vm.readFile(artifactPath);
         if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
         if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it

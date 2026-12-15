@@ -636,7 +636,7 @@ contract ProtocolNameConsistencyTest is Test {
             Vm.DirEntry[] memory artifacts = vm.readDir(dirs[i].path);
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue;
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (!this.isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
                 count++;
             }
         }
@@ -658,7 +658,7 @@ contract ProtocolNameConsistencyTest is Test {
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "BalanceAdapter.json")) continue;
                 if (_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue; // the meta family
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (!this.isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
                 count++;
             }
         }
@@ -680,7 +680,11 @@ contract ProtocolNameConsistencyTest is Test {
     /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
     ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The
     ///      whole point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
+    /// @dev External, and called through `this`, so each artifact is read in its own call frame. EVM memory is
+    ///      never freed within a frame and its cost is quadratic: read inline, every full artifact JSON (AST
+    ///      included, up to ~0.9 MB each) stayed allocated for the rest of the census, which used 812M of the
+    ///      1,073M gas limit on a clean `out/` and ran out of memory (MemoryOOG) on CI's shared `out/`.
+    function isLiveConcreteArtifact(string memory artifactPath) external view returns (bool) {
         string memory json = vm.readFile(artifactPath);
         if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
         if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it

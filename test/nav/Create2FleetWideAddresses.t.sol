@@ -32,6 +32,12 @@ import {FluidVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/Fl
 import {YoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/YoVaultsMetaBalanceAdapter.sol";
 import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/OriginARMsMetaBalanceAdapter.sol";
 import {
+    OriginARMWithdrawalQueueAssistedBalanceAdapter
+} from "src/balances/AssistedBalanceAdapters/OriginARMWithdrawalQueueAssistedBalanceAdapter.sol";
+import {
+    OriginARMWithdrawalQueueAssistant
+} from "src/balances/AssistedBalanceAdapters/assistants/OriginARMWithdrawalQueueAssistant.sol";
+import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 
@@ -219,6 +225,40 @@ contract Create2FleetWideAddressesTest is Test {
             derived,
             0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179,
             "OriginARMsMeta address moved - re-derive the governance batch calldata"
+        );
+    }
+
+    /// @notice NOT YET DEPLOYED. Chain 1 only. The Origin ARM queue adapter binds `(arm, underlyingToken, NAV,
+    ///         securityCouncil)`, read from config the way script 04 reads them, so its address is per chain; the
+    ///         assistant binds the adapter. Same scheduling caveat as {testYoVaultsMetaAddress}.
+    function testOriginARMWithdrawalQueueAddresses() public {
+        address arm = _configAddr(1, "OriginARMWithdrawalQueueAssisted", "arm");
+        address underlying = _configAddr(1, "OriginARMWithdrawalQueueAssisted", "underlyingToken");
+        address council = ConfigReader.readChainConfig(vm, 1).securityCouncil;
+        assertEq(council, 0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537, "chain 1 Security Council moved");
+        address adapter = _deriveWithArgs(
+            type(OriginARMWithdrawalQueueAssistedBalanceAdapter).creationCode,
+            abi.encode(arm, underlying, NAV_PROXY, council),
+            "OriginARMWithdrawalQueueAssistedBalanceAdapter",
+            DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTED
+        );
+        address assistant = _deriveWithArgs(
+            type(OriginARMWithdrawalQueueAssistant).creationCode,
+            abi.encode(adapter),
+            "OriginARMWithdrawalQueueAssistant",
+            DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTANT
+        );
+        emit log_named_address("OriginARMWithdrawalQueueAssisted CREATE2 address", adapter);
+        emit log_named_address("OriginARMWithdrawalQueueAssistant CREATE2 address", assistant);
+        assertEq(
+            adapter,
+            0x87fEECcF22B9CE436E71c3921d6124957abc119F,
+            "OriginARMWithdrawalQueueAssisted address moved - re-derive the governance batch calldata"
+        );
+        assertEq(
+            assistant,
+            0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E,
+            "OriginARMWithdrawalQueueAssistant address moved - update the roles that DELEGATECALL it"
         );
     }
 

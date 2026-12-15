@@ -430,7 +430,13 @@ contract DeployBalanceAdapters is BaseDeployScript {
         // Origin ARM (assistant reads the ARM from the adapter)
         address originArmAdapter = _readAdapterDeployed("balanceAdapters", "OriginARMWithdrawalQueueAssisted");
         if (originArmAdapter != address(0) && readDeployedAddress("OriginARMWithdrawalQueueAssistant") == address(0)) {
-            address assistant = address(new OriginARMWithdrawalQueueAssistant(originArmAdapter));
+            // CREATE2 so the roles that DELEGATECALL it can name it before the deploy.
+            address assistant = _create2WithArgs(
+                type(OriginARMWithdrawalQueueAssistant).creationCode,
+                abi.encode(originArmAdapter),
+                "OriginARMWithdrawalQueueAssistant",
+                DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTANT
+            );
             saveDeployedAddress("OriginARMWithdrawalQueueAssistant", assistant);
             console2.log("Deployed OriginARMWithdrawalQueueAssistant:", assistant);
         }
@@ -1039,8 +1045,9 @@ contract DeployBalanceAdapters is BaseDeployScript {
     }
 
     /// @notice `DEFAULT_ADMIN_ROLE` holder for the assisted adapters (ADR 0030): the chain's Security Council Safe,
-    ///         which grants and revokes the keeper's `SUBMITTER_ROLE`. Unlike Merkl there is no address to pin (plain
-    ///         CREATE), so the end-state admin goes in directly; no submitter is granted at deploy.
+    ///         which grants and revokes the keeper's `SUBMITTER_ROLE`. Unlike Merkl the end-state admin goes in
+    ///         directly; for the CREATE2-deployed Origin ARM queue adapter that makes the Security Council part of its
+    ///         address. No submitter is granted at deploy.
     function _assistedAdmin() internal view returns (address admin) {
         admin = chainConfig.securityCouncil;
         if (admin == address(0)) revert AssistedAdminUnset();
@@ -1205,15 +1212,19 @@ contract DeployBalanceAdapters is BaseDeployScript {
     {
         // Assisted (ADR 0018/0030): caches ARM request ids only; values each live as min(request.assets,
         // convertToAssets(request shares)) and re-checks withdrawer == account on every read. Admin = the chain's
-        // Security Council for the keeper's SUBMITTER_ROLE; none granted here.
+        // Security Council for the keeper's SUBMITTER_ROLE; none granted here. CREATE2, so the governance batch that
+        // registers it can be built before the deploy; the address depends on all four constructor args.
         address arm =
             vm.parseAddress(ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "arm"));
         address underlyingToken = vm.parseAddress(
             ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "underlyingToken")
         );
-        OriginARMWithdrawalQueueAssistedBalanceAdapter adapter =
-            new OriginARMWithdrawalQueueAssistedBalanceAdapter(arm, underlyingToken, navCalculator, _assistedAdmin());
-        return address(adapter);
+        return _create2WithArgs(
+            type(OriginARMWithdrawalQueueAssistedBalanceAdapter).creationCode,
+            abi.encode(arm, underlyingToken, navCalculator, _assistedAdmin()),
+            "OriginARMWithdrawalQueueAssistedBalanceAdapter",
+            DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTED
+        );
     }
 
     /// @notice Deploys the Uniswap V3 pools meta-adapter (ADR 0010; on-chain NFT enumeration via the NPM's

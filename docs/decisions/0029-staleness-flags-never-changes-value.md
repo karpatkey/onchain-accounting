@@ -1,6 +1,6 @@
 # 0029 — Staleness flags a price, it never changes the NAV value
 
-**Status:** Proposed (2026-10-21)
+**Status:** Accepted (proposed 2026-10-21; live on Ethereum 2026-11-04 and on every other chain by 2026-11-26)
 **Amends:** [0009](0009-multi-feed-price-redundancy.md) (feed selection when no feed is fresh),
 [0019](0019-nav-sourced-base-price.md) (a stale base leaves the derived asset unpriced),
 [0025](0025-heartbeat-equals-declared.md) (staleness "surfaces as a refusal, never as a wrong number").

@@ -174,7 +174,7 @@
   "AssetKindRegistry": "0xf60467a88C2b4d0f46C0c41C3Ba0C74da3d3CCD0",
   "TimelockController": "0xAB92EA75D07792915eB1f29259354866B880dFC2",
   "retiredAssistedAdapters": {
-    "$comment": "Assisted adapters + Assistants superseded by the ADR 0030 redeploy (keeper submitFor / removeFor / evict / previewPositions). Moved here BEFORE the redeploy so 04 (which skips any recorded key) deploys fresh ones. These OLD adapters stay registered on the NAV until the ADR 0030 swap (one timelock op: remove old + add new) executes; the swap batch removes them and seed_assisted.py takes them as --old. A sibling section, so reset_deployment_records never touches it. Until the swap, verify_step's configure check reports a mismatch on this chain (the record's balanceAdapters hold the new, not-yet-registered adapters; the NAV still registers these old ones). That is expected: do not 'fix' the record.",
+    "$comment": "Assisted adapters + Assistants superseded by the ADR 0030 redeploy (keeper submitFor / removeFor / evict / previewPositions). Moved here BEFORE the redeploy so 04 (which skips any recorded key) deploys fresh ones. The ADR 0030 swap (one timelock op: remove old + add new) executed on Ethereum on 2026-11-30 (tx 0x81de23c328ce224ecb41512d9f150bf90cfbe80c55332297262befd193f35760), so the NAV no longer registers these. A sibling section, so reset_deployment_records never touches it.",
     "retiredAt": "2026-11-04 (ADR 0030 redeploy)",
     "EtherFiWithdrawalQueueAssisted": "0x5c5c1A98CdF07c9D9B4664933AF98a30e36F3618",
     "NexusMutualStakingPoolsAssisted": "0x25Be749999683381703c7346462503a5EFFFd184",

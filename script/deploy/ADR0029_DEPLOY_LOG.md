@@ -127,3 +127,11 @@ predicted address into the record, so the broadcast logged "already deployed"; t
 | Feed | Address | Tx |
 |---|---|---|
 | wARS | `0x3edc5a9b0db866779aca1710b4f27179e160920e` | `0x9093bae63fd00a48b33dcf93dbc0644e59b575ca1111627c17a1725266f7ac41` |
+
+## Execution and follow-ups
+
+- **NAV round:** Ethereum 2026-11-04; the other chains and Robinhood by 2026-11-26. Post-checks passed on every chain.
+- **Arbitrum rsETH market monitor (#371):** removed 2026-12-15 through the NAV timelock, tx
+  `0x554fb7ac3fd433bef1afd3be2081042d04a9a276e8aa7e06cac29956c28638bb`.
+- **Records:** the feeds these steps removed are under `retiredCustomPriceFeeds` in `deployments/{1,42161}.json`
+  (ezETH on both chains, osETH's market monitor on Ethereum, rsETH's on Arbitrum).

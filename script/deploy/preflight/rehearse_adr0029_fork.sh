@@ -12,7 +12,7 @@
 # Run it at a FRESH block and at a STALE block (a block where some primary is past its heartbeat), on 1, 8453 and
 # 42161 at least (the sequencer chains carry Rule 1's hazard), plus one impl-only chain.
 #
-# Safety: identical to rehearse_inplace_fork.sh — refuses a non-loopback RPC, refuses unless script/config and
+# Safety: as in the former rehearse_inplace_fork.sh (removed by #366) — refuses a non-loopback RPC, refuses unless script/config and
 # broadcast/ are git-clean, and restores both byte-exactly on exit, plus the gitignored safe-transactions/. It never
 # touches a live chain.
 #
@@ -422,7 +422,7 @@ echo "anvil up at $RPC, fork block $(cast block-number --rpc-url "$RPC")"
 cast rpc anvil_setBalance "$DEPLOYER" 0x21e19e0c9bab2400000 --rpc-url "$RPC" >/dev/null
 
 # =================================================================================================
-# ADR 0029 ROLLOUT SEQUENCE. Everything ABOVE this banner is copied verbatim from rehearse_inplace_fork.sh
+# ADR 0029 ROLLOUT SEQUENCE. Everything ABOVE this banner was copied verbatim from the former rehearse_inplace_fork.sh
 # (itself copied from rehearse_fork.sh) — the rails, .env and endpoint resolution, anvil start-up and the
 # byte-exact restore. rehearse_inplace_fork.sh no longer exists; keep the shared parts in sync with rehearse_fork.sh.
 # =================================================================================================

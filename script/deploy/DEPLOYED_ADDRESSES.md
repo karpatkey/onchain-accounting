@@ -94,7 +94,6 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `LiquidCollectiveStakedEthWalletMeta` | `0x1473445103673F89Af909387eB905B4328D522D3` | 1 |
 | `MapleSavingsWalletMeta` | `0xDeE2BcC847DFc113ec70296C5D31e055a6cd902b` | 1, 42161 |
 | `NexusMutualVaultsWalletMeta` | `0xeA71c3af5127f7fC0F791FE0bFfF9826Ea589060` | 1 |
-| `RenzoRestakedEthWalletMeta` | `0x9145A559108426e1eA429A2A6441e2A875f069ec` | 42161 |
 | `ReserveBasketsWalletMeta` | `0x11e68edfBc0449b1c863e11b866B7aF4290F8469` | 1 |
 | `RocketPoolStakedEthWalletMeta` | `0x75D1cB3040Dc0322C3f747807360A1Ec03A80eB4` | 1 |
 | `SkySavingsWalletMeta` | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` | 1, 100 |
@@ -102,7 +101,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with three exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `YoVaultsMeta` (registration with the yoUSD Edge instance), and `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2). Each registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. The address is a pure function
+Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
 wallet-yield adapters (added 2026-09-29 by PR #338) are NAV-only too, and are confirmed identical across every chain
@@ -240,7 +239,7 @@ position manager is at a different address entirely.
 | SymbioticVaultsMeta ★ | `0x320699dE0693d71C28f5559a68635495AdA0826c` |
 | UniswapV3PoolsMeta ☆ | `0x2F7e8f78FD8EE977F6D53752b03A79c77012Ba52` |
 | YieldBasisMarketsMeta ★ † | `0x8A301651eD393029E75eDC8383A90bF79332c2d3` |
-| YoVaultsMeta ★ † | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` |
+| YoVaultsMeta ★ | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` |
 
 ### Optimism (10)
 
@@ -268,7 +267,6 @@ position manager is at a different address entirely.
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` |
 | MorphoMarketsMeta ☆ | `0xCFf47e28B51a7f4599150f73c348E1a155A93437` |
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
-| RenzoRestakedEthWalletMeta ★ | `0x9145A559108426e1eA429A2A6441e2A875f069ec` |
 | UniswapV3PoolsMeta ☆ † | `0x2F7e8f78FD8EE977F6D53752b03A79c77012Ba52` |
 
 ### Base (8453)
@@ -327,10 +325,14 @@ the owner Safe delegatecalls them, so the adapter sees `msg.sender = Safe`. Reco
 `script/config/deployments/<chainId>.json`, not under `balanceAdapters`.
 
 **ADR 0030 redeploy (2026-11-04):** the assisted adapters and these Assistants were redeployed with the keeper path
-(`submitFor` / `removeFor` / `evict` / `previewPositions`). The new adapters are registered on the NAV only when the
-ADR 0030 swap (one timelocked Council operation: remove old + add new) executes; until then the NAV still reads the
-previous ones, which are recorded under `retiredAssistedAdapters` in `deployments/{1,100}.json`. Positions must be
-opened through the NEW Assistants only after that swap.
+(`submitFor` / `removeFor` / `evict` / `previewPositions`). The NAV reads a new adapter only once the ADR 0030 swap (one
+timelocked Council operation: remove old + add new) has executed on that chain:
+
+- **Ethereum: executed 2026-11-30** (tx `0x81de23c328ce224ecb41512d9f150bf90cfbe80c55332297262befd193f35760`). Open
+  positions only through the new Assistants below.
+- **Gnosis: pending.** The NAV still reads the previous StakeWise adapter, so keep using the previous Assistant.
+
+The previous addresses are recorded under `retiredAssistedAdapters` in `deployments/{1,100}.json`.
 
 ### Ethereum (1)
 
@@ -396,9 +398,6 @@ addresses. Chains not listed have no custom feeds; their assets use direct feeds
 
 | Token | Feed address |
 | --- | --- |
-| ezETHCrossRate | `0xCEbB97a1c4aA99EbA63b3885e5BbB76a4893C090` |
-| ezETH_L2 | `0xc8FDD6D339864eEd91Ea94f9018439Ff5c98f5EC` |
-| rsETHCrossRate | `0x19a35CB4FC26e5B9ed4d8d3AB01967D6F5291E3c` |
 | rsETH_L2 | `0x1682f4DC1d22E3E8Ee25F80E1823F433f7518d7b` |
 | syrupUSDC_L2 | `0x9675780D906203f7dF6A8e98FC27F11F8c4294a6` |
 | weETHCrossRate | `0x2105d9F888Bc05512660050b8f8EF844f15f1e05` |

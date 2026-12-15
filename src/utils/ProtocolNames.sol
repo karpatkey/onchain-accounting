@@ -111,6 +111,10 @@ library ProtocolNames {
     string internal constant ETHENA = "Ethena";
     /// @dev `ProtocolIds.YO` — the YO vaults meta-adapter (`YoVaultsMetaBalanceAdapter`).
     string internal constant YO = "YO";
+    /// @dev `ProtocolIds.ORIGIN`: the ARM meta-adapter and the ARM redeem-queue assisted adapter.
+    string internal constant ORIGIN = "Origin";
+    /// @dev `ProtocolIds.YIELD_BASIS`: the Yield Basis markets meta-adapter.
+    string internal constant YIELD_BASIS = "Yield Basis";
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
     // Other
@@ -176,6 +180,8 @@ library ProtocolNames {
         if (protocolId == ProtocolIds.ETHENA) return ETHENA;
         if (protocolId == ProtocolIds.NEXUS_MUTUAL) return NEXUS_MUTUAL;
         if (protocolId == ProtocolIds.YO) return YO;
+        if (protocolId == ProtocolIds.ORIGIN) return ORIGIN;
+        if (protocolId == ProtocolIds.YIELD_BASIS) return YIELD_BASIS;
 
         // Wallet-held yield-bearing token protocols. A MISSING branch here is not cosmetic: `forProtocolId`
         // reverts UnknownProtocolId, so a new adapter whose PROTOCOL ID is absent would have no display name.

@@ -80,7 +80,9 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `FluidFTokensMeta` | `0xb1a03cDD28cAA91f409C417C9f56ab53bc9d7ae9` | 1, 137, 8453, 42161 |
 | `GearboxV3MarketsMeta` | `0xE338E5d4F7adF34107239D59828DEAD2fa2cfD86` | 1 |
 | `MorphoVaultsMeta` | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` | 1, 42161 |
+| `OriginARMsMeta` | `0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179` | 1 |
 | `SymbioticVaultsMeta` | `0x320699dE0693d71C28f5559a68635495AdA0826c` | 1 |
+| `YieldBasisMarketsMeta` | `0x8A301651eD393029E75eDC8383A90bF79332c2d3` | 1 |
 | `YoVaultsMeta` | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` | 1 |
 | `AaveSavingsWalletMeta` | `0x36A3F6424FB9AA5B1a3cDD33B2cE09C0c5035D8F` | 1 |
 | `AnkrStakedEthWalletMeta` | `0xc157f1dF063b161Ec9a89aE25aeBc6fB95b6E90e` | 1 |
@@ -100,7 +102,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with one exception: `YoVaultsMeta` on chain 1 is deployed but **not yet registered** on the NAV Calculator. Its registration (`addMetaBalanceAdapter` with the yoUSD Edge instance) is pending a Security Council batch through the NAV timelock; until then it is marked † in the Ethereum table below. The address is a pure function
+Each is registered at this address on every chain listed, with three exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `YoVaultsMeta` (registration with the yoUSD Edge instance), and `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2). Each registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
 wallet-yield adapters (added 2026-09-29 by PR #338) are NAV-only too, and are confirmed identical across every chain
@@ -177,6 +179,7 @@ positions there.
 | UniswapV3PoolsMeta ☆ | `0xaC47D9Cbe8B3EDc9c9d1a6c8092054299bBC1adE` | 100 | — | Gnosis hosts its OWN Uniswap V3: NPM `0xAE8fbE…9FA3`, factory `0xe32F7d…89B1`. A different constructor arg, so a different address — it is not part of the row above |
 | MorphoMarketsMeta ☆ | `0x08e590BcFc753fC6383aFE327253558C962D3EB6` | **1, 8453** | — | both host Morpho at `0xBBBB…FFCb`, so both already answer at this one address |
 | MorphoMarketsMeta ☆ | `0xCFf47e28B51a7f4599150f73c348E1a155A93437` | 42161 | — | Arbitrum's Morpho is a separate deployment at `0x6c247b1F…8F5e` |
+| OriginARMWithdrawalQueueAssisted ☆ | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` | 1 | — | its constructor takes the Origin WETH ARM `0x68025A4615407993A680102b08a23A61D11C657C`, WETH and the admin (the Security Council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537`) alongside the NAV; that ARM exists on Ethereum only |
 | FluidVaultsMeta ☆ | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` | 1 | 56, 137, 8453, 9745, 42161 | Fluid deploys its VaultResolver deterministically at `0xA5C3E165…95cC` on all six |
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161** | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all seven, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
 
@@ -221,6 +224,8 @@ position manager is at a different address entirely.
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
 | NexusMutualStakingPoolsAssisted | `0x535861D4f3AE8eC84d0aEd11134fF5F992b47F8D` |
 | NexusMutualVaultsWalletMeta ★ | `0xeA71c3af5127f7fC0F791FE0bFfF9826Ea589060` |
+| OriginARMsMeta ★ † | `0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179` |
+| OriginARMWithdrawalQueueAssisted ☆ † | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` |
 | PolygonStakingMeta | `0x905c04819dd4DB75590663658B7cd635aD67B151` |
 | RenzoRestakedEthWalletMeta ★ | `0x9145A559108426e1eA429A2A6441e2A875f069ec` |
 | ReserveBasketsWalletMeta ★ | `0x11e68edfBc0449b1c863e11b866B7aF4290F8469` |
@@ -235,6 +240,7 @@ position manager is at a different address entirely.
 | StakeWiseV3VaultsMeta | `0xE97bE4B11EE8D65A123dD99bDdec7a4fDcA6359E` |
 | SymbioticVaultsMeta ★ | `0x320699dE0693d71C28f5559a68635495AdA0826c` |
 | UniswapV3PoolsMeta ☆ | `0x2F7e8f78FD8EE977F6D53752b03A79c77012Ba52` |
+| YieldBasisMarketsMeta ★ † | `0x8A301651eD393029E75eDC8383A90bF79332c2d3` |
 | YoVaultsMeta ★ † | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` |
 
 ### Optimism (10)
@@ -333,7 +339,11 @@ opened through the NEW Assistants only after that swap.
 | --- | --- |
 | EtherFiWithdrawalQueueAssistant | `0xD2EA372e6c1bA08cE3d20F4Ce69d68f13E1F92c4` |
 | NexusMutualStakingPoolsAssistant | `0x35cd6EA4e28001FCA5E718De1D1c70Ac3A79E3DE` |
+| OriginARMWithdrawalQueueAssistant | `0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E` |
 | StakeWiseV3ExitQueueAssistant | `0xc020E93CA7BFB23E63aDeE13b2bB97ABc78db13d` |
+
+`OriginARMWithdrawalQueueAssistant` is the one exception to plain CREATE: it is CREATE2
+(`DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTANT`), so the Roles that delegatecall it can name it before the deploy.
 
 ### Gnosis (100)
 

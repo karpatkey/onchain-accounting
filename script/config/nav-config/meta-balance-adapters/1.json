@@ -35,9 +35,11 @@
       "0x1a1985F50352b58090eb36425AfdFacbaC7806F4",
       "0x7a72bcD2c3F7F7e4D6679170a0625bAB15D7DDa1",
       "0xb5ce3CA2C774b72955C25875022FdD91f7a7B938",
-      "0x355A1c6A3f1946d4DbD7cE932492925AB9F261a7"
+      "0x355A1c6A3f1946d4DbD7cE932492925AB9F261a7",
+      "0x9812763d1a606bb8c1d5AFF439B2Bf2bf6C7f00a"
     ],
     "$instanceComment_yoEcosystem": "0x355A1c6A3f1946d4DbD7cE932492925AB9F261a7 = 'YO Ecosystem Vault' (Morpho Vault V2, asset USDC). CONFIG SYNC ONLY: it is already in the live NAV's MorphoVaultsMeta instance set (added on-chain outside this file), read on-chain via getMetaInstances at block 26,399,588. Without this entry a future 06_Configure reconcile would removeMetaInstances it and drop the usd/xaut/cbbtc YO positions from NAV.",
+    "$instanceComment_kpkUsdtYield": "0x9812763d1a606bb8c1d5AFF439B2Bf2bf6C7f00a = 'KPK USDT Yield' (Morpho Vault V2: adaptersLength() == 1, MORPHO() reverts, which the adapter never calls). asset() = USDT 0xdAC17F958D2ee523a2206206994597C13D831ec7 (already a registered NAV asset), vault decimals 18, previewRedeem answers. Deployed 2026-12-14 and to be held by the XAUt Carry (original) fund Safe 0x67269455871526A052cA89329218a41e810Ecc15 as the USDT borrow deployment. Verified on-chain 2026-12-14 at block 26,630,216 (eth.drpc.org). Config leads the chain: the Security Council timelock batch (addMetaInstances) follows this merge.",
     "$instanceComment_wARSYield": "0xb5ce3CA2C774b72955C25875022FdD91f7a7B938 = 'KPK wARS Yield' (Morpho Vaults V2; MORPHO() reverts, but the adapter is pure ERC-4626 and never calls it, and previewRedeem answers). asset() = wARS 0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D, totalAssets ~5.0e27 (~5.0e9 wARS ~ $3.2M at $0.00063). Verified on-chain 2026-08-15. Unlike the Symbiotic LiquidLane vault this one IS genuinely a Morpho vault, so registering it here is the correct identity, not the mis-stamping this PR argues against."
   },
   "MorphoMarketsMeta": {
@@ -57,8 +59,14 @@
       "0x37e7484d642d90f14451f1910ba4b7b8e4c3ccdd0ec28f8b2bdb35479e472ba7",
       "0xba761af4134efb0855adfba638945f454f0a704af11fc93439e20c7c5ebab942",
       "0xfb7d54e0ce71efc8fffd3f4e1db0afa9265882da5cc76604b62adfac64501e80",
-      "0xd601632eb1345413cde7418f228513bae6ca7fdc52a00384ea9239c2a9f9a935"
-    ]
+      "0xd601632eb1345413cde7418f228513bae6ca7fdc52a00384ea9239c2a9f9a935",
+      "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99",
+      "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877",
+      "0x7e585a933ffe8443c371b4f8cfeb4430f5f6a14c2f32a898c26662c67a1cb8b8",
+      "0x85252bb8485c99bba46fe149c7dd2aad83672640f53c630890673cf1848ba16e"
+    ],
+    "$instanceComment_wbtcUsdt86": "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99 = Morpho market WBTC (collateral 0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599) / USDT (loan 0xdAC17F958D2ee523a2206206994597C13D831ec7), LLTV 86%, oracle 0x008bF4B1cDA0cc9f0e882E0697f036667652E1ef, IRM 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC. CONFIG SYNC ONLY: it is already in the live NAV's MorphoMarketsMeta instance set (position 15, added on-chain outside this file), read on-chain via getMetaInstances at block 26,630,966. Backup borrow venue of the WBTC Carry fund Safe 0x0295E5d0530C23E560CdbFc097C488a0A0D7752D (MANAGER in client-configs wbtc-carry-fund); no position at that block. Without this entry a future 06_Configure reconcile would removeMetaInstances it, and a later borrow there would show the USDT but not the debt.",
+    "$instanceComment_xautUsdt77": "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877 = Morpho market XAUt (collateral 0x68749665FF8D2d112Fa859AA293F07A622782F38) / USDT (loan 0xdAC17F958D2ee523a2206206994597C13D831ec7), LLTV 77%, oracle 0xc7d1FE3fBe90e8f755250CA3Ce4d2aE50873d9dc, IRM 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC. The most liquid XAUt/USDT market on Ethereum (about $2.8M supplied, 83% utilisation per the Morpho API on 2026-12-14; idToMarketParams and market() confirmed on-chain at that date, supply 2.8375e12 USDT units). Both tokens are registered NAV assets, so the adapter emits an XAUt Collateral leg and a USDT debt leg. For the XAUt Carry (original) fund Safe 0x67269455871526A052cA89329218a41e810Ecc15. Config leads the chain: carried by the same Security Council timelock batch as the KPK USDT Yield vault."
   },
   "GearboxV3MarketsMeta": {
     "enabled": true,
@@ -180,13 +188,19 @@
   },
   "UniswapV3PoolsMeta": {
     "enabled": true,
-    "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every configured Uniswap V3 pool. The NPM is ERC721Enumerable, so per-account NFT positions are discovered fully on-chain (balanceOf/tokenOfOwnerByIndex/positions) — no agent-fed cache (this reverts the interim assisted UniswapV3PoolsAssisted). The active pool set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below — each entry is a pool address). Both pool tokens must be registered (else the pool is dropped), so only pools whose pair is fully priced are listed: USDC/WETH 0.05% (0x88e6A0c2), WBTC/WETH 0.3% (0xCBCdF962), WETH/USDT 0.3% (0x4e68Ccd3), USDC/RWIV 0.05% (0x764D5075 — RWIV priced via its ERC4626 feed; LP held by the Nexus Safe, previously covered by the open-universe assisted adapter). COW/sETH2 pools are intentionally omitted (COW is unpriced and not registered, sETH2 untracked). Unlike the open-universe assisted adapter, this list must enumerate every pool a tracked account LPs in — keep it in sync with live holdings. positionId = pool; NFT id in positionInstanceId; legs Supplied (in-range liquidity) + Fees (unclaimed).",
+    "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every configured Uniswap V3 pool. The NPM is ERC721Enumerable, so per-account NFT positions are discovered fully on-chain (balanceOf/tokenOfOwnerByIndex/positions) — no agent-fed cache (this reverts the interim assisted UniswapV3PoolsAssisted). The active pool set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below — each entry is a pool address). Both pool tokens must be registered (else the pool is dropped), so only pools whose pair is fully priced are listed: USDC/WETH 0.05% (0x88e6A0c2), WBTC/WETH 0.3% (0xCBCdF962), WETH/USDT 0.3% (0x4e68Ccd3), USDC/RWIV 0.05% (0x764D5075 — RWIV priced via its ERC4626 feed; LP held by the Nexus Safe, previously covered by the open-universe assisted adapter), and five 0.3% pools UNI/USDT (0x3470447f), LINK/USDC (0xFAD57d20), AAVE/WETH (0x5aB53EE1), UNI/WETH (0x1d42064F), LINK/WETH (0xa6Cc3C25) — see $instanceComment_uniLinkAavePools. COW/sETH2 pools are intentionally omitted (COW is unpriced and not registered, sETH2 untracked). Unlike the open-universe assisted adapter, this list must enumerate every pool a tracked account LPs in — keep it in sync with live holdings. positionId = pool; NFT id in positionInstanceId; legs Supplied (in-range liquidity) + Fees (unclaimed).",
     "instances": [
       "0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640",
       "0xCBCdF9626bC03E24f779434178A73a0B4bad62eD",
       "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36",
-      "0x764D50759FF278b7CfB2E0e8464B742E9aB40C97"
-    ]
+      "0x764D50759FF278b7CfB2E0e8464B742E9aB40C97",
+      "0x3470447f3CecfFAc709D3e783A307790b0208d60",
+      "0xFAD57d2039C21811C8F2B5D5B65308aa99D31559",
+      "0x5aB53EE1d50eeF2C1DD3d5402789cd27bB52c1bB",
+      "0x1d42064Fc4Beb5F8aAF85F4617AE8b3b5B8Bd801",
+      "0xa6Cc3C2531FdaA6Ae1A3CA84c2855806728693e8"
+    ],
+    "$instanceComment_uniLinkAavePools": "The last five instances are Uniswap V3 0.3% pools: UNI/USDT 0x3470447f3CecfFAc709D3e783A307790b0208d60, LINK/USDC 0xFAD57d2039C21811C8F2B5D5B65308aa99D31559, AAVE/WETH 0x5aB53EE1d50eeF2C1DD3d5402789cd27bB52c1bB, UNI/WETH 0x1d42064Fc4Beb5F8aAF85F4617AE8b3b5B8Bd801, LINK/WETH 0xa6Cc3C2531FdaA6Ae1A3CA84c2855806728693e8. They are carried as one set, so moving liquidity between them needs no further NAV transaction. Each was read on-chain at block 26,537,619 (2026-12-01): token0/token1/fee() match the pair named here, and the Uniswap V3 factory 0x1F98431c8aD98523631AE4a59f267346ea31F984 getPool(token0, token1, 3000) returns the same address. All six tokens (UNI, LINK, AAVE, USDC, USDT, WETH) are already registered assets with Chainlink primaries (assets-and-price-feeds/1.json), so the adapter drops none of these pools. Registering a pool changes the NAV only of accounts that hold a NonfungiblePositionManager position in it."
   },
   "SymbioticVaultsMeta": {
     "enabled": true,
@@ -202,6 +216,22 @@
       "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7"
     ],
     "$instanceComment_yoUsdEdge": "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7 = 'yoUSD Edge' (YoVault behind a TransparentUpgradeable proxy, impl 0xc84a6E01BFF58996540F1ABC22355A9DFE0d78DC; asset USDC, 6 dp). Verified on-chain 2026-11-12: previewRedeem(1e6) = 1,026,445 vs convertToAssets 1,026,456 (feeOnWithdraw 1e13 = 0.001%), pendingRedeemRequest(address) -> (grossAssets, shares)."
+  },
+  "OriginARMsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Origin ARM LP shares (held leg only), identity origin / origin-arms. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x68025A4615407993A680102b08a23A61D11C657C"
+    ],
+    "$instanceComment_armWeth": "0x68025A4615407993A680102b08a23A61D11C657C = Origin 'ARM-WETH' (MultiAssetARM proxy; liquidity asset WETH, 18 dp; base assets stETH, wstETH, eETH, weETH; claimDelay 600s). Not a registered NAV asset, so no double count with the ERC-20 default adapter. Held by the ETH Alpha Fund V2 Portfolio Safe."
+  },
+  "YieldBasisMarketsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Yield Basis LTs, wallet + gauge-staked legs at pricePerShare, identity yield-basis / yield-basis-markets. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa"
+    ],
+    "$instanceComment_ybWeth": "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa = Yield Basis 'yb-WETH' LT (ASSET_TOKEN WETH, 18 dp; gauge = staker() 0xd829456FD63Ada7DE0657714A3A7A26DE403E3D8, ERC-4626 over the LT). Neither the LT nor the gauge is a registered NAV asset. Held by the ETH Alpha Fund V2 Portfolio Safe."
   },
   "PolygonStakingMeta": {
     "enabled": true,

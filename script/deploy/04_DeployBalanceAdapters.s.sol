@@ -31,6 +31,10 @@ import {
     SymbioticVaultsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/SymbioticVaultsMetaBalanceAdapter.sol";
 import {YoVaultsMetaBalanceAdapter} from "../../src/balances/MetaBalanceAdapters/YoVaultsMetaBalanceAdapter.sol";
+import {OriginARMsMetaBalanceAdapter} from "../../src/balances/MetaBalanceAdapters/OriginARMsMetaBalanceAdapter.sol";
+import {
+    YieldBasisMarketsMetaBalanceAdapter
+} from "../../src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 import {
     AaveSavingsWalletMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/walletYield/AaveSavingsWalletMetaBalanceAdapter.sol";
@@ -142,6 +146,9 @@ import {
     StakeWiseV3ExitQueueAssistedBalanceAdapter
 } from "../../src/balances/AssistedBalanceAdapters/StakeWiseV3ExitQueueAssistedBalanceAdapter.sol";
 import {
+    OriginARMWithdrawalQueueAssistedBalanceAdapter
+} from "../../src/balances/AssistedBalanceAdapters/OriginARMWithdrawalQueueAssistedBalanceAdapter.sol";
+import {
     EtherFiWithdrawalQueueAssistant
 } from "../../src/balances/AssistedBalanceAdapters/assistants/EtherFiWithdrawalQueueAssistant.sol";
 import {
@@ -150,6 +157,9 @@ import {
 import {
     StakeWiseV3ExitQueueAssistant
 } from "../../src/balances/AssistedBalanceAdapters/assistants/StakeWiseV3ExitQueueAssistant.sol";
+import {
+    OriginARMWithdrawalQueueAssistant
+} from "../../src/balances/AssistedBalanceAdapters/assistants/OriginARMWithdrawalQueueAssistant.sol";
 import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
@@ -219,6 +229,8 @@ contract DeployBalanceAdapters is BaseDeployScript {
         _deployIfEnabled("EulerVaultsMeta"); // Meta-adapter: all Euler V2 vaults (EulerEarn + core eVaults); supply/collateral + borrow legs; instance set on NAV (ADR 0010)
         _deployIfEnabled("SymbioticVaultsMeta"); // Meta-adapter: Symbiotic ERC-4626 vaults (NOT core vaults); single Supplied leg; instance set on NAV (ADR 0010)
         _deployIfEnabled("YoVaultsMeta"); // Meta-adapter: YO vaults (YoVault); held + pending-redeem legs; instance set on NAV (ADR 0010)
+        _deployIfEnabled("OriginARMsMeta"); // Meta-adapter: Origin ARM LP shares (held leg only); instance set on NAV (ADR 0010)
+        _deployIfEnabled("YieldBasisMarketsMeta"); // Meta-adapter: Yield Basis LTs; wallet + gauge-staked legs at pricePerShare; instance set on NAV (ADR 0010)
 
         // --- Wallet-held yield tokens (ADR 0010 meta family; one adapter per protocol) ---
         // Each reports the RAW `balanceOf` of a token that is itself a registered, priced NAV asset, so the
@@ -296,6 +308,9 @@ contract DeployBalanceAdapters is BaseDeployScript {
 
         // --- StakeWise V3 exit-queue cache adapter (assisted; assistant-fed + keeper, ADR 0018/0030) ---
         _deployIfEnabled("StakeWiseV3ExitQueueAssisted");
+
+        // --- Origin ARM redeem-request cache adapter (assisted; one immutable ARM; assistant-fed + keeper, ADR 0018/0030) ---
+        _deployIfEnabled("OriginARMWithdrawalQueueAssisted");
 
         // Attested family (ADR 0022): SUBMITTER_ROLE-gated, proof-verified cache — NO assistant contract.
         _deployIfEnabled("MerklRewards");
@@ -411,6 +426,20 @@ contract DeployBalanceAdapters is BaseDeployScript {
             saveDeployedAddress("StakeWiseV3ExitQueueAssistant", assistant);
             console2.log("Deployed StakeWiseV3ExitQueueAssistant:", assistant);
         }
+
+        // Origin ARM (assistant reads the ARM from the adapter)
+        address originArmAdapter = _readAdapterDeployed("balanceAdapters", "OriginARMWithdrawalQueueAssisted");
+        if (originArmAdapter != address(0) && readDeployedAddress("OriginARMWithdrawalQueueAssistant") == address(0)) {
+            // CREATE2 so the roles that DELEGATECALL it can name it before the deploy.
+            address assistant = _create2WithArgs(
+                type(OriginARMWithdrawalQueueAssistant).creationCode,
+                abi.encode(originArmAdapter),
+                "OriginARMWithdrawalQueueAssistant",
+                DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTANT
+            );
+            saveDeployedAddress("OriginARMWithdrawalQueueAssistant", assistant);
+            console2.log("Deployed OriginARMWithdrawalQueueAssistant:", assistant);
+        }
     }
 
     function _deployAdapter(string memory adapterName) internal returns (address) {
@@ -469,6 +498,16 @@ contract DeployBalanceAdapters is BaseDeployScript {
         // YO vaults meta-adapter (YoVault: held shares + pending escrowed redeems; instance set on NAV, ADR 0010)
         if (_equals(adapterName, "YoVaultsMeta")) {
             return _deployYoVaultsMeta(adapterName, navCalculator);
+        }
+
+        // Origin ARMs meta-adapter (held LP shares; open redeem requests are the assisted adapter's)
+        if (_equals(adapterName, "OriginARMsMeta")) {
+            return _deployOriginARMsMeta(adapterName, navCalculator);
+        }
+
+        // Yield Basis markets meta-adapter (LT wallet + gauge-staked legs at the LT's pricePerShare)
+        if (_equals(adapterName, "YieldBasisMarketsMeta")) {
+            return _deployYieldBasisMarketsMeta(adapterName, navCalculator);
         }
 
         // Wallet-held yield-token family. One delegation rather than seventeen branches here; address(0) means
@@ -584,6 +623,11 @@ contract DeployBalanceAdapters is BaseDeployScript {
         // StakeWise V3 exit queue: ticket-cached exit-queue adapter (assisted; ADR 0018).
         if (_equals(adapterName, "StakeWiseV3ExitQueueAssisted")) {
             return _deployStakeWiseV3ExitQueueAssisted(adapterName, navCalculator);
+        }
+
+        // Origin ARM redeem requests: request-id-cached assisted adapter for one ARM (ADR 0018).
+        if (_equals(adapterName, "OriginARMWithdrawalQueueAssisted")) {
+            return _deployOriginARMWithdrawalQueueAssisted(adapterName, navCalculator);
         }
 
         // Uniswap/PancakeSwap V3 meta-adapters (on-chain NFT enumeration; ADR 0010)
@@ -751,6 +795,26 @@ contract DeployBalanceAdapters is BaseDeployScript {
             navCalculator,
             "YoVaultsMetaBalanceAdapter",
             DeploySalts.YO_VAULTS_META
+        );
+    }
+
+    /// @notice CREATE2, NAV-only constructor (fleet-wide address pinned in `test/nav/Create2FleetWideAddresses.t.sol`).
+    function _deployOriginARMsMeta(string memory, address navCalculator) internal returns (address) {
+        return _create2NavOnly(
+            type(OriginARMsMetaBalanceAdapter).creationCode,
+            navCalculator,
+            "OriginARMsMetaBalanceAdapter",
+            DeploySalts.ORIGIN_ARMS_META
+        );
+    }
+
+    /// @notice CREATE2, NAV-only constructor (fleet-wide address pinned in `test/nav/Create2FleetWideAddresses.t.sol`).
+    function _deployYieldBasisMarketsMeta(string memory, address navCalculator) internal returns (address) {
+        return _create2NavOnly(
+            type(YieldBasisMarketsMetaBalanceAdapter).creationCode,
+            navCalculator,
+            "YieldBasisMarketsMetaBalanceAdapter",
+            DeploySalts.YIELD_BASIS_MARKETS_META
         );
     }
 
@@ -981,8 +1045,9 @@ contract DeployBalanceAdapters is BaseDeployScript {
     }
 
     /// @notice `DEFAULT_ADMIN_ROLE` holder for the assisted adapters (ADR 0030): the chain's Security Council Safe,
-    ///         which grants and revokes the keeper's `SUBMITTER_ROLE`. Unlike Merkl there is no address to pin (plain
-    ///         CREATE), so the end-state admin goes in directly; no submitter is granted at deploy.
+    ///         which grants and revokes the keeper's `SUBMITTER_ROLE`. Unlike Merkl the end-state admin goes in
+    ///         directly; for the CREATE2-deployed Origin ARM queue adapter that makes the Security Council part of its
+    ///         address. No submitter is granted at deploy.
     function _assistedAdmin() internal view returns (address admin) {
         admin = chainConfig.securityCouncil;
         if (admin == address(0)) revert AssistedAdminUnset();
@@ -1139,6 +1204,27 @@ contract DeployBalanceAdapters is BaseDeployScript {
             vaultsRegistry, underlyingToken, receiptSymbol, navCalculator, exitClaimDelay, _assistedAdmin()
         );
         return address(adapter);
+    }
+
+    function _deployOriginARMWithdrawalQueueAssisted(string memory adapterName, address navCalculator)
+        internal
+        returns (address)
+    {
+        // Assisted (ADR 0018/0030): caches ARM request ids only; values each live as min(request.assets,
+        // convertToAssets(request shares)) and re-checks withdrawer == account on every read. Admin = the chain's
+        // Security Council for the keeper's SUBMITTER_ROLE; none granted here. CREATE2, so the governance batch that
+        // registers it can be built before the deploy; the address depends on all four constructor args.
+        address arm =
+            vm.parseAddress(ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "arm"));
+        address underlyingToken = vm.parseAddress(
+            ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "underlyingToken")
+        );
+        return _create2WithArgs(
+            type(OriginARMWithdrawalQueueAssistedBalanceAdapter).creationCode,
+            abi.encode(arm, underlyingToken, navCalculator, _assistedAdmin()),
+            "OriginARMWithdrawalQueueAssistedBalanceAdapter",
+            DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTED
+        );
     }
 
     /// @notice Deploys the Uniswap V3 pools meta-adapter (ADR 0010; on-chain NFT enumeration via the NPM's

@@ -19,6 +19,9 @@ pragma solidity ^0.8;
 ///                                          the reward leg shares it too, told apart by positionKind=Rewards
 ///        YO_VAULTS                       → (address vault) — static; up to two Supplied legs sharing it: held shares
 ///                                          (isLocked=false) + pending escrowed redeem (isLocked=true)
+///        ORIGIN_ARMS                     → (address arm): held ARM LP shares, one Supplied leg in the ARM's liquidity asset
+///        YIELD_BASIS_MARKETS             → (address lt): ONE positionId, up to two legs in the LT's asset: wallet LT
+///                                          (Supplied) + gauge-staked LT (Staking), told apart by positionKind
 ///        MORPHO_VAULTS / GEARBOX_V3_MARKETS / GEARBOX_V3_CREDIT_ACCOUNTS / EULER_VAULTS / ERC4626 /
 ///        STAKEWISE_V3_VAULTS / FLUID_VAULTS / SYMBIOTIC_VAULTS → (address vault / market / credit account)
 ///        CAP                             → (address token: cUSD or stcUSD) — one leg per token
@@ -41,6 +44,8 @@ pragma solidity ^0.8;
 ///        LIDO_WITHDRAWAL                → (address withdrawalQueue)        — static coordinate
 ///        ETHENA_COOLDOWN                → (address sUSDe)                  — static coordinate
 ///        ETHERFI_WITHDRAWAL             → (address withdrawRequestNFT)     — static coordinate
+///        ORIGIN_ARM_WITHDRAWAL           → (address arm): static coordinate; requestId in
+///                                          positionInstanceId, one leg per open request
 ///        LIDO_STAKED_ETH                → (address token: wstETH | stETH)  — wallet-held, one leg per token
 ///        ETHERFI_STAKED_ETH             → (address token: eETH | weETH)
 ///        ROCKET_POOL_STAKED_ETH         → (address token: rETH)
@@ -120,6 +125,8 @@ library ProtocolIds {
     bytes32 internal constant MAPLE = keccak256("maple");
     bytes32 internal constant NEXUS_MUTUAL = keccak256("nexus-mutual");
     bytes32 internal constant YO = keccak256("yo"); // YO Protocol; unversioned, so this is also the brand
+    bytes32 internal constant ORIGIN = keccak256("origin"); // Origin Protocol; unversioned, so this is also the brand
+    bytes32 internal constant YIELD_BASIS = keccak256("yield-basis"); // unversioned, so this is also the brand
     // (CURVE below doubles as the Curve ecosystem id for CURVE_POOLS/CURVE_GAUGES.)
 
     // ── Per-product slugs (`protocolSubId`; selects the positionId decode schema) ──
@@ -167,6 +174,10 @@ library ProtocolIds {
 
     // YO (YoVault: held shares + pending escrowed redeems)
     bytes32 internal constant YO_VAULTS = keccak256("yo-vaults");
+    // Origin (ARM: held LP shares; the redeem queue is under ORIGIN_ARM_WITHDRAWAL below)
+    bytes32 internal constant ORIGIN_ARMS = keccak256("origin-arms");
+    // Yield Basis (LT shares held in the wallet + staked in the LT's gauge)
+    bytes32 internal constant YIELD_BASIS_MARKETS = keccak256("yield-basis-markets");
 
     // Compound
     bytes32 internal constant COMPOUND_V3 = keccak256("compound-v3");
@@ -201,6 +212,7 @@ library ProtocolIds {
     bytes32 internal constant LIDO_WITHDRAWAL = keccak256("lido-withdrawal");
     bytes32 internal constant ETHENA_COOLDOWN = keccak256("ethena-cooldown");
     bytes32 internal constant ETHERFI_WITHDRAWAL = keccak256("etherfi-withdrawal");
+    bytes32 internal constant ORIGIN_ARM_WITHDRAWAL = keccak256("origin-arm-withdrawal");
 
     // Wallet-held yield-bearing tokens (WalletTokenMetaBalanceAdapterBase family). The token is itself the
     // registered, priced NAV asset, so every positionId here is `abi.encode(address token)` and the

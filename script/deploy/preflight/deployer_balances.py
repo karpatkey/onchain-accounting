@@ -199,7 +199,8 @@ L1_FEE_OMITTED_PRICED = {10, 130, 204, 480, 5000, 8453, 42220, 57073}
 #                    address hits a non-contract and returns empty. Classified on THAT READING, not
 #                    on "Arc is an L1 so it has no DA fee" — that is the inference this set's
 #                    neighbours in L1_FEE_UNVERIFIED exist to forbid, and it is what produced hemi.
-L1_FEE_NONE_VERIFIED = {42161, 196, 1, 100, 143, 16661, 5042}
+#   43114 avalanche — no predeploy (codesize 0), read on-chain 2026-12-15; getL1Fee hits a non-contract.
+L1_FEE_NONE_VERIFIED = {42161, 196, 1, 100, 143, 16661, 5042, 43114}
 
 # NOT VERIFIED, AND NOT THE SAME AS VERIFIED-ZERO. These endpoints were unreachable from the
 # environment this classification was made in, so nothing was read from them. They are recorded as
@@ -208,12 +209,12 @@ L1_FEE_NONE_VERIFIED = {42161, 196, 1, 100, 143, 16661, 5042}
 # the runtime discovery probe in `one()` covers them the moment their RPC answers.
 #   9745  plasma     999   hyperevm    59144 linea
 #   56    bsc        137   polygon     146   sonic
-#   43114 avalanche  80094 berachain
-# Several of these are obviously not rollups (bsc, polygon, avalanche), and it would be easy to write
+#   80094 berachain
+# Several of these are obviously not rollups (bsc, polygon), and it would be easy to write
 # them into the verified set on that reasoning. That is exactly the inference that produced hemi — a
 # chain classified by what it looked like rather than by what it returned — so they stay here until
 # something reads them.
-L1_FEE_UNVERIFIED = {9745, 999, 59144, 56, 137, 146, 43114, 80094}
+L1_FEE_UNVERIFIED = {9745, 999, 59144, 56, 137, 146, 80094}
 L1_OMITTED_MIN_HEADROOM_WEI = 10**15  # 1e-3 native
 
 # FEE-SIDE CHECK. The headroom guard above covers a falling BALANCE; this covers a rising FEE.

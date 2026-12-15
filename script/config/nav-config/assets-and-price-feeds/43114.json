@@ -1,0 +1,21 @@
+{
+  "USDT": {
+    "address": "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7",
+    "$kindComment": "Native Tether on Avalanche (symbol 'USDt', name 'TetherToken', 6 decimals), the reserve Aave V3 and the Aave V4 Main and Forex Spokes list. NOT the bridged USDT.e (0xc7198437980c041c805A1EDcbA50c1Ce5db95118), a distinct token that is not registered. Read on-chain 2026-12-15.",
+    "accrualKind": "None",
+    "labels": [
+      "Tether",
+      "Stablecoin"
+    ],
+    "pegToleranceBps": 100,
+    "priceFeeds": [
+      {
+        "type": "Chainlink",
+        "$comment": "Chainlink USDT/USD on Avalanche: description 'USDT / USD', 8 decimals, aggregator 0x05D9c76A8f5Ff38c5040ccB50FFf9d6Aaa9eEB25. Heartbeat 86400 = Chainlink's declared value (reference-data-directory feeds-avalanche-mainnet.json, deviation 0.1%), per ADR 0025. Read 2026-12-15: answer 0.9992, 16.5 h since the last round.",
+        "address": "0xEBE676ee90Fe1112671f19b6B7459bC678B67e8a",
+        "heartbeat": 86400
+      }
+    ],
+    "note": "Peg-guarded at 100 bps like USDT on every other chain. No monitor feed, so no divergenceToleranceBps (the Base and Gnosis USDT pattern): RedStone publishes no USDT/USD push feed on Avalanche (its avalancheMultiFeed manifest has none), and the API3 USDT/USD communal proxy 0x4eadC6ee74b7Ceb09A4ad90a33eA2915fbefcf76 last updated 2025-12-21, a year stale. Checked 2026-12-15."
+  }
+}

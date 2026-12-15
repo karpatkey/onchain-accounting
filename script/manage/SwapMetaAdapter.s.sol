@@ -4,6 +4,8 @@ pragma solidity ^0.8;
 import {BaseDeployScript} from "../utils/BaseDeployScript.sol";
 import {ConfigReader} from "../utils/ConfigReader.sol";
 import {IMetaBalanceAdapter} from "../../src/balances/IMetaBalanceAdapter.sol";
+import {IPoolKeyRegistry} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IPoolKeyRegistry.sol";
+import {PoolKey} from "../../src/balances/MetaBalanceAdapters/uniswap/v4/IUniswapV4.sol";
 import {SafeTxBuilder} from "../utils/SafeTxBuilder.sol";
 import {console2} from "forge-std/console2.sol";
 
@@ -154,6 +156,51 @@ contract SwapMetaAdapter is BaseDeployScript {
     /// @notice `plan()` found no registered meta adapter whose address moved — nothing to swap on this chain.
     error NoMetaAdaptersToSwap(uint256 chainId);
 
+    /// @notice The PoolKeys the successor must be seeded with before it can value the carried instances.
+    /// @dev A V4-keyed adapter (Uniswap V4, Fables) learns a pool's key only when someone registers the preimage, so
+    ///      a freshly deployed successor reports NO assets for any carried instance — which `_assertSameProtocol`
+    ///      reads as a different protocol and reverts `AdapterMismatch`, blocking every swap of that family. The
+    ///      predecessor already holds the keys, and registration is permissionless and self-validating (a key is
+    ///      stored only under the instance it hashes to), so copying them across trusts the predecessor for nothing.
+    ///      Applies only when BOTH ends advertise {IPoolKeyRegistry}; any other pair returns no keys and the swap is
+    ///      unchanged. Collects only keys the predecessor has and the successor lacks, so a re-run, or a successor
+    ///      someone already seeded, emits nothing.
+    function _poolKeysToSeed(address old, address newAdapter, bytes32[] memory instances)
+        internal
+        view
+        returns (PoolKey[] memory keys)
+    {
+        if (instances.length == 0 || !_isPoolKeyRegistry(old) || !_isPoolKeyRegistry(newAdapter)) return keys;
+        keys = new PoolKey[](instances.length);
+        uint256 n;
+        for (uint256 i; i < instances.length; ++i) {
+            (PoolKey memory key, bool registered) = IPoolKeyRegistry(old).poolKeyOf(instances[i]);
+            if (!registered) continue;
+            (, bool seeded) = IPoolKeyRegistry(newAdapter).poolKeyOf(instances[i]);
+            if (!seeded) keys[n++] = key;
+        }
+        assembly {
+            mstore(keys, n)
+        }
+    }
+
+    /// @dev ERC-165 probe that reads a revert or a missing `supportsInterface` as "not a registry", so a non-V4
+    ///      adapter takes the unchanged path.
+    function _isPoolKeyRegistry(address adapter) internal view returns (bool) {
+        return _supportsInterface(adapter, type(IPoolKeyRegistry).interfaceId);
+    }
+
+    /// @dev The `code.length` guard is required, not defensive: against a code-less address the call "succeeds"
+    ///      empty and the decode then reverts in this frame, where `catch` cannot catch it.
+    function _supportsInterface(address adapter, bytes4 interfaceId) internal view returns (bool) {
+        if (adapter.code.length == 0) return false;
+        try IPinnedToNav(adapter).supportsInterface(interfaceId) returns (bool ok) {
+            return ok;
+        } catch {
+            return false;
+        }
+    }
+
     /// @dev Predecessor and successor must be the same protocol. `isAdapterRegistered(old)` is true for ANY
     ///      registered adapter, and `protocolName()` cannot be compared — a RENAME is a legitimate reason to swap,
     ///      and this script's first real use was exactly that. Comparing the underlying assets each reports for the
@@ -223,6 +270,15 @@ contract SwapMetaAdapter is BaseDeployScript {
         // Read the set before touching it; the clear below consumes exactly these coordinates.
         bytes32[] memory instances = navAdmin.getMetaInstances(old);
 
+        // Seed a V4-keyed successor from the predecessor's registry FIRST: unseeded, it reports no assets and the
+        // identity check below would refuse a genuine same-protocol swap. Broadcast on its own — registration is
+        // permissionless and harmless on an adapter that is not yet registered on the NAV.
+        PoolKey[] memory seed = _poolKeysToSeed(old, newAdapter, instances);
+        if (seed.length > 0) {
+            vm.broadcast();
+            IPoolKeyRegistry(newAdapter).registerPoolKeys(seed);
+        }
+
         // Predecessor and successor must be the same protocol (transposition guard). Shared with `plan()`.
         _assertSameProtocol(old, newAdapter, instances);
 
@@ -230,6 +286,7 @@ contract SwapMetaAdapter is BaseDeployScript {
         console2.log("  outgoing:", old, IHasProtocolName(old).protocolName());
         console2.log("  incoming:", newAdapter, IHasProtocolName(newAdapter).protocolName());
         console2.log("  instances carried:", instances.length);
+        console2.log("  pool keys seeded:", seed.length);
 
         vm.startBroadcast();
 
@@ -281,12 +338,7 @@ contract SwapMetaAdapter is BaseDeployScript {
     /// @dev Fail-closed `IMetaBalanceAdapter` probe. A revert, a missing function, or a `false` all mean
     ///      "cannot prove it is a meta adapter", which is the answer that stops the script.
     function _isMetaAdapter(address adapter) internal view returns (bool) {
-        if (adapter.code.length == 0) return false;
-        try IPinnedToNav(adapter).supportsInterface(type(IMetaBalanceAdapter).interfaceId) returns (bool ok) {
-            return ok;
-        } catch {
-            return false;
-        }
+        return _supportsInterface(adapter, type(IMetaBalanceAdapter).interfaceId);
     }
 
     function verify() public {
@@ -348,8 +400,9 @@ contract SwapMetaAdapter is BaseDeployScript {
     ///        - OLD addr = `deployments/<chainId>.pre-swap.json` `.balanceAdapters.<name>` (snapshotted by the
     ///                     preflight BEFORE the meta keys were cleared and `04` ran)
     ///      Per moved+registered pair it emits, ADJACENT and in this order (mirroring {run}):
-    ///      `removeMetaInstances(old,set)` [belt-and-braces, skipped when empty] + `removeBalanceAdapters([old])`
-    ///      + `addMetaBalanceAdapter(new,set)`. Fails CLOSED on any pair-integrity doubt. Safe defaults to
+    ///      [`registerPoolKeys(seed)` on the successor, V4-keyed pairs only] + `removeMetaInstances(old,set)`
+    ///      [belt-and-braces, skipped when empty] + `removeBalanceAdapters([old])` + `addMetaBalanceAdapter(new,set)`.
+    ///      Fails CLOSED on any pair-integrity doubt. Safe defaults to
     ///      `securityCouncil`; set `OPS_SAFE` to stamp the throwaway ops Safe instead.
     ///      **Regenerate immediately before signing** — a stale batch dies whole on `MetaInstanceNotFound` /
     ///      `DuplicateMetaInstance` / an address that already swapped.
@@ -369,8 +422,8 @@ contract SwapMetaAdapter is BaseDeployScript {
         string memory record = vm.readFile(string.concat("script/config/deployments/", idStr, ".json"));
         string memory preSwap = vm.readFile(string.concat("script/config/deployments/", idStr, ".pre-swap.json"));
 
-        // Upper bound of 3 calls per moved adapter; trimmed to `k` below.
-        SafeTxBuilder.Transaction[] memory batch = new SafeTxBuilder.Transaction[](names.length * 3);
+        // Upper bound of 4 calls per moved adapter; trimmed to `k` below.
+        SafeTxBuilder.Transaction[] memory batch = new SafeTxBuilder.Transaction[](names.length * 4);
         uint256 k;
         uint256 swapped;
 
@@ -400,36 +453,14 @@ contract SwapMetaAdapter is BaseDeployScript {
                 continue;
             }
 
-            // Fail CLOSED on pair integrity — a wrong old/new corrupts NAV, so stop the whole batch.
-            if (!_isMetaAdapter(old)) revert PredecessorNotMetaAdapter(old);
-            if (newA.code.length == 0) revert SuccessorHasNoCode(newA);
-            if (!IPinnedToNav(newA).supportsInterface(type(IMetaBalanceAdapter).interfaceId)) {
-                revert SuccessorNotMetaAdapter(newA);
-            }
-            address pinned = IPinnedToNav(newA).NAV_CALCULATOR();
-            if (pinned != nav) revert SuccessorPinnedToDifferentNav(newA, pinned, nav);
-
-            bytes32[] memory set = navAdmin.getMetaInstances(old);
-
-            // Same protocol on both ends — the transposition guard `run()` enforces, now shared, so a stale or
-            // mislabeled `.pre-swap.json` cannot pair a wrong old<->new under one config name (audit M-1).
-            _assertSameProtocol(old, newA, set);
-
-            // ADJACENT. `removeBalanceAdapters` clears the set itself now, so the leading `removeMetaInstances`
-            // is belt-and-braces and skipped when the set is empty.
-            if (set.length > 0) {
-                batch[k++] = SafeTxBuilder.call(nav, 0, abi.encodeCall(INavAdmin.removeMetaInstances, (old, set)));
-            }
-            address[] memory one = new address[](1);
-            one[0] = old;
-            batch[k++] = SafeTxBuilder.call(nav, 0, abi.encodeCall(INavAdmin.removeBalanceAdapters, (one)));
-            batch[k++] = SafeTxBuilder.call(nav, 0, abi.encodeCall(INavAdmin.addMetaBalanceAdapter, (newA, set)));
+            uint256 carried;
+            (k, carried) = _planSwap(navAdmin, nav, old, newA, batch, k);
 
             swapped++;
             console2.log("  swap", names[i]);
             console2.log("    old:", old, IHasProtocolName(old).protocolName());
             console2.log("    new:", newA, IHasProtocolName(newA).protocolName());
-            console2.log("    instances carried:", set.length);
+            console2.log("    instances carried:", carried);
         }
 
         if (swapped == 0) revert NoMetaAdaptersToSwap(chainId);
@@ -455,11 +486,59 @@ contract SwapMetaAdapter is BaseDeployScript {
             string.concat(idStr, "-swap-meta-adapters.json"),
             "Swap moved meta adapters (PR #338)",
             "Deregisters each moved meta adapter and re-registers its redeployed successor, carrying the instance "
-            "set across. Per adapter: [removeMetaInstances] + removeBalanceAdapters([old]) + "
-            "addMetaBalanceAdapter(new, set), kept ADJACENT so the MultiSend import makes them atomic - no window "
-            "in which a token is reported by two adapters (over-report) or by none (under-report).",
+            "set across. Per adapter: [registerPoolKeys(seed) on the successor] + [removeMetaInstances] + "
+            "removeBalanceAdapters([old]) + addMetaBalanceAdapter(new, set), kept ADJACENT so the MultiSend import "
+            "makes them atomic - no window in which a token is reported by two adapters (over-report) or by none "
+            "(under-report).",
             safe,
             batch
         );
+    }
+
+    /// @dev One moved pair of {plan}: integrity checks, then its calls appended to `batch` from index `k`. Split out
+    ///      so the per-pair logic — the seeding in particular — is testable without the per-chain config files
+    ///      {plan} reads. Returns the next free batch index and the number of instances carried.
+    function _planSwap(
+        INavAdmin navAdmin,
+        address nav,
+        address old,
+        address newA,
+        SafeTxBuilder.Transaction[] memory batch,
+        uint256 k
+    ) internal returns (uint256, uint256) {
+        // Fail CLOSED on pair integrity — a wrong old/new corrupts NAV, so stop the whole batch.
+        if (!_isMetaAdapter(old)) revert PredecessorNotMetaAdapter(old);
+        if (newA.code.length == 0) revert SuccessorHasNoCode(newA);
+        if (!IPinnedToNav(newA).supportsInterface(type(IMetaBalanceAdapter).interfaceId)) {
+            revert SuccessorNotMetaAdapter(newA);
+        }
+        address pinned = IPinnedToNav(newA).NAV_CALCULATOR();
+        if (pinned != nav) revert SuccessorPinnedToDifferentNav(newA, pinned, nav);
+
+        bytes32[] memory set = navAdmin.getMetaInstances(old);
+
+        // Seed a V4-keyed successor (see {_poolKeysToSeed}). Applied to the local simulation too, so the identity
+        // check below reads the successor the batch will leave behind; the batch carries the same call so the Safe
+        // performs it on chain, ahead of the swap that depends on it.
+        PoolKey[] memory seed = _poolKeysToSeed(old, newA, set);
+        if (seed.length > 0) {
+            IPoolKeyRegistry(newA).registerPoolKeys(seed);
+            batch[k++] = SafeTxBuilder.call(newA, 0, abi.encodeCall(IPoolKeyRegistry.registerPoolKeys, (seed)));
+        }
+
+        // Same protocol on both ends — the transposition guard `run()` enforces, now shared, so a stale or
+        // mislabeled `.pre-swap.json` cannot pair a wrong old<->new under one config name (audit M-1).
+        _assertSameProtocol(old, newA, set);
+
+        // ADJACENT. `removeBalanceAdapters` clears the set itself now, so the leading `removeMetaInstances`
+        // is belt-and-braces and skipped when the set is empty.
+        if (set.length > 0) {
+            batch[k++] = SafeTxBuilder.call(nav, 0, abi.encodeCall(INavAdmin.removeMetaInstances, (old, set)));
+        }
+        address[] memory one = new address[](1);
+        one[0] = old;
+        batch[k++] = SafeTxBuilder.call(nav, 0, abi.encodeCall(INavAdmin.removeBalanceAdapters, (one)));
+        batch[k++] = SafeTxBuilder.call(nav, 0, abi.encodeCall(INavAdmin.addMetaBalanceAdapter, (newA, set)));
+        return (k, set.length);
     }
 }

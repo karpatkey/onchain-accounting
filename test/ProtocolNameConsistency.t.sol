@@ -62,6 +62,7 @@ import {AaveV3SafetyModuleBalanceAdapter} from "src/balances/BalanceAdapters/Aav
 import {CapStablecoinBalanceAdapter} from "src/balances/BalanceAdapters/cap/CapStablecoinBalanceAdapter.sol";
 import {CapSavingsBalanceAdapter} from "src/balances/BalanceAdapters/cap/CapSavingsBalanceAdapter.sol";
 import {ERC20DefaultBalanceAdapter} from "src/balances/BalanceAdapters/ERC20DefaultBalanceAdapter.sol";
+import {SickleWalletBalanceAdapter} from "src/balances/BalanceAdapters/SickleWalletBalanceAdapter.sol";
 import {EthenaCooldownBalanceAdapter} from "src/balances/BalanceAdapters/EthenaCooldownBalanceAdapter.sol";
 import {KelpWithdrawalQueueBalanceAdapter} from "src/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.sol";
 import {LidoWithdrawalQueueBalanceAdapter} from "src/balances/BalanceAdapters/LidoWithdrawalQueueBalanceAdapter.sol";
@@ -136,6 +137,18 @@ import {
 import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
+import {
+    UniswapV3SicklePoolsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/vfat/UniswapV3SicklePoolsMetaBalanceAdapter.sol";
+import {V3PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/V3PositionIndex.sol";
+import {
+    UniswapV4SicklePoolsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/vfat/UniswapV4SicklePoolsMetaBalanceAdapter.sol";
+import {V4PositionIndex} from "src/balances/MetaBalanceAdapters/uniswap/v4/V4PositionIndex.sol";
+import {FablesRangeIndex} from "src/balances/MetaBalanceAdapters/fables/FablesRangeIndex.sol";
+import {
+    FablesSickleRangesMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/vfat/FablesSickleRangesMetaBalanceAdapter.sol";
 import {BalancesHarness} from "test/balances/Balances.t.sol";
 
 /// @dev Minimal deployed-bytecode stub. Several adapter constructors assert `code.length > 0` on their pinned
@@ -210,7 +223,7 @@ contract StaderWithdrawalManagerStub {
 ///
 ///      The invariant has two halves and they need different instruments:
 ///
-///        1. **Hardcoded names** (14 adapters) — a string literal in the adapter, so the name is in the bytecode.
+///        1. **Hardcoded names** (15 adapters) — a string literal in the adapter, so the name is in the bytecode.
 ///           Every one is deployed here and pinned to its `ProtocolNames` constant
 ///           (`test_hardcodedAdapters_matchCanonicalNames`). That is what makes "use the constant, not a literal" a
 ///           checked rule rather than an aspiration: a literal that drifts from its constant fails here even for
@@ -234,7 +247,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @dev Number of concrete meta adapters. Pinned so adding one fails `test_metaAdapterCensus` until the
     ///      author also adds it to `test_everyMetaAdapterReportsItsProtocolName`.
-    uint256 internal constant META_ADAPTER_COUNT = 42;
+    uint256 internal constant META_ADAPTER_COUNT = 45;
 
     /// @dev Number of concrete plain + assisted adapters, i.e. the family whose name is a bytecode LITERAL rather
     ///      than derived. Pinned so adding one fails `test_hardcodedAdapterCensus` until the author also adds it to
@@ -248,7 +261,9 @@ contract ProtocolNameConsistencyTest is Test {
     ///      sibling can appear — so both are asserted in {test_hardcodedAdapters_matchCanonicalNames} above.
     ///      `CapBalanceAdapterBase` is abstract and is not counted (the census walks `out/` for deployable artifacts).
     ///      13 -> **14** when `MerklRewardsAttestedBalanceAdapter` (attested family) was added.
-    uint256 internal constant HARDCODED_ADAPTER_COUNT = 14;
+    ///      14 -> **15** when `SickleWalletBalanceAdapter` was added: a second `ProtocolNames.WALLET` reporter beside
+    ///      `ERC20DefaultBalanceAdapter`, because the idle tokens it reports carry the wallet identity.
+    uint256 internal constant HARDCODED_ADAPTER_COUNT = 15;
 
     BalancesHarness internal nav;
     address internal stub;
@@ -263,7 +278,7 @@ contract ProtocolNameConsistencyTest is Test {
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
     /// @notice Every adapter that hardcodes its display name must report exactly its `ProtocolNames` constant.
-    /// @dev Covers all 14, including the single-member protocols (Kelp, Lido, Spark, Ethena, Stader, ether.fi,
+    /// @dev Covers all 15, including the single-member protocols (Kelp, Lido, Spark, Ethena, Stader, ether.fi,
     ///      Nexus Mutual, Merkl, Wallet) that no shared-protocol-id comparison can reach. Cap is no longer single-member:
     ///      its two leg adapters share `ProtocolNames.CAP` and both are asserted below. Deploying each adapter — rather
     ///      than restating its literal — is what keeps this non-tautological: the assertion reads the string out of
@@ -335,6 +350,11 @@ contract ProtocolNameConsistencyTest is Test {
             new MerklRewardsAttestedBalanceAdapter(stub, address(nav), address(this)).protocolName(),
             ProtocolNames.MERKL,
             "MerklRewards"
+        );
+        // The second Wallet reporter: a Sickle's idle tokens are wallet holdings, so a different display name here
+        // would split one holding into two peer "protocols" in any view grouping by name.
+        assertEq(
+            new SickleWalletBalanceAdapter(address(nav), stub).protocolName(), ProtocolNames.WALLET, "SickleWallet"
         );
     }
 
@@ -475,6 +495,26 @@ contract ProtocolNameConsistencyTest is Test {
         );
         i += _expectName(
             new UniswapV3PoolsMetaBalanceAdapter(stub, n).protocolName(), ProtocolNames.UNISWAP_V3, "UniswapV3Pools"
+        );
+
+        // vfat Sickle-held family (ADR 0026): the V3 member reports the SAME name as `UniswapV3PoolsMeta` — a holder
+        // indirection is not a protocol. V4 and Fables carry the two new slugs.
+        i += _expectName(
+            new UniswapV3SicklePoolsMetaBalanceAdapter(stub, address(new V3PositionIndex(stub, stub)), n, stub)
+                .protocolName(),
+            ProtocolNames.UNISWAP_V3,
+            "UniswapV3SicklePools"
+        );
+        i += _expectName(
+            new UniswapV4SicklePoolsMetaBalanceAdapter(stub, stub, address(new V4PositionIndex(stub, stub)), n, stub)
+                .protocolName(),
+            ProtocolNames.UNISWAP_V4,
+            "UniswapV4SicklePools"
+        );
+        i += _expectName(
+            new FablesSickleRangesMetaBalanceAdapter(stub, address(new FablesRangeIndex(stub)), stub, n).protocolName(),
+            ProtocolNames.FABLES,
+            "FablesSickleRanges"
         );
 
         // Wallet-held yield-token family: `protocolName()` derives from `_protocolId()` via forProtocolId —
@@ -636,7 +676,7 @@ contract ProtocolNameConsistencyTest is Test {
             Vm.DirEntry[] memory artifacts = vm.readDir(dirs[i].path);
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue;
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (!this.isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
                 count++;
             }
         }
@@ -658,7 +698,7 @@ contract ProtocolNameConsistencyTest is Test {
             for (uint256 j = 0; j < artifacts.length; j++) {
                 if (!_endsWith(artifacts[j].path, "BalanceAdapter.json")) continue;
                 if (_endsWith(artifacts[j].path, "MetaBalanceAdapter.json")) continue; // the meta family
-                if (!_isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
+                if (!this.isLiveConcreteArtifact(artifacts[j].path)) continue; // interface, abstract base, or stale
                 count++;
             }
         }
@@ -680,7 +720,11 @@ contract ProtocolNameConsistencyTest is Test {
     /// @dev Fails LOUD, not silent: if the artifact does not record a source path, it is COUNTED rather than
     ///      skipped, so an unrecognised artifact shape trips the census instead of quietly shrinking it. The
     ///      whole point of this test is that an unexplained count is a signal.
-    function _isLiveConcreteArtifact(string memory artifactPath) internal view returns (bool) {
+    /// @dev **External, and called through `this`, so each artifact is read in its own call frame.** An artifact
+    ///      is hundreds of KB of JSON and a frame's memory is only released when the frame returns; read in the
+    ///      census loop's frame, ~45 meta artifacts accumulate tens of MB and the quadratic memory-expansion cost
+    ///      runs past the block gas limit (`MemoryOOG`). One frame per artifact keeps the cost linear.
+    function isLiveConcreteArtifact(string calldata artifactPath) external view returns (bool) {
         string memory json = vm.readFile(artifactPath);
         if (bytes(vm.parseJsonString(json, ".bytecode.object")).length <= 2) return false; // "0x" or empty
         if (!vm.keyExists(json, ".ast.absolutePath")) return true; // undeterminable: count it, do not hide it
@@ -718,7 +762,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @notice Distinct protocols must not collide on one display name — otherwise a consumer grouping by name
     ///         would merge two genuinely different protocols, the mirror image of the Umbrella bug.
-    /// @dev **Known limitation — this list is hand-maintained.** It covers all 37 `ProtocolNames` constants today,
+    /// @dev **Known limitation — this list is hand-maintained.** It covers all 39 `ProtocolNames` constants today,
     ///      but nothing forces it to stay complete: adding a constant without adding it here passes silently, so a
     ///      duplicate introduced by copy-pasting a neighbour (say `AAVE_V4 = "Aave V3"`) would never be compared
     ///      against anything and this test would report green on exactly the collision it exists to find. There is
@@ -728,7 +772,7 @@ contract ProtocolNameConsistencyTest is Test {
     ///      `PROTOCOL_NAME_COUNT` pinned to the array's own length would be a tautology, not a guard. So: when you
     ///      add a `ProtocolNames` constant, add it to this array by hand. Revisit once `foundry.toml` is free.
     function test_distinctProtocolsHaveDistinctNames() public pure {
-        string[37] memory names = [
+        string[39] memory names = [
             ProtocolNames.WALLET,
             ProtocolNames.AAVE_V3,
             ProtocolNames.SPARK,
@@ -765,7 +809,9 @@ contract ProtocolNameConsistencyTest is Test {
             ProtocolNames.ANKR,
             ProtocolNames.RENZO,
             ProtocolNames.POLYGON,
-            ProtocolNames.YO
+            ProtocolNames.YO,
+            ProtocolNames.UNISWAP_V4,
+            ProtocolNames.FABLES
         ];
 
         for (uint256 i = 0; i < names.length; i++) {

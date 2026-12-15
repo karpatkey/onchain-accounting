@@ -32,9 +32,13 @@ contract OriginARMsMetaBalanceAdapter is MetaBalanceAdapter {
     constructor(address navCalculator_) MetaBalanceAdapter(navCalculator_) {}
 
     /// @notice Liquidity-asset value of `account`'s held (not requested) ARM shares.
+    /// @dev Zero shares short-circuit before `previewRedeem`: most accounts hold none, and every NAV read would
+    ///      otherwise pay the ARM's quote path for a value that is 0 by construction.
     function heldValue(address arm, address account) public view returns (uint256) {
         if (account == address(0)) return 0;
-        return ERC4626RedeemLib.redeemValue(arm, IOriginARM(arm).balanceOf(account));
+        uint256 shares = IOriginARM(arm).balanceOf(account);
+        if (shares == 0) return 0;
+        return ERC4626RedeemLib.redeemValue(arm, shares);
     }
 
     /// @inheritdoc MetaBalanceAdapter

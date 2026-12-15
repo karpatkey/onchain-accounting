@@ -99,6 +99,13 @@ contract OriginARMsMetaBalanceAdapterTest is Test {
         assertEq(_positions().length, 0);
     }
 
+    function test_zeroShares_skipsPreviewRedeem() public {
+        arm.setTotals(1_053e18, 1_000e18);
+        vm.expectCall(address(arm), abi.encodeWithSignature("previewRedeem(uint256)"), 0);
+        assertEq(adapter.heldValue(address(arm), alice), 0);
+        assertEq(_positions().length, 0);
+    }
+
     function test_zeroAccount_zero() public {
         arm.mint(address(0xdead), 1e18);
         assertEq(adapter.heldValue(address(arm), address(0)), 0);

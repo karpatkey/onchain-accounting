@@ -217,7 +217,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("OriginARMsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0x003b1A24e55181026d25e1E6D187D1dF51e1B5e0,
+            0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179,
             "OriginARMsMeta address moved - re-derive the governance batch calldata"
         );
     }

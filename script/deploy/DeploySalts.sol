@@ -112,6 +112,16 @@ library DeploySalts {
     /// @notice Version 1, not 2: never deployed before, so there is no plain-CREATE generation 1 to skip (same
     ///         reasoning as the wallet-held group below).
     uint256 internal constant YO_VAULTS_META = 1;
+    /// @notice Version 1: never deployed before (same reasoning as `YO_VAULTS_META`).
+    uint256 internal constant ORIGIN_ARMS_META = 1;
+    /// @notice Version 1: never deployed before (same reasoning as `YO_VAULTS_META`).
+    uint256 internal constant YIELD_BASIS_MARKETS_META = 1;
+
+    // The Origin ARM queue adapter takes (arm, underlyingToken, navCalculator, admin), all chain-specific (admin is
+    // the chain's Security Council), so its address is per chain, like the protocol-arg group below. Its assistant
+    // takes only the adapter address. Version 1: neither was ever deployed.
+    uint256 internal constant ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTED = 1;
+    uint256 internal constant ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTANT = 1;
 
     //
     // Wallet-held yield-token adapters (NAV-only constructor, CREATE2 same-address across chains)

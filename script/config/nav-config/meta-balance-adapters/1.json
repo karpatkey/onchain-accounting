@@ -61,7 +61,9 @@
       "0xfb7d54e0ce71efc8fffd3f4e1db0afa9265882da5cc76604b62adfac64501e80",
       "0xd601632eb1345413cde7418f228513bae6ca7fdc52a00384ea9239c2a9f9a935",
       "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99",
-      "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877"
+      "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877",
+      "0x7e585a933ffe8443c371b4f8cfeb4430f5f6a14c2f32a898c26662c67a1cb8b8",
+      "0x85252bb8485c99bba46fe149c7dd2aad83672640f53c630890673cf1848ba16e"
     ],
     "$instanceComment_wbtcUsdt86": "0xa921ef34e2fc7a27ccc50ae7e4b154e16c9799d3387076c421423ef52ac4df99 = Morpho market WBTC (collateral 0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599) / USDT (loan 0xdAC17F958D2ee523a2206206994597C13D831ec7), LLTV 86%, oracle 0x008bF4B1cDA0cc9f0e882E0697f036667652E1ef, IRM 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC. CONFIG SYNC ONLY: it is already in the live NAV's MorphoMarketsMeta instance set (position 15, added on-chain outside this file), read on-chain via getMetaInstances at block 26,630,966. Backup borrow venue of the WBTC Carry fund Safe 0x0295E5d0530C23E560CdbFc097C488a0A0D7752D (MANAGER in client-configs wbtc-carry-fund); no position at that block. Without this entry a future 06_Configure reconcile would removeMetaInstances it, and a later borrow there would show the USDT but not the debt.",
     "$instanceComment_xautUsdt77": "0xb7843fe78e7e7fd3106a1b939645367967d1f986c2e45edb8932ad1896450877 = Morpho market XAUt (collateral 0x68749665FF8D2d112Fa859AA293F07A622782F38) / USDT (loan 0xdAC17F958D2ee523a2206206994597C13D831ec7), LLTV 77%, oracle 0xc7d1FE3fBe90e8f755250CA3Ce4d2aE50873d9dc, IRM 0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC. The most liquid XAUt/USDT market on Ethereum (about $2.8M supplied, 83% utilisation per the Morpho API on 2026-12-14; idToMarketParams and market() confirmed on-chain at that date, supply 2.8375e12 USDT units). Both tokens are registered NAV assets, so the adapter emits an XAUt Collateral leg and a USDT debt leg. For the XAUt Carry (original) fund Safe 0x67269455871526A052cA89329218a41e810Ecc15. Config leads the chain: carried by the same Security Council timelock batch as the KPK USDT Yield vault."
@@ -214,6 +216,22 @@
       "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7"
     ],
     "$instanceComment_yoUsdEdge": "0x5DD8BFa6C5C68D05d25EF6143E05C11E26c4cDB7 = 'yoUSD Edge' (YoVault behind a TransparentUpgradeable proxy, impl 0xc84a6E01BFF58996540F1ABC22355A9DFE0d78DC; asset USDC, 6 dp). Verified on-chain 2026-11-12: previewRedeem(1e6) = 1,026,445 vs convertToAssets 1,026,456 (feeOnWithdraw 1e13 = 0.001%), pendingRedeemRequest(address) -> (grossAssets, shares)."
+  },
+  "OriginARMsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Origin ARM LP shares (held leg only), identity origin / origin-arms. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x68025A4615407993A680102b08a23A61D11C657C"
+    ],
+    "$instanceComment_armWeth": "0x68025A4615407993A680102b08a23A61D11C657C = Origin 'ARM-WETH' (MultiAssetARM proxy; liquidity asset WETH, 18 dp; base assets stETH, wstETH, eETH, weETH; claimDelay 600s). Not a registered NAV asset, so no double count with the ERC-20 default adapter. Held by the ETH Alpha Fund V2 Portfolio Safe."
+  },
+  "YieldBasisMarketsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): Yield Basis LTs, wallet + gauge-staked legs at pricePerShare, identity yield-basis / yield-basis-markets. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa"
+    ],
+    "$instanceComment_ybWeth": "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa = Yield Basis 'yb-WETH' LT (ASSET_TOKEN WETH, 18 dp; gauge = staker() 0xd829456FD63Ada7DE0657714A3A7A26DE403E3D8, ERC-4626 over the LT). Neither the LT nor the gauge is a registered NAV asset. Held by the ETH Alpha Fund V2 Portfolio Safe."
   },
   "PolygonStakingMeta": {
     "enabled": true,

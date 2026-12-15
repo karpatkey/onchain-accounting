@@ -78,6 +78,10 @@ import {
     SymbioticVaultsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/SymbioticVaultsMetaBalanceAdapter.sol";
 import {YoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/YoVaultsMetaBalanceAdapter.sol";
+import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/OriginARMsMetaBalanceAdapter.sol";
+import {
+    YieldBasisMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 import {InvertedChainlinkCustomPriceFeed} from "src/prices/protocols/InvertedChainlinkCustomPriceFeed.sol";
 import {MorphoMarketsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoMarketsMetaBalanceAdapter.sol";
 import {
@@ -684,6 +688,12 @@ abstract contract IntegrationFromConfigBase is TestEnvConfigurator {
         }
         if (_equals(name, "YoVaultsMeta")) {
             return address(new YoVaultsMetaBalanceAdapter(navAddr));
+        }
+        if (_equals(name, "OriginARMsMeta")) {
+            return address(new OriginARMsMetaBalanceAdapter(navAddr));
+        }
+        if (_equals(name, "YieldBasisMarketsMeta")) {
+            return address(new YieldBasisMarketsMetaBalanceAdapter(navAddr));
         }
         if (_equals(name, "GearboxV3MarketsMeta")) {
             return _deployGearboxV3MarketsMeta(name, navAddr);

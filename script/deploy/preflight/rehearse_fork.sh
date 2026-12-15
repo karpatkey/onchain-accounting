@@ -559,7 +559,8 @@ if [[ -n "$NEW_PROXY" ]]; then
   # so this is the assertion that proves the redeploy fixes it.
   for PAIR in "NexusMutualStakingPoolsAssistant:NexusMutualStakingPoolsAssisted" \
               "EtherFiWithdrawalQueueAssistant:EtherFiWithdrawalQueueAssisted" \
-              "StakeWiseV3ExitQueueAssistant:StakeWiseV3ExitQueueAssisted"; do
+              "StakeWiseV3ExitQueueAssistant:StakeWiseV3ExitQueueAssisted" \
+              "OriginARMWithdrawalQueueAssistant:OriginARMWithdrawalQueueAssisted"; do
     ASST_KEY=${PAIR%%:*}; ADAP_KEY=${PAIR##*:}
     ASST=$(jq -r ".${ASST_KEY} // \"\"" "script/config/deployments/${CHAIN_ID}.json")
     ADAP=$(jq -r ".balanceAdapters.${ADAP_KEY} // \"\"" "script/config/deployments/${CHAIN_ID}.json")

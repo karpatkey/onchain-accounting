@@ -542,6 +542,12 @@
         "threshold": 0.1,
         "feedCategory": "low"
       },
+      "0x427bacc4ca846f510fda2a2450d029dcf281625b": {
+        "name": "USAT / USD",
+        "declaredHeartbeat": 86400,
+        "threshold": 0.5,
+        "feedCategory": ""
+      },
       "0xebe676ee90fe1112671f19b6b7459bc678b67e8a": {
         "name": "USDT / USD",
         "declaredHeartbeat": 86400,

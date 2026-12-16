@@ -156,7 +156,7 @@ contract RateFeedGuardTest is Test {
         for (uint256 i; i < chains.length; ++i) {
             total += _countGuarded(chains[i]);
         }
-        // 19 ENABLED rate-feed-bearing instances: 9 mainnet, 5 Arbitrum, 4 Base, 1 Gnosis. Each verified on-chain.
+        // 18 ENABLED rate-feed-bearing instances: 8 mainnet, 5 Arbitrum, 4 Base, 1 Gnosis. Each verified on-chain.
         // (Counts ENABLED entries since issue #357; it used to count every entry, enabled or not.)
         // (Census header kept in step with the assertion below: it read 20 / 8 mainnet after #302's OETH
         // removal and was not updated when wARS took mainnet back to 9 — see the 2026-08-15 note.)
@@ -239,7 +239,9 @@ contract RateFeedGuardTest is Test {
         // `ezETHCrossRate` monitors are `enabled: false`. A REMOVAL, so no new pair identity needed confirming.
         // 2026-11-17: 20 -> 19 (issue #371). Arbitrum `rsETHCrossRate` is deleted from config: Chainlink is
         // deprecating the RSETH/ETH market feed it read, so rsETH on Arbitrum runs on its primary alone. A REMOVAL.
-        assertEq(total, 19, "rate-feed instance count changed - re-verify description() on the new set");
+        // 2026-12-16: 19 -> 18 (issue #392). Mainnet `ETHxCrossRate` is deleted from config: Chainlink sunsets the
+        // ETHx/ETH market feed it read on 2027-01-06, so ETHx runs on its primary alone. A REMOVAL.
+        assertEq(total, 18, "rate-feed instance count changed - re-verify description() on the new set");
     }
 
     function _countGuarded(uint256 chainId) internal view returns (uint256 n) {

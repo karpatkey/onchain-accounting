@@ -105,6 +105,9 @@ import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 import {
+    FlexTroveManagersMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/FlexTroveManagersMetaBalanceAdapter.sol";
+import {
     OriginARMWithdrawalQueueAssistedBalanceAdapter
 } from "src/balances/AssistedBalanceAdapters/OriginARMWithdrawalQueueAssistedBalanceAdapter.sol";
 import {FluidFTokensMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidFTokensMetaBalanceAdapter.sol";
@@ -248,7 +251,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @dev Number of concrete meta adapters. Pinned so adding one fails `test_metaAdapterCensus` until the
     ///      author also adds it to `test_everyMetaAdapterReportsItsProtocolName`.
-    uint256 internal constant META_ADAPTER_COUNT = 44;
+    uint256 internal constant META_ADAPTER_COUNT = 45;
 
     /// @dev Number of concrete plain + assisted adapters, i.e. the family whose name is a bytecode LITERAL rather
     ///      than derived. Pinned so adding one fails `test_hardcodedAdapterCensus` until the author also adds it to
@@ -439,6 +442,9 @@ contract ProtocolNameConsistencyTest is Test {
         i += _expectName(new OriginARMsMetaBalanceAdapter(n).protocolName(), ProtocolNames.ORIGIN, "OriginARMs");
         i += _expectName(
             new YieldBasisMarketsMetaBalanceAdapter(n).protocolName(), ProtocolNames.YIELD_BASIS, "YieldBasisMarkets"
+        );
+        i += _expectName(
+            new FlexTroveManagersMetaBalanceAdapter(n).protocolName(), ProtocolNames.FLEX, "FlexTroveManagers"
         );
         i += _expectName(new FluidFTokensMetaBalanceAdapter(n).protocolName(), ProtocolNames.FLUID, "FluidFTokens");
         i += _expectName(

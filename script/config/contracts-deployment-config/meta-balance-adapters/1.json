@@ -134,6 +134,11 @@
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving Yield Basis LTs. Per LT it emits up to two legs in ASSET_TOKEN under positionId abi.encode(lt): wallet LT (Supplied) and gauge-staked LT (Staking, gauge previewRedeem to LT), both valued at the LT's oracle-based pricePerShare (net of admin fees). Identity yield-basis / yield-basis / yield-basis-markets. CREATE2, NAV-only constructor.",
     "constructor": {}
   },
+  "FlexTroveManagersMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving Flex TroveManagers. Per trove the account opened at owner_index 0..31 and still owns (ACTIVE or ZOMBIE), it emits a Collateral leg in collateral_token() and a Borrowed debt leg in borrow_token() (get_trove_debt_after_interest) under positionId abi.encode(troveManager), troveId in positionInstanceId. Identity flex / flex / flex-troves. CREATE2, NAV-only constructor.",
+    "constructor": {}
+  },
   "PolygonStakingMeta": {
     "enabled": true,
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every Polygon PoS ValidatorShare. NOTE THE CHAIN - Polygon PoS staking is settled on ETHEREUM L1 by StakeManager 0x5e3Ef299fDDf15eAa0432E6e66473ace8c13D908, which mints one ValidatorShare per validator; this is a chain-1 adapter despite the protocol's name. Emits a Staking leg (delegated principal) and a Rewards leg (unclaimed rewards) per validator, both denominated in POL. underlyingToken is POL and is independently checkable: StakeManager.token() returns exactly this address (verified on-chain 2026-08-26). It is passed rather than derived to match the family idiom and to avoid pinning the StakeManager too; ValidatorShare.polToken() is NOT a usable source - it returns address(0) on the live contracts. The active validator set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from nav-config). Identity derived on-chain: positionId = ValidatorShare address.",

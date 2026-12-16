@@ -40,6 +40,9 @@ import {
 import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
+import {
+    FlexTroveManagersMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/FlexTroveManagersMetaBalanceAdapter.sol";
 
 /// @title Create2FleetWideAddresses — pins the addresses that must be identical on every chain
 /// @notice Derives each CREATE2 address from (creation code, NAV proxy, salt) and asserts it equals the value
@@ -273,6 +276,20 @@ contract Create2FleetWideAddressesTest is Test {
             derived,
             0x8A301651eD393029E75eDC8383A90bF79332c2d3,
             "YieldBasisMarketsMeta address moved - re-derive the governance batch calldata"
+        );
+    }
+
+    function testFlexTroveManagersMetaAddress() public {
+        address derived = _derive(
+            type(FlexTroveManagersMetaBalanceAdapter).creationCode,
+            "FlexTroveManagersMetaBalanceAdapter",
+            DeploySalts.FLEX_TROVE_MANAGERS_META
+        );
+        emit log_named_address("FlexTroveManagersMeta CREATE2 address", derived);
+        assertEq(
+            derived,
+            0x75390b2513F2c844c836E8ae09ebf418e8211EE0,
+            "FlexTroveManagersMeta address moved - re-derive the governance batch calldata"
         );
     }
 

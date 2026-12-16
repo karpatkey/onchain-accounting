@@ -36,6 +36,9 @@ import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
 import {
+    FlexTroveManagersMetaBalanceAdapter
+} from "../../src/balances/MetaBalanceAdapters/FlexTroveManagersMetaBalanceAdapter.sol";
+import {
     AaveSavingsWalletMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/walletYield/AaveSavingsWalletMetaBalanceAdapter.sol";
 import {
@@ -231,6 +234,7 @@ contract DeployBalanceAdapters is BaseDeployScript {
         _deployIfEnabled("YoVaultsMeta"); // Meta-adapter: YO vaults (YoVault); held + pending-redeem legs; instance set on NAV (ADR 0010)
         _deployIfEnabled("OriginARMsMeta"); // Meta-adapter: Origin ARM LP shares (held leg only); instance set on NAV (ADR 0010)
         _deployIfEnabled("YieldBasisMarketsMeta"); // Meta-adapter: Yield Basis LTs; wallet + gauge-staked legs at pricePerShare; instance set on NAV (ADR 0010)
+        _deployIfEnabled("FlexTroveManagersMeta"); // Meta-adapter: Flex troves; collateral + debt-after-interest legs per owned trove; instance set on NAV (ADR 0010)
 
         // --- Wallet-held yield tokens (ADR 0010 meta family; one adapter per protocol) ---
         // Each reports the RAW `balanceOf` of a token that is itself a registered, priced NAV asset, so the
@@ -508,6 +512,11 @@ contract DeployBalanceAdapters is BaseDeployScript {
         // Yield Basis markets meta-adapter (LT wallet + gauge-staked legs at the LT's pricePerShare)
         if (_equals(adapterName, "YieldBasisMarketsMeta")) {
             return _deployYieldBasisMarketsMeta(adapterName, navCalculator);
+        }
+
+        // Flex trove-managers meta-adapter (per owned trove: collateral + debt after interest)
+        if (_equals(adapterName, "FlexTroveManagersMeta")) {
+            return _deployFlexTroveManagersMeta(adapterName, navCalculator);
         }
 
         // Wallet-held yield-token family. One delegation rather than seventeen branches here; address(0) means
@@ -815,6 +824,16 @@ contract DeployBalanceAdapters is BaseDeployScript {
             navCalculator,
             "YieldBasisMarketsMetaBalanceAdapter",
             DeploySalts.YIELD_BASIS_MARKETS_META
+        );
+    }
+
+    /// @notice CREATE2, NAV-only constructor (fleet-wide address pinned in `test/nav/Create2FleetWideAddresses.t.sol`).
+    function _deployFlexTroveManagersMeta(string memory, address navCalculator) internal returns (address) {
+        return _create2NavOnly(
+            type(FlexTroveManagersMetaBalanceAdapter).creationCode,
+            navCalculator,
+            "FlexTroveManagersMetaBalanceAdapter",
+            DeploySalts.FLEX_TROVE_MANAGERS_META
         );
     }
 

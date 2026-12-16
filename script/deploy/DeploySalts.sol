@@ -116,6 +116,8 @@ library DeploySalts {
     uint256 internal constant ORIGIN_ARMS_META = 1;
     /// @notice Version 1: never deployed before (same reasoning as `YO_VAULTS_META`).
     uint256 internal constant YIELD_BASIS_MARKETS_META = 1;
+    /// @notice Version 1: never deployed before (same reasoning as `YO_VAULTS_META`).
+    uint256 internal constant FLEX_TROVE_MANAGERS_META = 1;
 
     // The Origin ARM queue adapter takes (arm, underlyingToken, navCalculator, admin), all chain-specific (admin is
     // the chain's Security Council), so its address is per chain, like the protocol-arg group below. Its assistant

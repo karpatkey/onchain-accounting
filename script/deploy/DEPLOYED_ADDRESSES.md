@@ -135,7 +135,7 @@ could not give them a shared address. Read those per-chain from the deployment r
 | Scroll | 534352 | impl + proxy | — | — |
 | X Layer | 196 | impl + proxy | — | — |
 | Celo | 42220 | impl + proxy | — | — |
-| Avalanche | 43114 | impl + proxy; AVAX feed, USDt, USAT + 2 adapters pending | — | 0 (2 pending) |
+| Avalanche | 43114 | impl + proxy; AVAX feed, USDt, USAT, Merkl-wrapped USAT + 3 adapters pending | — | 0 (3 pending) |
 | Mantle | 5000 | impl + proxy | — | — |
 | World Chain | 480 | impl + proxy | — | — |
 | Monad | 143 | impl + proxy | — | — |
@@ -180,7 +180,7 @@ positions there.
 | MorphoMarketsMeta ☆ | `0xCFf47e28B51a7f4599150f73c348E1a155A93437` | 42161 | — | Arbitrum's Morpho is a separate deployment at `0x6c247b1F…8F5e` |
 | OriginARMWithdrawalQueueAssisted ☆ | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` | 1 | — | its constructor takes the Origin WETH ARM `0x68025A4615407993A680102b08a23A61D11C657C`, WETH and the admin (the Security Council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537`) alongside the NAV; that ARM exists on Ethereum only |
 | FluidVaultsMeta ☆ | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` | 1 | 56, 137, 8453, 9745, 42161 | Fluid deploys its VaultResolver deterministically at `0xA5C3E165…95cC` on all six |
-| MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161** | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all seven, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
+| MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161**; 43114 pending | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all seven, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
 
 Membership of the Uniswap V3 list is decided by **calling** `name()`/`factory()` on the candidate chain, never
 by checking that the address has code: several chains carry unrelated code at `0xC36442…FE88`, and Base's real
@@ -328,6 +328,14 @@ not depend on the sender. Registration, with USDt, USAT, the Chainlink AVAX/USD 
 (pre-registered by `initialize()` with no feed), and the instances in `nav-config/meta-balance-adapters/43114.json`
 (the Aave V3 data provider and the V4 Main and Forex spokes), is a Security Council `scheduleBatch` through the NAV
 timelock, which can only execute once both are deployed.
+
+`MerklRewards` ☆ `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is pending too, at the same address as on the seven
+chains above. Unlike the Aave adapters its address depends on `DEPLOYER_EOA` (the constructor admin), so `04` must run
+with `DEPLOYER_EOA=0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72`. That EOA holds its `DEFAULT_ADMIN_ROLE` until it
+grants `SUBMITTER_ROLE` to the keeper and hands the admin to the security-council Safe (`grantRole`, then
+`renounceRole`), as on mainnet. The same timelock batch registers it with `addBalanceAdapters` and registers Merkl's
+"Tether America USD (wrapped)" `0x2CD993C00326778fE7613c76917cb623FE58533C` (`USAT_MerklWrapped`, priced like
+USAT), the token the Avalanche Merkl campaigns pay in, which the adapter would otherwise skip.
 
 ## Assisted-adapter assistants (per chain, plain CREATE)
 

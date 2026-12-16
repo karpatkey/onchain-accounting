@@ -15,6 +15,10 @@ import {
     AaveV3InstancesMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/AaveV3InstancesMetaBalanceAdapter.sol";
 import {AaveV4SpokesMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/AaveV4SpokesMetaBalanceAdapter.sol";
+import {
+    MerklRewardsAttestedBalanceAdapter,
+    IMerklDistributor
+} from "src/balances/AttestedBalanceAdapters/MerklRewardsAttestedBalanceAdapter.sol";
 
 interface ITimelockBatch {
     function scheduleBatch(
@@ -48,17 +52,18 @@ interface IAaveV4SpokeView {
     function getUserTotalDebt(uint256 reserveId, address user) external view returns (uint256);
 }
 
-/// @notice Onboards native AVAX's feed, USDt, USAT and the Aave V3/V4 meta-adapters on the live Avalanche NAV, the
-///         way the Security Council batch does: the adapters are CREATE2-deployed as 04 deploys them and the batch
-///         runs through the real timelock. The batch inputs are pinned here, so a later config edit cannot move the op
-///         id; `testConfigCarriesTheBatch` checks that the config still holds them and still enables both adapters.
+/// @notice Onboards native AVAX's feed, USDt, USAT, the Aave V3/V4 meta-adapters, the Merkl rewards adapter and
+///         the Merkl-wrapped USAT it pays in on the live Avalanche NAV, the way the Security Council batch does: the
+///         adapters are CREATE2-deployed as 04 deploys them and the batch runs through the real timelock. The batch inputs are pinned here, so a later config edit cannot move the op
+///         id; `testConfigCarriesTheBatch` checks that the config still holds them and still enables the adapters.
 contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
     uint256 internal constant CHAIN_ID = 43114;
     uint256 internal constant FORK_BLOCK = 103_193_600;
 
-    /// @dev The salt and op id of the SC batch B rev3 payload (scheduleBatch on the Avalanche timelock).
-    bytes32 internal constant SALT = keccak256("avax-usdt-aave-nav-v3");
-    bytes32 internal constant EXPECTED_OP_ID = 0x1bf5143571920a4cf46de376ace17dd873acc6b1769addbbfd6a6ad44e81a905;
+    /// @dev The salt and op id of the SC batch B rev4 payload (scheduleBatch on the Avalanche timelock): rev3's eight
+    ///      calls unchanged, then the Merkl-wrapped USAT and the Merkl rewards adapter.
+    bytes32 internal constant SALT = keccak256("avax-usdt-aave-nav-v4");
+    bytes32 internal constant EXPECTED_OP_ID = 0x2ed7de6a117a8895bd305f18ce8bee40746aad149fdc2b70b425517b151cc44d;
 
     address internal constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address internal constant NATIVE = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
@@ -82,6 +87,13 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
     address internal constant AAVE_V3_DATA_PROVIDER = 0x243Aa95cAC2a25651eda86e80bEe66114413c43b;
     address internal constant AAVE_V4_MAIN_SPOKE = 0x435272CefF93a1E657E8ABfdf0A13e95900A3a56;
     address internal constant AAVE_V4_FOREX_SPOKE = 0x6a37776B5E026dBdF043b4F933c323C84DD1B514;
+    /// @dev Merkl's PullTokenWrapperAllowImmutable for USAT: the Aave V4 USDt, USAT and borrow campaigns pay in it and
+    ///      a claim pays native USAT 1:1. Registered with USAT's feed and peg, as mainnet registers its USDC wrapper.
+    address internal constant USAT_MERKL_WRAPPED = 0x2CD993C00326778fE7613c76917cb623FE58533C;
+    address internal constant MERKL_DISTRIBUTOR = 0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae;
+    address internal constant MERKL_REWARDS = 0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF;
+    /// @dev 04's DEPLOYER_EOA: part of the Merkl adapter's init code (initial admin), so it fixes the address.
+    address internal constant KPK_DEPLOYER_EOA = 0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72;
 
     /// @dev Real holders at FORK_BLOCK; each holds USDt positions only in the instance it exercises. The two V4
     ///      holders also hold native AVAX (about 0.997 and 0.659), so their NAV is flagged stale before the batch.
@@ -112,10 +124,21 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         ConfigReader.ChainConfig memory cc = ConfigReader.readChainConfig(vm, CHAIN_ID);
         securityCouncil = cc.securityCouncil;
         deployer = cc.manager;
+        assertEq(deployer, KPK_DEPLOYER_EOA, "chain config manager is not the KPK deployer EOA");
 
+        _deployAdapters();
+        v3Instances.push(_instance(AAVE_V3_DATA_PROVIDER));
+        v4Instances.push(_instance(AAVE_V4_MAIN_SPOKE));
+        v4Instances.push(_instance(AAVE_V4_FOREX_SPOKE));
+    }
+
+    // ─── the batch ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    function _deployAdapters() internal {
         assertEq(
             _deployLikeScript04(
                 type(AaveV3InstancesMetaBalanceAdapter).creationCode,
+                abi.encode(nav),
                 "AaveV3InstancesMetaBalanceAdapter",
                 DeploySalts.AAVE_V3_INSTANCES_META
             ),
@@ -125,24 +148,30 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertEq(
             _deployLikeScript04(
                 type(AaveV4SpokesMetaBalanceAdapter).creationCode,
+                abi.encode(nav),
                 "AaveV4SpokesMetaBalanceAdapter",
                 DeploySalts.AAVE_V4_SPOKES_META
             ),
             V4_META,
             "AaveV4SpokesMeta CREATE2 address moved"
         );
-        v3Instances.push(_instance(AAVE_V3_DATA_PROVIDER));
-        v4Instances.push(_instance(AAVE_V4_MAIN_SPOKE));
-        v4Instances.push(_instance(AAVE_V4_FOREX_SPOKE));
+        assertEq(
+            _deployLikeScript04(
+                type(MerklRewardsAttestedBalanceAdapter).creationCode,
+                abi.encode(MERKL_DISTRIBUTOR, nav, KPK_DEPLOYER_EOA),
+                "MerklRewardsAttestedBalanceAdapter",
+                DeploySalts.MERKL_REWARDS
+            ),
+            MERKL_REWARDS,
+            "MerklRewards CREATE2 address moved"
+        );
     }
 
-    // ─── the batch ────────────────────────────────────────────────────────────────────────────────────────────────
-
-    function _deployLikeScript04(bytes memory creationCode, string memory name, uint256 version)
+    function _deployLikeScript04(bytes memory creationCode, bytes memory args, string memory name, uint256 version)
         internal
         returns (address predicted)
     {
-        bytes memory initCode = abi.encodePacked(creationCode, abi.encode(nav));
+        bytes memory initCode = abi.encodePacked(creationCode, args);
         bytes32 salt = ConfigReader.computeSalt(name, version);
         predicted = vm.computeCreate2Address(salt, keccak256(initCode), CREATE2_DEPLOYER);
         assertEq(predicted.code.length, 0, "adapter already deployed on Avalanche: drop the fork deploy");
@@ -162,15 +191,24 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         labels[1] = "Stablecoin";
     }
 
-    /// @dev Calls 1 and 3 to 6 are what RegisterAssets plans for this config (config keys are read in file
-    ///      order: AVAX, USDT, USAT), 7 and 8 what 06_Configure emits. Call 2 classifies native AVAX as 08 classified
-    ///      every other chain's native token; no script plans it here because 08 ran on Avalanche before AVAX was in
-    ///      config.
+    /// @dev The labels the Merkl-wrapped USAT carries: USAT's, plus the wrapper label mainnet's USDC wrapper carries.
+    function _wrapperLabels() internal pure returns (string[] memory labels) {
+        labels = new string[](3);
+        labels[0] = "Tether";
+        labels[1] = "Stablecoin";
+        labels[2] = "Merkl wrapper";
+    }
+
+    /// @dev Calls 1 to 8 are the rev3 batch, unchanged. Calls 1 and 3 to 6 are what RegisterAssets plans for this
+    ///      config (config keys are read in file order: AVAX, USDT, USAT), 7 and 8 what 06_Configure emits. Call 2
+    ///      classifies native AVAX as 08 classified every other chain's native token; no script plans it here because
+    ///      08 ran on Avalanche before AVAX was in config. Calls 9 and 10 are RegisterAssets for USAT_MerklWrapped,
+    ///      11 the `addBalanceAdapters` 06 emits for MerklRewards: the one call that registered it on mainnet.
     ///      06's `_ensureManager` grant to the deployer EOA is not part of the batch: the NAV's MANAGER is the timelock.
     function _batch() internal view returns (address[] memory targets, uint256[] memory values, bytes[] memory data) {
-        targets = new address[](8);
-        values = new uint256[](8);
-        data = new bytes[](8);
+        targets = new address[](11);
+        values = new uint256[](11);
+        data = new bytes[](11);
         targets[0] = nav;
         data[0] = abi.encodeCall(
             NAVCalculator.addOrModifyPriceFeed, (NATIVE, AVAX_USD_FEED, IPrices.PriceType.Chainlink, AVAX_HEARTBEAT)
@@ -195,12 +233,35 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         data[6] = abi.encodeCall(NAVCalculator.addMetaBalanceAdapter, (V3_META, v3Instances));
         targets[7] = nav;
         data[7] = abi.encodeCall(NAVCalculator.addMetaBalanceAdapter, (V4_META, v4Instances));
+        targets[8] = akr;
+        data[8] = abi.encodeCall(
+            IAssetKindRegistry.registerAsset,
+            (
+                USAT_MERKL_WRAPPED,
+                USAT_USD_FEED,
+                IPrices.PriceType.Chainlink,
+                USAT_HEARTBEAT,
+                AccrualKind.None,
+                _wrapperLabels()
+            )
+        );
+        targets[9] = nav;
+        data[9] = abi.encodeCall(NAVCalculator.setPegTolerance, (USAT_MERKL_WRAPPED, uint32(USAT_PEG_BPS)));
+        address[] memory merkl = new address[](1);
+        merkl[0] = MERKL_REWARDS;
+        targets[10] = nav;
+        data[10] = abi.encodeCall(NAVCalculator.addBalanceAdapters, (merkl));
     }
 
     /// @dev Applies the batch as the timelock, without the delay, so prices stay fresh for the value checks.
     function _applyAsTimelock() internal {
+        _applyCalls(0, 11);
+    }
+
+    /// @dev Applies batch calls [from, to) as the timelock.
+    function _applyCalls(uint256 from, uint256 to) internal {
         (address[] memory targets,, bytes[] memory data) = _batch();
-        for (uint256 i; i < targets.length; ++i) {
+        for (uint256 i = from; i < to; ++i) {
             vm.prank(timelock);
             (bool ok, bytes memory ret) = targets[i].call(data[i]);
             if (!ok) {
@@ -291,7 +352,7 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertEq(ITimelockBatch(timelock).getTimestamp(onchain), 0, "op id already scheduled");
     }
 
-    /// @dev The config still carries every batch input and enables both adapters in the files 04 and 06 read, so
+    /// @dev The config still carries every batch input and enables every adapter in the files 04 and 06 read, so
     ///      neither script skips an adapter the batch registers.
     function testConfigCarriesTheBatch() public view {
         _assertConfigAsset("AVAX", NATIVE, AVAX_USD_FEED, AVAX_HEARTBEAT, 0);
@@ -307,8 +368,25 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
             keccak256(abi.encode(_tetherLabels())),
             "USAT labels"
         );
+        _assertConfigAsset("USAT_MerklWrapped", USAT_MERKL_WRAPPED, USAT_USD_FEED, USAT_HEARTBEAT, USAT_PEG_BPS);
+        assertEq(
+            keccak256(abi.encode(ConfigReader.readAssetLabels(vm, CHAIN_ID, "USAT_MerklWrapped"))),
+            keccak256(abi.encode(_wrapperLabels())),
+            "USAT_MerklWrapped labels"
+        );
         _assertConfigAdapter("AaveV3InstancesMeta", v3Instances);
         _assertConfigAdapter("AaveV4SpokesMeta", v4Instances);
+        assertTrue(ConfigReader.isAdapterEnabled(vm, CHAIN_ID, "balanceAdapters", "MerklRewards"), "04 would skip it");
+        assertTrue(
+            ConfigReader.isAdapterEnabled(vm, CHAIN_ID, "navBalanceAdapters", "MerklRewards"), "06 would skip it"
+        );
+        assertEq(
+            vm.parseAddress(
+                ConfigReader.readAdapterParam(vm, CHAIN_ID, "balanceAdapters", "MerklRewards", "distributor")
+            ),
+            MERKL_DISTRIBUTOR,
+            "MerklRewards distributor"
+        );
     }
 
     function _assertConfigAsset(string memory symbol, address asset, address feed, uint256 heartbeat, uint256 pegBps)
@@ -377,6 +455,17 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertTrue(n.isAdapterRegistered(V4_META), "AaveV4SpokesMeta not registered");
         assertEq(keccak256(abi.encode(n.getMetaInstances(V3_META))), keccak256(abi.encode(v3Instances)));
         assertEq(keccak256(abi.encode(n.getMetaInstances(V4_META))), keccak256(abi.encode(v4Instances)));
+        assertTrue(n.isAssetRegistered(USAT_MERKL_WRAPPED), "Merkl-wrapped USAT not registered");
+        assertEq(n.getPriceFeedCount(USAT_MERKL_WRAPPED), 1, "wrapper feed count");
+        IPrices.PriceFeedConfig memory wf = n.getPriceFeedAt(USAT_MERKL_WRAPPED, 0);
+        assertEq(wf.priceFeed, USAT_USD_FEED, "wrapper feed");
+        assertEq(wf.chainlinkHeartbeat, USAT_HEARTBEAT, "wrapper heartbeat");
+        assertTrue(wf.priceType == IPrices.PriceType.Chainlink, "wrapper feed type");
+        assertEq(n.getAssetPricing(USAT_MERKL_WRAPPED).pegToleranceBps, USAT_PEG_BPS, "wrapper peg tolerance");
+        assertEq(n.getAssetPricing(USAT_MERKL_WRAPPED).divergenceToleranceBps, 0, "wrapper has no monitor tolerance");
+        (, AccrualKind wrapperAccrual) = IAssetKindRegistry(akr).getAssetKind(USAT_MERKL_WRAPPED);
+        assertTrue(wrapperAccrual == AccrualKind.None, "wrapper accrual kind");
+        assertTrue(n.isAdapterRegistered(MERKL_REWARDS), "MerklRewards not registered");
     }
 
     function testAaveV3UsdtSupplyIsValued() public {
@@ -476,27 +565,125 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertFalse(IAssetKindRegistry(akr).isClassified(NATIVE), "native already classified");
         assertFalse(n.isAssetRegistered(USDT), "USDt already registered");
         assertFalse(n.isAssetRegistered(USAT), "USAT already registered");
+        assertFalse(n.isAssetRegistered(USAT_MERKL_WRAPPED), "Merkl-wrapped USAT already registered");
 
         _applyAsTimelock();
 
-        assertEq(n.getAssetCount(), assetsBefore + 2, "only USDt and USAT are added");
+        assertEq(n.getAssetCount(), assetsBefore + 3, "only USDt, USAT and the Merkl-wrapped USAT are added");
         assertTrue(n.isAssetRegistered(NATIVE), "native registration changed");
         assertEq(n.getPriceFeedCount(NATIVE), 1, "native gains exactly one feed");
         assertTrue(IAssetKindRegistry(akr).isClassified(NATIVE), "native not classified");
         assertEq(address(n.assetKindRegistry()), akrBefore, "AssetKindRegistry pointer changed");
 
         address[] memory adaptersAfter = n.getAllAdapters();
-        assertEq(adaptersAfter.length, adaptersBefore.length + 2, "only the two meta-adapters are added");
+        assertEq(adaptersAfter.length, adaptersBefore.length + 3, "only the two meta-adapters and Merkl are added");
         for (uint256 i; i < adaptersBefore.length; ++i) {
             assertEq(adaptersAfter[i], adaptersBefore[i], "existing adapter moved");
         }
         assertEq(adaptersAfter[adaptersBefore.length], V3_META);
         assertEq(adaptersAfter[adaptersBefore.length + 1], V4_META);
+        assertEq(adaptersAfter[adaptersBefore.length + 2], MERKL_REWARDS);
 
         assertTrue(n.hasRole(DEFAULT_ADMIN, timelock), "timelock lost admin");
         assertTrue(n.hasRole(MANAGER, timelock), "timelock lost MANAGER");
         assertTrue(n.hasRole(MANAGER, akr), "AssetKindRegistry lost MANAGER");
         assertFalse(n.hasRole(MANAGER, deployer), "deployer EOA gained MANAGER");
         assertFalse(n.hasRole(MANAGER, securityCouncil), "SC gained MANAGER");
+    }
+
+    // ─── Merkl rewards ────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// @dev At MERKL_FORK_BLOCK root MERKL_ROOT is live and V4_MAIN_HOLDER, a USDt lender on the Main spoke, has
+    ///      MERKL_CUMULATIVE wrapped-USAT units in it from one campaign, none claimed. The proof is the Merkl API's for
+    ///      that root (GET /v4/users/{user}/rewards?chainId=43114).
+    uint256 internal constant MERKL_FORK_BLOCK = 103_295_048;
+    bytes32 internal constant MERKL_ROOT = 0xacdcd1e9518ce9311657e39e349a2e16994cbe5caf2190453e205a77dd9fd7f5;
+    bytes32 internal constant MERKL_CAMPAIGN = 0x9f5c373c6dedfbcbc5586dd90b2fff459e4175df4c34e02f2e13f2a3ca05ab7a;
+    uint256 internal constant MERKL_CUMULATIVE = 556_292_388;
+
+    function _merklAllocation() internal pure returns (MerklRewardsAttestedBalanceAdapter.Allocation[] memory allocs) {
+        bytes32[] memory p = new bytes32[](15);
+        p[0] = 0xed70cfe85d06be78bd91e4ceedbfc3e85c0ba734c1f8af74a2dd559e32178ec1;
+        p[1] = 0x03365186589c3f34974c0be626ce6759db8fabbff81309482df1b3b44a5f4458;
+        p[2] = 0xc69a80196c1ae818f19fc7d154e24f840742f92e281a9a428797f8cb21fb2759;
+        p[3] = 0x47b21e98266a9a969c08f11a02b7548d7c2eea2fb28b632889f3bbea9121e720;
+        p[4] = 0x1b2d3e4ce0705d635cae47c82274951766153a2c4631579c53702aaf7dab8449;
+        p[5] = 0x9e70f2bde9c7e7446be95b6f93f52049048c13f5a59076c175d9c8bdddcbf7eb;
+        p[6] = 0x53a1254bc0cef6d3b708649352d929e7000617084381d27cefd3f35a9c95deda;
+        p[7] = 0x13051d9ee40ba314f6b6b705d39293dd970ba3c6a2e08793f9fe19addc99c14c;
+        p[8] = 0x34398aa76939375dd9ccfe522ac8bc044bcd4fd53663a573629ec797c249e2bd;
+        p[9] = 0xbf8d19cb3b7f7f06626f7797b7b15013ae99611fc1e696b36194671cc22da6af;
+        p[10] = 0xfa98116d4b251a8a69d9b44179dffc54c60d257f7257493c4fee93aab47d9e23;
+        p[11] = 0xf59cb9086934a2d0a7fd610349f27d5d9aa9bd5227d79214bd5fd6e5275dfde0;
+        p[12] = 0x9534116381ed985206bdfa29ef39880dc2d7a339b4bf5c03de3ea1ea2fe3b681;
+        p[13] = 0x3790e7164238e693143d957ec4c72b5a338e1d625f440f985fe4fd2569edca9e;
+        p[14] = 0x3907f40625537b36af431db1cc2afb6f8e9b26b86c98989fc13358021f89cf89;
+        MerklRewardsAttestedBalanceAdapter.CampaignShare[] memory c =
+            new MerklRewardsAttestedBalanceAdapter.CampaignShare[](1);
+        c[0] = MerklRewardsAttestedBalanceAdapter.CampaignShare({
+            campaignId: MERKL_CAMPAIGN, subCampaignId: bytes32(0), cumulativeAmount: MERKL_CUMULATIVE
+        });
+        allocs = new MerklRewardsAttestedBalanceAdapter.Allocation[](1);
+        allocs[0] = MerklRewardsAttestedBalanceAdapter.Allocation({
+            token: USAT_MERKL_WRAPPED, cumulativeAmount: MERKL_CUMULATIVE, proof: p, campaigns: c
+        });
+    }
+
+    function _merklLegs(address account) internal view returns (INAVCalculator.Position[] memory legs) {
+        INAVCalculator.Position[] memory ps = _positions(account);
+        uint256 n;
+        for (uint256 i; i < ps.length; ++i) {
+            if (ps[i].balanceAdapter == MERKL_REWARDS) n++;
+        }
+        legs = new INAVCalculator.Position[](n);
+        n = 0;
+        for (uint256 i; i < ps.length; ++i) {
+            if (ps[i].balanceAdapter == MERKL_REWARDS) legs[n++] = ps[i];
+        }
+    }
+
+    /// @dev The admin EOA grants a keeper SUBMITTER_ROLE and the keeper submits the live proof for a USDt lender's
+    ///      unclaimed rewards. With the adapter registered but not the wrapper (calls 1 to 8 and 11) the NAV counts
+    ///      nothing, because the adapter skips an unregistered reward token; calls 9 and 10 make it count the rewards
+    ///      as Merkl-wrapped USAT at the USAT/USD answer, with no stale or irregular flag.
+    function testUnclaimedMerklUsatRewardsAreValued() public {
+        createSelectForkWithCadence(getAlchemyUrl("avax-mainnet"), MERKL_FORK_BLOCK);
+        _deployAdapters();
+        assertEq(IMerklDistributor(MERKL_DISTRIBUTOR).getMerkleRoot(), MERKL_ROOT, "fixture moved: Merkl root");
+        (uint208 claimedAmt,,) = IMerklDistributor(MERKL_DISTRIBUTOR).claimed(V4_MAIN_HOLDER, USAT_MERKL_WRAPPED);
+        assertEq(claimedAmt, 0, "fixture moved: rewards claimed");
+
+        MerklRewardsAttestedBalanceAdapter merkl = MerklRewardsAttestedBalanceAdapter(MERKL_REWARDS);
+        assertTrue(merkl.hasRole(DEFAULT_ADMIN, KPK_DEPLOYER_EOA), "deployer EOA is not the adapter admin");
+        address keeper = makeAddr("merklKeeper");
+        MerklRewardsAttestedBalanceAdapter.Allocation[] memory allocs = _merklAllocation();
+        vm.expectRevert();
+        vm.prank(keeper);
+        merkl.submitProofs(V4_MAIN_HOLDER, allocs);
+
+        _applyCalls(0, 8);
+        _applyCalls(10, 11);
+        vm.startPrank(KPK_DEPLOYER_EOA);
+        merkl.grantRole(merkl.SUBMITTER_ROLE(), keeper);
+        vm.stopPrank();
+        vm.prank(keeper);
+        merkl.submitProofs(V4_MAIN_HOLDER, allocs);
+        assertEq(_merklLegs(V4_MAIN_HOLDER).length, 0, "rewards counted in an unregistered wrapper");
+        INAVCalculator.NAV memory before = INAVCalculator(nav).getAccountNav(V4_MAIN_HOLDER, address(0));
+
+        _applyCalls(8, 10);
+
+        INAVCalculator.Position[] memory legs = _merklLegs(V4_MAIN_HOLDER);
+        assertEq(legs.length, 1, "one Merkl leg");
+        assertEq(legs[0].balanceAsset.asset, USAT_MERKL_WRAPPED, "leg is not the Merkl-wrapped USAT");
+        assertEq(legs[0].amount, MERKL_CUMULATIVE, "unclaimed rewards");
+        assertFalse(legs[0].isDebt, "rewards leg is debt");
+        assertFalse(legs[0].stale, "wrapper price stale");
+        assertEq(legs[0].price, _feedAnswer(USAT_USD_FEED), "wrapper not at the USAT/USD answer");
+        INAVCalculator.NAV memory afterNav = INAVCalculator(nav).getAccountNav(V4_MAIN_HOLDER, address(0));
+        int256 expected = int256(MERKL_CUMULATIVE) * legs[0].price * int256(10 ** afterNav.quoteAsset.decimals)
+            / int256(10 ** (6 + uint256(legs[0].priceDecimals)));
+        assertApproxEqAbs(afterNav.value - before.value, expected, 1, "NAV did not grow by the unclaimed USAT");
+        _assertNavClean(V4_MAIN_HOLDER);
     }
 }

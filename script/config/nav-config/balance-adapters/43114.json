@@ -1,1 +1,6 @@
-{}
+{
+  "MerklRewards": {
+    "enabled": true,
+    "$comment": "Registered via addBalanceAdapters, as on mainnet. Merkl pays the Aave V4 USDt, USAT and borrow incentives on Avalanche in the wrapper USAT_MerklWrapped, so that asset must be registered too: the adapter skips an unregistered reward token."
+  }
+}

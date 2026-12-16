@@ -47,23 +47,38 @@ interface IAaveV4SpokeView {
     function getUserTotalDebt(uint256 reserveId, address user) external view returns (uint256);
 }
 
-/// @notice Onboards USDt and the Aave V3/V4 meta-adapters on the live Avalanche NAV, the way the Security Council
-///         batch does: the timelock calls are built from nav-config (as RegisterAssets + 06_Configure plan them), the
-///         adapters are CREATE2-deployed as 04 deploys them, and the batch runs through the real timelock.
+/// @notice Onboards native AVAX's feed, USDt and the Aave V3/V4 meta-adapters on the live Avalanche NAV, the way the
+///         Security Council batch does: the adapters are CREATE2-deployed as 04 deploys them and the batch runs
+///         through the real timelock. The batch inputs are pinned here, so a later config edit cannot move the op id;
+///         `testConfigCarriesTheBatch` checks that the config still holds them and still enables both adapters.
 contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
     uint256 internal constant CHAIN_ID = 43114;
     uint256 internal constant FORK_BLOCK = 103_193_600;
 
-    /// @dev The salt and op id of the SC batch B payload (scheduleBatch on the Avalanche timelock).
-    bytes32 internal constant SALT = keccak256("avax-usdt-aave-nav-v1");
-    bytes32 internal constant EXPECTED_OP_ID = 0x596c78d5f93c455b67e6b538d0738d720ed03c53203c982cfda1f7c5e198dd5d;
+    /// @dev The salt and op id of the SC batch B rev2 payload (scheduleBatch on the Avalanche timelock).
+    bytes32 internal constant SALT = keccak256("avax-usdt-aave-nav-v2");
+    bytes32 internal constant EXPECTED_OP_ID = 0xbb20fc263a58a704befd2e13c3d9e57f2bbb3f2b4d4b2c2e5b3ccbba8247f570;
 
     address internal constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address internal constant NATIVE = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
     bytes32 internal constant MANAGER = keccak256("MANAGER");
     bytes32 internal constant DEFAULT_ADMIN = bytes32(0);
 
-    /// @dev Real holders at FORK_BLOCK; each holds USDt positions only in the instance it exercises.
+    // ─── batch inputs, as nav-config/*/43114.json held them when the payload was built ──────────────────────────
+    address internal constant AVAX_USD_FEED = 0x0A77230d17318075983913bC2145DB16C7366156;
+    uint256 internal constant AVAX_HEARTBEAT = 120;
+    address internal constant USDT = 0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7;
+    address internal constant USDT_USD_FEED = 0xEBE676ee90Fe1112671f19b6B7459bC678B67e8a;
+    uint256 internal constant USDT_HEARTBEAT = 86_400;
+    uint256 internal constant USDT_PEG_BPS = 100;
+    address internal constant V3_META = 0xa1b3c695A768A6Ce571fF699F463224CB32260C1;
+    address internal constant V4_META = 0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3;
+    address internal constant AAVE_V3_DATA_PROVIDER = 0x243Aa95cAC2a25651eda86e80bEe66114413c43b;
+    address internal constant AAVE_V4_MAIN_SPOKE = 0x435272CefF93a1E657E8ABfdf0A13e95900A3a56;
+    address internal constant AAVE_V4_FOREX_SPOKE = 0x6a37776B5E026dBdF043b4F933c323C84DD1B514;
+
+    /// @dev Real holders at FORK_BLOCK; each holds USDt positions only in the instance it exercises. The two V4
+    ///      holders also hold native AVAX (about 0.997 and 0.659), so their NAV is flagged stale before the batch.
     address internal constant V3_HOLDER = 0x00720d6FA0a17923feb81AeE5a5eEcf9df17052D;
     address internal constant V3_AUSDT = 0x6ab707Aca953eDAeFBc4fD23bA73294241490620;
     address internal constant V4_MAIN_HOLDER = 0x7E913f3416e79ADfF21918d9006A5600A22a2e44;
@@ -73,11 +88,9 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
 
     address internal nav;
     address internal timelock;
+    address internal akr;
     address internal securityCouncil;
     address internal deployer;
-    address internal usdt;
-    address internal v3Meta;
-    address internal v4Meta;
     bytes32[] internal v3Instances;
     bytes32[] internal v4Instances;
 
@@ -87,23 +100,32 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
 
         nav = ConfigReader.readDeployedAddress(vm, CHAIN_ID, "NAVCalculatorProxy");
         timelock = ConfigReader.readDeployedAddress(vm, CHAIN_ID, "TimelockController");
+        akr = ConfigReader.readDeployedAddress(vm, CHAIN_ID, "AssetKindRegistry");
         ConfigReader.ChainConfig memory cc = ConfigReader.readChainConfig(vm, CHAIN_ID);
         securityCouncil = cc.securityCouncil;
         deployer = cc.manager;
-        usdt = vm.parseAddress(ConfigReader.readAssetAddress(vm, CHAIN_ID, "USDT"));
 
-        v3Meta = _deployLikeScript04(
-            type(AaveV3InstancesMetaBalanceAdapter).creationCode,
-            "AaveV3InstancesMetaBalanceAdapter",
-            DeploySalts.AAVE_V3_INSTANCES_META
+        assertEq(
+            _deployLikeScript04(
+                type(AaveV3InstancesMetaBalanceAdapter).creationCode,
+                "AaveV3InstancesMetaBalanceAdapter",
+                DeploySalts.AAVE_V3_INSTANCES_META
+            ),
+            V3_META,
+            "AaveV3InstancesMeta CREATE2 address moved"
         );
-        v4Meta = _deployLikeScript04(
-            type(AaveV4SpokesMetaBalanceAdapter).creationCode,
-            "AaveV4SpokesMetaBalanceAdapter",
-            DeploySalts.AAVE_V4_SPOKES_META
+        assertEq(
+            _deployLikeScript04(
+                type(AaveV4SpokesMetaBalanceAdapter).creationCode,
+                "AaveV4SpokesMetaBalanceAdapter",
+                DeploySalts.AAVE_V4_SPOKES_META
+            ),
+            V4_META,
+            "AaveV4SpokesMeta CREATE2 address moved"
         );
-        v3Instances = _metaInstances("AaveV3InstancesMeta");
-        v4Instances = _metaInstances("AaveV4SpokesMeta");
+        v3Instances.push(_instance(AAVE_V3_DATA_PROVIDER));
+        v4Instances.push(_instance(AAVE_V4_MAIN_SPOKE));
+        v4Instances.push(_instance(AAVE_V4_FOREX_SPOKE));
     }
 
     // ─── the batch ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -121,42 +143,41 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertGt(predicted.code.length, 0, "CREATE2 address mismatch");
     }
 
-    function _metaInstances(string memory adapterName) internal view returns (bytes32[] memory inst) {
-        address[] memory addrs =
-            ConfigReader.readAdapterAddressArray(vm, CHAIN_ID, "navMetaBalanceAdapters", adapterName, "instances");
-        inst = new bytes32[](addrs.length);
-        for (uint256 i; i < addrs.length; ++i) {
-            inst[i] = bytes32(uint256(uint160(addrs[i])));
-        }
+    function _instance(address a) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(a)));
     }
 
-    /// @dev The MANAGER calls in the order RegisterAssets then 06_Configure emit them for this config. 06's
-    ///      `_ensureManager` grant to the deployer EOA is not part of the batch: the NAV's MANAGER is the timelock.
-    function _batch() internal view returns (address[] memory targets, uint256[] memory values, bytes[] memory data) {
-        assertEq(ConfigReader.getAssetSymbols(vm, CHAIN_ID).length, 1, "batch covers USDT only");
-        assertEq(ConfigReader.assetFeedCount(vm, CHAIN_ID, "USDT"), 1, "batch covers one feed");
-        (IPrices.PriceType pt, bool validType) = ConfigReader.readAssetFeedPriceType(vm, CHAIN_ID, "USDT", 0);
-        require(validType, "feed type");
-        (AccrualKind accrual, bool validAccrual) = ConfigReader.readAssetAccrualKind(vm, CHAIN_ID, "USDT");
-        require(validAccrual, "accrual kind");
-        address feed = vm.parseAddress(ConfigReader.readAssetFeedAddress(vm, CHAIN_ID, "USDT", 0));
-        uint256 heartbeat = vm.parseUint(ConfigReader.readAssetFeedHeartbeat(vm, CHAIN_ID, "USDT", 0));
-        uint256 pegBps = ConfigReader.readAssetPegToleranceBps(vm, CHAIN_ID, "USDT");
+    function _usdtLabels() internal pure returns (string[] memory labels) {
+        labels = new string[](2);
+        labels[0] = "Tether";
+        labels[1] = "Stablecoin";
+    }
 
-        targets = new address[](4);
-        values = new uint256[](4);
-        data = new bytes[](4);
-        targets[0] = ConfigReader.readDeployedAddress(vm, CHAIN_ID, "AssetKindRegistry");
+    /// @dev Calls 1, 3 and 4 are what RegisterAssets plans for this config (AVAX first: config keys are read in
+    ///      order), 5 and 6 what 06_Configure emits. Call 2 classifies native AVAX as 08 classified every other
+    ///      chain's native token; no script plans it here because 08 ran on Avalanche before AVAX was in config.
+    ///      06's `_ensureManager` grant to the deployer EOA is not part of the batch: the NAV's MANAGER is the timelock.
+    function _batch() internal view returns (address[] memory targets, uint256[] memory values, bytes[] memory data) {
+        targets = new address[](6);
+        values = new uint256[](6);
+        data = new bytes[](6);
+        targets[0] = nav;
         data[0] = abi.encodeCall(
-            IAssetKindRegistry.registerAsset,
-            (usdt, feed, pt, heartbeat, accrual, ConfigReader.readAssetLabels(vm, CHAIN_ID, "USDT"))
+            NAVCalculator.addOrModifyPriceFeed, (NATIVE, AVAX_USD_FEED, IPrices.PriceType.Chainlink, AVAX_HEARTBEAT)
         );
-        targets[1] = nav;
-        data[1] = abi.encodeCall(NAVCalculator.setPegTolerance, (usdt, uint32(pegBps)));
-        targets[2] = nav;
-        data[2] = abi.encodeCall(NAVCalculator.addMetaBalanceAdapter, (v3Meta, v3Instances));
+        targets[1] = akr;
+        data[1] = abi.encodeCall(IAssetKindRegistry.setAssetKind, (NATIVE, AccrualKind.None));
+        targets[2] = akr;
+        data[2] = abi.encodeCall(
+            IAssetKindRegistry.registerAsset,
+            (USDT, USDT_USD_FEED, IPrices.PriceType.Chainlink, USDT_HEARTBEAT, AccrualKind.None, _usdtLabels())
+        );
         targets[3] = nav;
-        data[3] = abi.encodeCall(NAVCalculator.addMetaBalanceAdapter, (v4Meta, v4Instances));
+        data[3] = abi.encodeCall(NAVCalculator.setPegTolerance, (USDT, uint32(USDT_PEG_BPS)));
+        targets[4] = nav;
+        data[4] = abi.encodeCall(NAVCalculator.addMetaBalanceAdapter, (V3_META, v3Instances));
+        targets[5] = nav;
+        data[5] = abi.encodeCall(NAVCalculator.addMetaBalanceAdapter, (V4_META, v4Instances));
     }
 
     /// @dev Applies the batch as the timelock, without the delay, so prices stay fresh for the value checks.
@@ -182,7 +203,7 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         INAVCalculator.Position[] memory ps = _positions(account);
         for (uint256 i; i < ps.length; ++i) {
             if (ps[i].balanceAdapter != adapter) continue;
-            assertEq(ps[i].balanceAsset.asset, usdt, "adapter leg is not USDt");
+            assertEq(ps[i].balanceAsset.asset, USDT, "adapter leg is not USDt");
             assertFalse(ps[i].stale, "USDt price stale at the fork block");
             _assertPriceAboutOne(ps[i]);
             net += ps[i].isDebt ? -int256(ps[i].amount) : int256(ps[i].amount);
@@ -195,6 +216,45 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertApproxEqRel(uint256(p.price), one, 0.01e18, "USDt price is not about 1");
     }
 
+    /// @dev No stale or irregular asset, no sequencer flag: the read a fund keeper gates on.
+    function _assertNavClean(address account) internal view {
+        INAVCalculator.NAV memory v = INAVCalculator(nav).getAccountNav(account, address(0));
+        assertEq(v.stalePriceAssets.length, 0, "NAV flags a stale price");
+        assertEq(v.irregularPriceAssets.length, 0, "NAV flags an irregular price");
+        assertFalse(v.sequencerDown, "NAV flags the sequencer");
+    }
+
+    function _assertOnlyAvaxStale(address account) internal view {
+        INAVCalculator.NAV memory v = INAVCalculator(nav).getAccountNav(account, address(0));
+        assertEq(v.stalePriceAssets.length, 1, "expected exactly one stale asset before the batch");
+        assertEq(v.stalePriceAssets[0].asset, NATIVE, "expected native AVAX stale before the batch");
+    }
+
+    /// @dev NAV in USD equals the USDt amount (6 dp) plus the account's native AVAX (18 dp), each at the NAV's own
+    ///      price, within one unit of rounding per leg.
+    function _assertNavValue(address account, int256 usdtAmount) internal view {
+        INAVCalculator.NAV memory v = INAVCalculator(nav).getAccountNav(account, address(0));
+        int256 quoteOne = int256(10 ** v.quoteAsset.decimals);
+        (int256 up, uint8 upd) = _price(account, USDT);
+        int256 expected = usdtAmount * up * quoteOne / int256(10 ** (6 + uint256(upd)));
+        if (account.balance > 0) {
+            (int256 ap, uint8 apd) = _price(account, NATIVE);
+            expected += int256(account.balance) * ap * quoteOne / int256(10 ** (18 + uint256(apd)));
+        }
+        assertApproxEqAbs(v.value, expected, 4, "NAV is not USDt plus AVAX at the NAV's prices");
+    }
+
+    function _price(address account, address asset) internal view returns (int256 price, uint8 pd) {
+        INAVCalculator.Position[] memory ps = _positions(account);
+        for (uint256 i; i < ps.length; ++i) {
+            if (ps[i].balanceAsset.asset != asset) continue;
+            assertFalse(ps[i].stale, "price stale at the fork block");
+            assertGt(ps[i].price, 0, "unpriced");
+            return (ps[i].price, ps[i].priceDecimals);
+        }
+        revert("no position in asset");
+    }
+
     // ─── tests ────────────────────────────────────────────────────────────────────────────────────────────────────
 
     function testBatchMatchesPayloadOpId() public view {
@@ -204,6 +264,48 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertEq(local, onchain, "local and onchain op id differ");
         assertEq(onchain, EXPECTED_OP_ID, "batch drifted from the SC payload: rebuild it");
         assertEq(ITimelockBatch(timelock).getTimestamp(onchain), 0, "op id already scheduled");
+    }
+
+    /// @dev The config still carries every batch input and enables both adapters in the files 04 and 06 read, so
+    ///      neither script skips an adapter the batch registers.
+    function testConfigCarriesTheBatch() public view {
+        _assertConfigAsset("AVAX", NATIVE, AVAX_USD_FEED, AVAX_HEARTBEAT, 0);
+        _assertConfigAsset("USDT", USDT, USDT_USD_FEED, USDT_HEARTBEAT, USDT_PEG_BPS);
+        assertEq(
+            keccak256(abi.encode(ConfigReader.readAssetLabels(vm, CHAIN_ID, "USDT"))),
+            keccak256(abi.encode(_usdtLabels())),
+            "USDT labels"
+        );
+        _assertConfigAdapter("AaveV3InstancesMeta", v3Instances);
+        _assertConfigAdapter("AaveV4SpokesMeta", v4Instances);
+    }
+
+    function _assertConfigAsset(string memory symbol, address asset, address feed, uint256 heartbeat, uint256 pegBps)
+        internal
+        view
+    {
+        assertEq(vm.parseAddress(ConfigReader.readAssetAddress(vm, CHAIN_ID, symbol)), asset, symbol);
+        assertEq(vm.parseAddress(ConfigReader.readAssetFeedAddress(vm, CHAIN_ID, symbol, 0)), feed, symbol);
+        assertEq(vm.parseUint(ConfigReader.readAssetFeedHeartbeat(vm, CHAIN_ID, symbol, 0)), heartbeat, symbol);
+        (IPrices.PriceType pt, bool validType) = ConfigReader.readAssetFeedPriceType(vm, CHAIN_ID, symbol, 0);
+        assertTrue(validType && pt == IPrices.PriceType.Chainlink, symbol);
+        (AccrualKind accrual, bool validAccrual) = ConfigReader.readAssetAccrualKind(vm, CHAIN_ID, symbol);
+        assertTrue(validAccrual && accrual == AccrualKind.None, symbol);
+        assertEq(ConfigReader.readAssetPegToleranceBps(vm, CHAIN_ID, symbol), pegBps, symbol);
+    }
+
+    function _assertConfigAdapter(string memory name, bytes32[] memory pinned) internal view {
+        assertTrue(ConfigReader.isAdapterEnabled(vm, CHAIN_ID, "balanceAdapters", name), "04 would skip it");
+        assertTrue(ConfigReader.isAdapterEnabled(vm, CHAIN_ID, "navMetaBalanceAdapters", name), "06 would skip it");
+        address[] memory cfg =
+            ConfigReader.readAdapterAddressArray(vm, CHAIN_ID, "navMetaBalanceAdapters", name, "instances");
+        for (uint256 i; i < pinned.length; ++i) {
+            bool found;
+            for (uint256 j; j < cfg.length; ++j) {
+                if (_instance(cfg[j]) == pinned[i]) found = true;
+            }
+            assertTrue(found, string.concat(name, ": batch instance missing from nav-config"));
+        }
     }
 
     function testCouncilSchedulesThenAnyoneExecutesAfterDelay() public {
@@ -222,11 +324,18 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         ITimelockBatch(timelock).executeBatch(targets, values, data, bytes32(0), SALT);
 
         NAVCalculator n = NAVCalculator(nav);
-        assertTrue(n.isAssetRegistered(usdt), "USDt not registered");
-        assertTrue(n.isAdapterRegistered(v3Meta), "AaveV3InstancesMeta not registered");
-        assertTrue(n.isAdapterRegistered(v4Meta), "AaveV4SpokesMeta not registered");
-        assertEq(keccak256(abi.encode(n.getMetaInstances(v3Meta))), keccak256(abi.encode(v3Instances)));
-        assertEq(keccak256(abi.encode(n.getMetaInstances(v4Meta))), keccak256(abi.encode(v4Instances)));
+        assertTrue(n.isAssetRegistered(USDT), "USDt not registered");
+        assertEq(n.getPriceFeedCount(NATIVE), 1, "AVAX feed count");
+        IPrices.PriceFeedConfig memory f = n.getPriceFeedAt(NATIVE, 0);
+        assertEq(f.priceFeed, AVAX_USD_FEED, "AVAX feed");
+        assertEq(f.chainlinkHeartbeat, AVAX_HEARTBEAT, "AVAX heartbeat");
+        assertTrue(f.priceType == IPrices.PriceType.Chainlink, "AVAX feed type");
+        (, AccrualKind accrual) = IAssetKindRegistry(akr).getAssetKind(NATIVE);
+        assertTrue(accrual == AccrualKind.None, "AVAX accrual kind");
+        assertTrue(n.isAdapterRegistered(V3_META), "AaveV3InstancesMeta not registered");
+        assertTrue(n.isAdapterRegistered(V4_META), "AaveV4SpokesMeta not registered");
+        assertEq(keccak256(abi.encode(n.getMetaInstances(V3_META))), keccak256(abi.encode(v3Instances)));
+        assertEq(keccak256(abi.encode(n.getMetaInstances(V4_META))), keccak256(abi.encode(v4Instances)));
     }
 
     function testAaveV3UsdtSupplyIsValued() public {
@@ -234,68 +343,77 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         _applyAsTimelock();
         uint256 supplied = IERC20(V3_AUSDT).balanceOf(V3_HOLDER);
         assertEq(supplied, 1_453_113_695_238, "fixture moved");
-        (int256 net, uint256 legs) = _adapterUsdt(V3_HOLDER, v3Meta);
+        (int256 net, uint256 legs) = _adapterUsdt(V3_HOLDER, V3_META);
         assertEq(legs, 1, "one supply leg");
         assertEq(net, int256(supplied), "aUSDt balance");
-        _assertNavIsUsdt(V3_HOLDER, int256(supplied));
+        _assertNavValue(V3_HOLDER, int256(supplied));
+        _assertNavClean(V3_HOLDER);
     }
 
     function testAaveV4MainSpokeUsdtSupplyIsValued() public {
+        _assertOnlyAvaxStale(V4_MAIN_HOLDER);
         _applyAsTimelock();
-        address spoke = address(uint160(uint256(v4Instances[0])));
-        uint256 supplied = IAaveV4SpokeView(spoke).getUserSuppliedAssets(V4_MAIN_USDT_RESERVE, V4_MAIN_HOLDER);
+        uint256 supplied =
+            IAaveV4SpokeView(AAVE_V4_MAIN_SPOKE).getUserSuppliedAssets(V4_MAIN_USDT_RESERVE, V4_MAIN_HOLDER);
         assertEq(supplied, 2_338_619_353_045, "fixture moved");
-        (int256 net, uint256 legs) = _adapterUsdt(V4_MAIN_HOLDER, v4Meta);
+        (int256 net, uint256 legs) = _adapterUsdt(V4_MAIN_HOLDER, V4_META);
         assertEq(legs, 1, "one supply leg");
         assertEq(net, int256(supplied), "Main spoke supply");
-        _assertNavIsUsdt(V4_MAIN_HOLDER, int256(supplied));
+        _assertNavValue(V4_MAIN_HOLDER, int256(supplied));
+        _assertNavClean(V4_MAIN_HOLDER);
     }
 
     function testAaveV4ForexSpokeUsdtSupplyAndDebtAreValued() public {
+        _assertOnlyAvaxStale(V4_FOREX_HOLDER);
         _applyAsTimelock();
-        address spoke = address(uint160(uint256(v4Instances[1])));
-        uint256 supplied = IAaveV4SpokeView(spoke).getUserSuppliedAssets(V4_FOREX_USDT_RESERVE, V4_FOREX_HOLDER);
-        uint256 debt = IAaveV4SpokeView(spoke).getUserTotalDebt(V4_FOREX_USDT_RESERVE, V4_FOREX_HOLDER);
+        uint256 supplied =
+            IAaveV4SpokeView(AAVE_V4_FOREX_SPOKE).getUserSuppliedAssets(V4_FOREX_USDT_RESERVE, V4_FOREX_HOLDER);
+        uint256 debt = IAaveV4SpokeView(AAVE_V4_FOREX_SPOKE).getUserTotalDebt(V4_FOREX_USDT_RESERVE, V4_FOREX_HOLDER);
         assertEq(supplied, 6_231_983_002, "fixture moved");
         assertEq(debt, 5_048_766_666, "fixture moved");
-        (int256 net, uint256 legs) = _adapterUsdt(V4_FOREX_HOLDER, v4Meta);
+        (int256 net, uint256 legs) = _adapterUsdt(V4_FOREX_HOLDER, V4_META);
         assertEq(legs, 2, "supply and debt legs");
         assertEq(net, int256(supplied) - int256(debt), "Forex spoke supply minus debt");
-        uint256 wallet = IERC20(usdt).balanceOf(V4_FOREX_HOLDER);
-        _assertNavIsUsdt(V4_FOREX_HOLDER, net + int256(wallet));
+        uint256 wallet = IERC20(USDT).balanceOf(V4_FOREX_HOLDER);
+        _assertNavValue(V4_FOREX_HOLDER, net + int256(wallet));
+        _assertNavClean(V4_FOREX_HOLDER);
     }
 
-    /// @dev NAV in USD equals the USDt amount (6 dp) at the NAV's own USDt price, within one unit of rounding per leg.
-    function _assertNavIsUsdt(address account, int256 usdtAmount) internal view {
-        (int256 price, uint8 pd) = _usdtPrice(account);
-        INAVCalculator.NAV memory v = INAVCalculator(nav).getAccountNav(account, address(0));
-        int256 expected = usdtAmount * price * int256(10 ** v.quoteAsset.decimals) / int256(10 ** (6 + uint256(pd)));
-        assertApproxEqAbs(v.value, expected, 3, "NAV is not the USDt amount at the USDt price");
-    }
+    /// @dev 1 wei of AVAX sent to a USDt holder flags its NAV stale and makes healthCheck revert until the batch
+    ///      lands; afterwards both are clean.
+    function testDustAvaxNoLongerFlagsTheNav() public {
+        assertEq(V3_HOLDER.balance, 0, "fixture moved");
+        vm.deal(V3_HOLDER, 1);
+        _assertOnlyAvaxStale(V3_HOLDER);
+        vm.expectRevert(abi.encodeWithSelector(IPrices.PriceFeedNotSet.selector, NATIVE));
+        INAVCalculator(nav).healthCheck();
 
-    function _usdtPrice(address account) internal view returns (int256 price, uint8 pd) {
-        INAVCalculator.Position[] memory ps = _positions(account);
-        for (uint256 i; i < ps.length; ++i) {
-            if (ps[i].balanceAsset.asset == usdt) return (ps[i].price, ps[i].priceDecimals);
-        }
-        revert("no USDt position");
+        _applyAsTimelock();
+
+        _assertNavClean(V3_HOLDER);
+        (bool sequencerDown, address[] memory stale, address[] memory irregular) = INAVCalculator(nav).healthCheck();
+        assertFalse(sequencerDown, "sequencer flag");
+        assertEq(stale.length, 0, "healthCheck stale");
+        assertEq(irregular.length, 0, "healthCheck irregular");
     }
 
     function testNothingAlreadyRegisteredChanges() public {
         NAVCalculator n = NAVCalculator(nav);
         address[] memory adaptersBefore = n.getAllAdapters();
         uint256 assetsBefore = n.getAssetCount();
-        bool nativeBefore = n.isAssetRegistered(NATIVE);
-        uint256 nativeFeedsBefore = n.getPriceFeedCount(NATIVE);
         address akrBefore = address(n.assetKindRegistry());
-        address akr = ConfigReader.readDeployedAddress(vm, CHAIN_ID, "AssetKindRegistry");
-        assertFalse(n.isAssetRegistered(usdt), "USDt already registered");
+        assertEq(akrBefore, akr, "NAV points at another AssetKindRegistry");
+        assertTrue(n.isAssetRegistered(NATIVE), "native not pre-registered");
+        assertEq(n.getPriceFeedCount(NATIVE), 0, "native already has a feed");
+        assertFalse(IAssetKindRegistry(akr).isClassified(NATIVE), "native already classified");
+        assertFalse(n.isAssetRegistered(USDT), "USDt already registered");
 
         _applyAsTimelock();
 
         assertEq(n.getAssetCount(), assetsBefore + 1, "only USDt is added");
-        assertEq(n.isAssetRegistered(NATIVE), nativeBefore, "native registration changed");
-        assertEq(n.getPriceFeedCount(NATIVE), nativeFeedsBefore, "native feeds changed");
+        assertTrue(n.isAssetRegistered(NATIVE), "native registration changed");
+        assertEq(n.getPriceFeedCount(NATIVE), 1, "native gains exactly one feed");
+        assertTrue(IAssetKindRegistry(akr).isClassified(NATIVE), "native not classified");
         assertEq(address(n.assetKindRegistry()), akrBefore, "AssetKindRegistry pointer changed");
 
         address[] memory adaptersAfter = n.getAllAdapters();
@@ -303,8 +421,8 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         for (uint256 i; i < adaptersBefore.length; ++i) {
             assertEq(adaptersAfter[i], adaptersBefore[i], "existing adapter moved");
         }
-        assertEq(adaptersAfter[adaptersBefore.length], v3Meta);
-        assertEq(adaptersAfter[adaptersBefore.length + 1], v4Meta);
+        assertEq(adaptersAfter[adaptersBefore.length], V3_META);
+        assertEq(adaptersAfter[adaptersBefore.length + 1], V4_META);
 
         assertTrue(n.hasRole(DEFAULT_ADMIN, timelock), "timelock lost admin");
         assertTrue(n.hasRole(MANAGER, timelock), "timelock lost MANAGER");

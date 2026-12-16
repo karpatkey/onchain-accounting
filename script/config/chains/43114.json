@@ -11,5 +11,5 @@
     "admin": "0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72",
     "manager": "0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72"
   },
-  "$comment": "NAV impl+proxy, plus USDt and the Aave V3/V4 meta-adapters for the KPK USDT fund (nav-config/*/43114.json). chainlinkSequencerFeed=address(0) is correct and final: Avalanche C-Chain is an L1, so there is no sequencer and Chainlink publishes no sequencer-uptime feed for it (same as Arc 5042). admin+manager=deployer EOA is what 04 needs to deploy adapters; it holds no role on the NAV, whose DEFAULT_ADMIN_ROLE + MANAGER sit with the TimelockController (securityCouncil proposes). Contract verification: Etherscan V2 (api.etherscan.io/v2, ETHERSCAN_API_KEY)."
+  "$comment": "NAV impl+proxy, plus the native AVAX feed, USDt and the Aave V3/V4 meta-adapters for the KPK USDT fund (nav-config/*/43114.json). chainlinkSequencerFeed=address(0) is correct and final: Avalanche C-Chain is an L1, so there is no sequencer and Chainlink publishes no sequencer-uptime feed for it (same as Arc 5042). admin+manager=deployer EOA is what 04 needs to deploy adapters; it holds no role on the NAV, whose DEFAULT_ADMIN_ROLE + MANAGER sit with the TimelockController (securityCouncil proposes). Contract verification: Etherscan V2 (api.etherscan.io/v2, ETHERSCAN_API_KEY)."
 }

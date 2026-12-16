@@ -136,7 +136,7 @@ could not give them a shared address. Read those per-chain from the deployment r
 | Scroll | 534352 | impl + proxy | — | — |
 | X Layer | 196 | impl + proxy | — | — |
 | Celo | 42220 | impl + proxy | — | — |
-| Avalanche | 43114 | impl + proxy; USDt + 2 adapters pending | — | 0 (2 pending) |
+| Avalanche | 43114 | impl + proxy; AVAX feed, USDt + 2 adapters pending | — | 0 (2 pending) |
 | Mantle | 5000 | impl + proxy | — | — |
 | World Chain | 480 | impl + proxy | — | — |
 | Monad | 143 | impl + proxy | — | — |
@@ -326,10 +326,11 @@ position manager is at a different address entirely.
 **Pending, not deployed yet** (no table until they are, so the published-addresses guard stays a record check):
 `AaveV3InstancesMeta` ★ `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` and `AaveV4SpokesMeta` ★
 `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3`. `04_DeployBalanceAdapters` deploys both at these CREATE2 addresses and
-writes them to `deployments/43114.json`; this note then becomes the table. Registration, with USDt and the
-instances in `nav-config/meta-balance-adapters/43114.json` (the Aave V3 data provider and the V4 Main and Forex
-spokes), is a Security Council `scheduleBatch` through the NAV timelock, which can only execute once both are
-deployed.
+writes them to `deployments/43114.json`; this note then becomes the table. Any EOA can run `04`: the address does
+not depend on the sender. Registration, with USDt, the Chainlink AVAX/USD feed and classification for native AVAX
+(pre-registered by `initialize()` with no feed), and the instances in `nav-config/meta-balance-adapters/43114.json`
+(the Aave V3 data provider and the V4 Main and Forex spokes), is a Security Council `scheduleBatch` through the NAV
+timelock, which can only execute once both are deployed.
 
 ## Assisted-adapter assistants (per chain, plain CREATE)
 

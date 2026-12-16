@@ -1,4 +1,17 @@
 {
+  "AVAX": {
+    "address": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+    "$kindComment": "Native AVAX. initialize() pre-registered it with no feed, so until this feed lands any AVAX balance (a Safe's gas, or 1 wei sent by anyone) puts it in stalePriceAssets and healthCheck() reverts PriceFeedNotSet. Registered like POL on 137 and BNB on 56: one Chainlink feed at the declared heartbeat, accrual None.",
+    "accrualKind": "None",
+    "priceFeeds": [
+      {
+        "type": "Chainlink",
+        "$comment": "Chainlink AVAX/USD on Avalanche: description 'AVAX / USD', 8 decimals, aggregator 0xcfBfE648BA88Bf7D9776d970417a0B26c315feB4. Heartbeat 120 = Chainlink's declared value (feeds-avalanche-mainnet.json, deviation 0.1%), per ADR 0025, as POL and BNB sit at their declared 27 s. Measured over 2,000 rounds (49 h to 2026-12-16): rounds land up to 29 s past 120 s (median 2 s), so AVAX reads stale about 2.1% of the time (~30 min/day), inside the range ADR 0025 accepts (8453 cbBTC 2.4%, 42161 USDC 5.6%). Under ADR 0029 a stale read keeps its last price.",
+        "address": "0x0A77230d17318075983913bC2145DB16C7366156",
+        "heartbeat": 120
+      }
+    ]
+  },
   "USDT": {
     "address": "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7",
     "$kindComment": "Native Tether on Avalanche (symbol 'USDt', name 'TetherToken', 6 decimals), the reserve Aave V3 and the Aave V4 Main and Forex Spokes list. NOT the bridged USDT.e (0xc7198437980c041c805A1EDcbA50c1Ce5db95118), a distinct token that is not registered. Read on-chain 2026-12-15.",

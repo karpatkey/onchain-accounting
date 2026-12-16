@@ -175,8 +175,10 @@
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every StakeWise V3 vault. Emits a Staking leg (vault shares) and a Borrow leg (osToken debt) per vault, both denominated in the underlying staking asset. The active vault set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below). underlyingToken is the chain-level constant (ETH sentinel on mainnet). Identity derived on-chain: positionId = vault address; name = vault name(). Supersedes the per-vault StakeWiseV3Vault_* adapters (removed from config 2026-11).",
     "instances": [
       "0xAC0F906E433d58FA868F936E8A43230473652885",
-      "0x15639e82d2072fa510e5d2b5f0db361c823bcad3"
-    ]
+      "0x15639e82d2072fa510e5d2b5f0db361c823bcad3",
+      "0xd93ce3b1610edb3b168c1195efa6600dc194821f"
+    ],
+    "$instance_0xd93ce3b1": "Added 2026-11 (issue #374): StakeWise V3 vault 'KPK ETH' (version 5, same as 0xAC0F…). Registered on-chain 2026-12-15 by a NAV-timelock addMetaInstances (tx 0xd4ce7105b27ccd73e5886d141e15c839b2c1dc5e2e915b1d8597af3147525802). Without this entry 06_Configure would plan its removal."
   },
   "EulerVaultsMeta": {
     "enabled": true,
@@ -339,7 +341,8 @@
     ]
   },
   "RenzoRestakedEthWalletMeta": {
-    "enabled": true,
+    "enabled": false,
+    "$removedComment": "DISABLED 2026-10-23 (issue #357): its only instance, ezETH, is removed from the NAV on this chain. The adapter is deregistered in the ADR 0029 rollout batch (NAVCalculator.removeBalanceAdapters, which also releases the ezETH claim) before ezETH is unregistered; its deployment record is removed after that executes. Source kept (wallet-yield family census).",
     "$comment": "Wallet-held yield tokens (ADR 0010 meta family). Each instance below is the yield TOKEN's own address, which is also a registered priced asset - that is what makes this value-neutral: the adapter reports balanceOf and NAVCalculator prices the asset it already priced, so only the identity changes. Reclassifies ezETH from `wallet`/`Wallet` to `renzo`/`Staking`. ORDERING: the asset must be REGISTERED BEFORE it is claimed here - registerAsset refuses to arm the default adapter for an already-claimed token (MetaInstanceClaimedByAnotherAdapter), a hard revert rather than a silent double-count. The standard order (RegisterAssets, then 06_Configure) satisfies this.",
     "instances": [
       "0xbf5495Efe5DB9ce00f80364C8B423567e58d2110"

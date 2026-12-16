@@ -4,7 +4,7 @@ Canonical deployed-address reference for the Onchain Accounting System (NAV). Th
 
 Deployed across **25 chains**: 8 fully configured (custom price feeds + balance adapters) + 17 with the NAV implementation + proxy only.
 
-- **Roles (current, 2026-10-09 — PR #338 timelock handoff complete):** on all 25 chains `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` and the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. The PR #338 step list and per-transaction log were removed after the migration completed (last present at commit `40ab9caf`).
+- **Roles (current, re-read 2026-12-15; PR #338 timelock handoff completed 2026-10-09):** `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` (`minDelay` 259200, 72 h); the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain) is the timelock's proposer and canceller and holds no NAV role directly (read onchain 2026-12-15 on chains 1, 143, 196, 204, 5042, 16661, 43111 and 43114); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. The PR #338 step list and per-transaction log were removed after the migration completed (last present at commit `40ab9caf`).
 - **Bridge:** deployed-but-dormant — only the `BridgeEscrow` implementation is deployed (no proxy, adapters, or wiring).
 - **Polygon zkEVM is intentionally excluded** — the network is being sunset by Polygon, so the system is not deployed there.
 
@@ -35,7 +35,7 @@ The throwaway 1/1 ops Safe `0xEEd8dC3c034Be12ff66646cCaAf07D35C43E8AA1` that exe
 | NAVRegistryLib | `0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D` |
 | ERC20Default balance adapter | `0x4Bc39Dce61245F5A63189d1FA03E6D76646f1EE6` (created inside `NAVCalculator.initialize`; identical everywhere) |
 | UUPSPlaceholder | `0x85Ee38b0385D042918a59C01dB319b6eDdF7A8Cf` (temporary impl during atomic proxy deploy) |
-| TimelockController | `0xAB92EA75D07792915eB1f29259354866B880dFC2` — OpenZeppelin `TimelockController` (CREATE2, identical on all 25 chains). `minDelay` 0, proposer + canceller = the security-council Safe, open executor, self-administered. Holds `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV (PR #338) |
+| TimelockController | `0xAB92EA75D07792915eB1f29259354866B880dFC2` — OpenZeppelin `TimelockController` (CREATE2, identical on all 25 chains). `minDelay` 259200 (72 h), proposer + canceller = the security-council Safe, open executor, self-administered. Holds `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV (PR #338) |
 | BridgeEscrow implementation | `0xe2237d9776041514b1AC66856407Ed344b480De0` (dormant; recorded on 23 chains — no record on HyperEVM (999) or Arc (5042), the two in-scope chains brought up without the bridge layer) |
 
 **Superseded 2026-08-18** (do not call): proxy `0x80eD5cc6cEbAe4fEE1eD8687279aa492A50afa8d`,
@@ -71,8 +71,8 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 
 | Adapter | Address | Chains |
 | --- | --- | --- |
-| `AaveV3InstancesMeta` | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` | 1, 10, 100, 8453, 42161 |
-| `AaveV4SpokesMeta` | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` | 1 |
+| `AaveV3InstancesMeta` | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` | 1, 10, 100, 8453, 42161; 43114 pending |
+| `AaveV4SpokesMeta` | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` | 1; 43114 pending |
 | `AaveV3SafetyModule` | `0xa356717027B5d4010a7449904545E5aFb355Bdc9` | 1 |
 | `BalancerV3PoolsMeta` | `0x8AE70624CB7729B0408C8f0ce8ffdac9974FE33A` | 1, 8453, 42161 |
 | `CurvePoolsMeta` | `0x4c25B00401d28d5F6FC65a7Af8386b239FA5e735` | 1 |
@@ -101,7 +101,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2; the assisted `OriginARMWithdrawalQueueAssisted`, which is plain CREATE, is likewise unregistered). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. The address is a pure function
+Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2; the assisted `OriginARMWithdrawalQueueAssisted`, which is plain CREATE, is likewise unregistered). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. On Avalanche (43114), `AaveV3InstancesMeta` and `AaveV4SpokesMeta` are marked pending: not deployed yet, see the Avalanche section below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
 wallet-yield adapters (added 2026-09-29 by PR #338; Renzo's has since been removed from the NAV and is no longer listed) are NAV-only too, and are confirmed identical across every chain
@@ -135,7 +135,7 @@ could not give them a shared address. Read those per-chain from the deployment r
 | Scroll | 534352 | impl + proxy | — | — |
 | X Layer | 196 | impl + proxy | — | — |
 | Celo | 42220 | impl + proxy | — | — |
-| Avalanche | 43114 | impl + proxy | — | — |
+| Avalanche | 43114 | impl + proxy; AVAX feed, USDt, USAT + 2 adapters pending | — | 0 (2 pending) |
 | Mantle | 5000 | impl + proxy | — | — |
 | World Chain | 480 | impl + proxy | — | — |
 | Monad | 143 | impl + proxy | — | — |
@@ -317,6 +317,17 @@ position manager is at a different address entirely.
 | Adapter | Address |
 | --- | --- |
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
+
+### Avalanche (43114)
+
+**Pending, not deployed yet** (no table until they are, so the published-addresses guard stays a record check):
+`AaveV3InstancesMeta` ★ `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` and `AaveV4SpokesMeta` ★
+`0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3`. `04_DeployBalanceAdapters` deploys both at these CREATE2 addresses and
+writes them to `deployments/43114.json`; this note then becomes the table. Any EOA can run `04`: the address does
+not depend on the sender. Registration, with USDt, USAT, the Chainlink AVAX/USD feed and classification for native AVAX
+(pre-registered by `initialize()` with no feed), and the instances in `nav-config/meta-balance-adapters/43114.json`
+(the Aave V3 data provider and the V4 Main and Forex spokes), is a Security Council `scheduleBatch` through the NAV
+timelock, which can only execute once both are deployed.
 
 ## Assisted-adapter assistants (per chain, plain CREATE)
 

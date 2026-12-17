@@ -89,7 +89,10 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
         transmitter.enableAttester(testAttesterA);
         transmitter.enableAttester(testAttesterB);
         vm.stopPrank();
-        assertTrue(transmitter.isEnabledAttester(testAttesterA) && transmitter.isEnabledAttester(testAttesterB), "test attesters enabled by the real manager");
+        assertTrue(
+            transmitter.isEnabledAttester(testAttesterA) && transmitter.isEnabledAttester(testAttesterB),
+            "test attesters enabled by the real manager"
+        );
         assertEq(transmitter.signatureThreshold(), 2, "mainnet signatureThreshold == 2");
 
         sourceAdapter = makeAddr("sourceAdapterArbitrum");
@@ -137,12 +140,22 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
         assertEq(_u32(sentMessage, 4), 0, "sourceDomain 0 (the fork chain)");
         assertEq(_u32(sentMessage, 8), ARBITRUM_DOMAIN, "destinationDomain 3 (Arbitrum)");
         assertEq(_word(sentMessage, 12), bytes32(0), "nonce is 0 at send; Circle assigns it at attestation");
-        assertEq(_word(sentMessage, 44), _addrWord(TOKEN_MESSENGER_V2), "header.sender == source TokenMessengerV2 (same address on every EVM chain)");
-        assertEq(_word(sentMessage, 76), _addrWord(TOKEN_MESSENGER_V2), "header.recipient == destination TokenMessengerV2");
+        assertEq(
+            _word(sentMessage, 44),
+            _addrWord(TOKEN_MESSENGER_V2),
+            "header.sender == source TokenMessengerV2 (same address on every EVM chain)"
+        );
+        assertEq(
+            _word(sentMessage, 76), _addrWord(TOKEN_MESSENGER_V2), "header.recipient == destination TokenMessengerV2"
+        );
         assertEq(_word(sentMessage, 108), _addrWord(address(adapter)), "destinationCaller == destination adapter");
         assertEq(_u32(sentMessage, 140), FINALITY_STANDARD, "minFinalityThreshold 2000");
         assertEq(_u32(sentMessage, 144), 0, "finalityThresholdExecuted is 0 at send; Circle assigns it");
-        assertEq(_u32(sentMessage, 148), tokenMessenger.messageBodyVersion(), "body.version == TokenMessengerV2.messageBodyVersion");
+        assertEq(
+            _u32(sentMessage, 148),
+            tokenMessenger.messageBodyVersion(),
+            "body.version == TokenMessengerV2.messageBodyVersion"
+        );
         assertEq(_word(sentMessage, 152), _addrWord(MAINNET_USDC), "body.burnToken == USDC");
         assertEq(_word(sentMessage, 184), _addrWord(address(adapter)), "body.mintRecipient == destination adapter");
         assertEq(uint256(_word(sentMessage, 216)), AMOUNT, "body.amount == burned amount");
@@ -165,11 +178,25 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
         usdc.approve(TOKEN_MESSENGER_V2, AMOUNT);
         vm.expectRevert(bytes("Hook data is empty"));
         tokenMessenger.depositForBurnWithHook(
-            AMOUNT, ARBITRUM_DOMAIN, _addrWord(address(adapter)), MAINNET_USDC, _addrWord(address(adapter)), 0, FINALITY_STANDARD, new bytes(0)
+            AMOUNT,
+            ARBITRUM_DOMAIN,
+            _addrWord(address(adapter)),
+            MAINNET_USDC,
+            _addrWord(address(adapter)),
+            0,
+            FINALITY_STANDARD,
+            new bytes(0)
         );
         vm.expectRevert(bytes("Max fee must be less than amount"));
         tokenMessenger.depositForBurnWithHook(
-            AMOUNT, ARBITRUM_DOMAIN, _addrWord(address(adapter)), MAINNET_USDC, _addrWord(address(adapter)), AMOUNT, FINALITY_STANDARD, abi.encodePacked(keccak256(_demoPayload()))
+            AMOUNT,
+            ARBITRUM_DOMAIN,
+            _addrWord(address(adapter)),
+            MAINNET_USDC,
+            _addrWord(address(adapter)),
+            AMOUNT,
+            FINALITY_STANDARD,
+            abi.encodePacked(keccak256(_demoPayload()))
         );
         vm.stopPrank();
     }
@@ -217,7 +244,7 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
     ///         only the adapter can relay; a third party calling receiveMessage directly reverts, so
     ///         every mint into the adapter is preceded by its binding checks in the same transaction.
     function test_destinationSide_destinationCallerGatesDirectRelay() public {
-        (bytes memory message, ) = _craftDestinationMessage(keccak256(_demoPayload()), AMOUNT);
+        (bytes memory message,) = _craftDestinationMessage(keccak256(_demoPayload()), AMOUNT);
         (, bytes memory attestation) = _signMessage(message);
 
         vm.prank(makeAddr("notTheAdapter"));
@@ -229,7 +256,7 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
     /// @notice Replay (Q3): the MessageTransmitter consumes the nonce at relay; a second completion
     ///         of the same message reverts on the stub's nonce guard before it re-relays.
     function test_destinationSide_replayReverts() public {
-        (bytes memory message, ) = _craftDestinationMessage(keccak256(_demoPayload()), AMOUNT);
+        (bytes memory message,) = _craftDestinationMessage(keccak256(_demoPayload()), AMOUNT);
         (, bytes memory attestation) = _signMessage(message);
 
         vm.prank(makeAddr("anyCaller"));
@@ -252,19 +279,39 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
         assertEq(REAL_MESSAGE.length, HOOK_DATA_AT, "real message body has no hookData bytes");
         assertEq(_u32(REAL_MESSAGE, 4), ARBITRUM_DOMAIN, "sourceDomain 3 (Arbitrum)");
         assertEq(_u32(REAL_MESSAGE, 8), 0, "destinationDomain 0 (Ethereum)");
-        assertEq(_word(REAL_MESSAGE, 44), tokenMessenger.remoteTokenMessengers(ARBITRUM_DOMAIN), "header.sender is the registered remote TokenMessengerV2");
+        assertEq(
+            _word(REAL_MESSAGE, 44),
+            tokenMessenger.remoteTokenMessengers(ARBITRUM_DOMAIN),
+            "header.sender is the registered remote TokenMessengerV2"
+        );
         assertEq(_word(REAL_MESSAGE, 76), _addrWord(TOKEN_MESSENGER_V2), "header.recipient == local TokenMessengerV2");
         assertEq(_word(REAL_MESSAGE, 108), bytes32(0), "destinationCaller 0: this one could be relayed by anyone");
         assertEq(_u32(REAL_MESSAGE, 140), FINALITY_STANDARD, "minFinalityThreshold 2000");
         assertEq(_u32(REAL_MESSAGE, 144), FINALITY_STANDARD, "finalityThresholdExecuted 2000 (Circle-assigned)");
-        assertEq(_word(REAL_MESSAGE, 152), _addrWord(0xaf88d065e77c8cC2239327C5EDb3A432268e5831), "body.burnToken == Arbitrum USDC");
-        assertEq(_word(REAL_MESSAGE, 184), _addrWord(0xC4A38A50e7319bC1D19a9180d1d3903c0f46DD00), "body.mintRecipient == the real transfer's recipient");
+        assertEq(
+            _word(REAL_MESSAGE, 152),
+            _addrWord(0xaf88d065e77c8cC2239327C5EDb3A432268e5831),
+            "body.burnToken == Arbitrum USDC"
+        );
+        assertEq(
+            _word(REAL_MESSAGE, 184),
+            _addrWord(0xC4A38A50e7319bC1D19a9180d1d3903c0f46DD00),
+            "body.mintRecipient == the real transfer's recipient"
+        );
         assertEq(uint256(_word(REAL_MESSAGE, 216)), AMOUNT, "body.amount == 2.88 USDC");
-        assertEq(_word(REAL_MESSAGE, 248), _addrWord(0xC4A38A50e7319bC1D19a9180d1d3903c0f46DD00), "body.messageSender == the real depositor");
+        assertEq(
+            _word(REAL_MESSAGE, 248),
+            _addrWord(0xC4A38A50e7319bC1D19a9180d1d3903c0f46DD00),
+            "body.messageSender == the real depositor"
+        );
         assertEq(uint256(_word(REAL_MESSAGE, 280)), 0, "body.maxFee == 0 (maxFee=0 attested in the wild)");
         assertEq(uint256(_word(REAL_MESSAGE, 312)), 0, "body.feeExecuted == 0");
         assertEq(_word(REAL_MESSAGE, 344), bytes32(0), "body.expirationBlock == 0");
-        assertEq(REAL_ATTESTATION.length, 65 * transmitter.signatureThreshold(), "attestation is two 65-byte signatures (threshold 2)");
+        assertEq(
+            REAL_ATTESTATION.length,
+            65 * transmitter.signatureThreshold(),
+            "attestation is two 65-byte signatures (threshold 2)"
+        );
 
         // A Circle transfer with empty hookData can never settle an invoice: the payload hash is
         // never empty, so the binding check reverts before receiveMessage.
@@ -319,7 +366,11 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
                 assertEq(eventAmount, AMOUNT, "DepositForBurn.amount");
                 assertEq(eventMintRecipient, _addrWord(address(adapter)), "DepositForBurn.mintRecipient");
                 assertEq(eventDestinationDomain, ARBITRUM_DOMAIN, "DepositForBurn.destinationDomain");
-                assertEq(eventDestinationTokenMessenger, tokenMessenger.remoteTokenMessengers(ARBITRUM_DOMAIN), "DepositForBurn.destinationTokenMessenger");
+                assertEq(
+                    eventDestinationTokenMessenger,
+                    tokenMessenger.remoteTokenMessengers(ARBITRUM_DOMAIN),
+                    "DepositForBurn.destinationTokenMessenger"
+                );
                 assertEq(eventDestinationCaller, _addrWord(address(adapter)), "DepositForBurn.destinationCaller");
                 assertEq(eventMaxFee, 0, "DepositForBurn.maxFee");
                 hookData = eventHookData;
@@ -367,11 +418,7 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
     /// @dev Signs the raw message bytes with BOTH test attesters: Attestable
     ///      ._verifyAttestationSignatures recovers from plain keccak256(message) and requires the
     ///      concatenated signatures to be in increasing order of the recovered attester address.
-    function _signMessage(bytes memory message)
-        internal
-        view
-        returns (bytes32 digest, bytes memory attestation)
-    {
+    function _signMessage(bytes memory message) internal view returns (bytes32 digest, bytes memory attestation) {
         digest = keccak256(message);
         bytes memory sigA;
         bytes memory sigB;
@@ -381,9 +428,7 @@ contract CctpHookSpikeForkTest is TestEnvConfigurator {
             sigA = abi.encodePacked(rA, sA, vA);
             sigB = abi.encodePacked(rB, sB, vB);
         }
-        attestation = testAttesterA < testAttesterB
-            ? abi.encodePacked(sigA, sigB)
-            : abi.encodePacked(sigB, sigA);
+        attestation = testAttesterA < testAttesterB ? abi.encodePacked(sigA, sigB) : abi.encodePacked(sigB, sigA);
     }
 
     function _word(bytes memory data, uint256 offset) internal pure returns (bytes32 word) {
@@ -491,7 +536,7 @@ contract SpikeCctpAdapter {
         bytes32 payloadHash = keccak256(payload);
         if (hookData.length != 32 || _word(hookData, 0) != payloadHash) revert PayloadSwap();
         // credit inside the payload must equal the attested burned amount (R1)
-        (, , , uint256 credit) = abi.decode(payload, (address, uint64, uint64, uint256));
+        (,,, uint256 credit) = abi.decode(payload, (address, uint64, uint64, uint256));
         if (credit != bodyAmount) revert PayloadSwap();
 
         // ── Authenticate the burn (what the protocol attests) ──

@@ -27,12 +27,12 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 ///      it moves the adapter axis and the asset axis both. Treat these as descriptive of the run they
 ///      were measured in; the policy on why they are not asserted is stated once, below.
 ///
-///      The six it skips are the ones whose deploy type the harness does not know
-///      (`EthenaCooldown`, `LidoWithdrawalQueue`, `EulerVaultsMeta`, and the three assisted adapters). So the
-///      invariant is NOT exercised over those six, and an adapter whose behaviour differs under a one-adapter slice
-///      would ship unverified. Do not read this file as proving the whole production registry.
+///      The eight it skips are the ones whose deploy type the harness does not know
+///      (`EthenaCooldown`, `LidoWithdrawalQueue`, `EulerVaultsMeta`, `MerklRewards`, and the four assisted
+///      adapters). So the invariant is NOT exercised over those eight, and an adapter whose behaviour differs under a
+///      one-adapter slice would ship unverified. Do not read this file as proving the whole production registry.
 ///
-///      The six-adapter GAP is asserted by name in `test_harnessCoverageGapIsWhatTheDocblockClaims`, so that claim
+///      The eight-adapter GAP is asserted by name in `test_harnessCoverageGapIsWhatTheDocblockClaims`, so that claim
 ///      cannot silently rot. The counts (41/21) are descriptive only and deliberately NOT pinned: asserting them
 ///      coupled this suite to the mainnet asset config, where adding one asset reddened it with a message about a
 ///      docblock.
@@ -81,14 +81,14 @@ contract MainnetPaginatedNavIntegration is IntegrationFromConfigBase {
         _assertPartitionReproducesNav(ACCOUNT_11, 3);
     }
 
-    /// @notice Pins the harness's coverage GAP — the six adapters it cannot build — rather than an absolute count.
+    /// @notice Pins the harness's coverage GAP — the eight adapters it cannot build — rather than an absolute count.
     /// @dev An earlier version asserted `getAssetCount() == 41` and `getAllAdapters().length == 21`. That coupled a
     ///      paginated-NAV test to the mainnet deploy config: adding one asset to
     ///      `script/config/nav-config/assets-and-price-feeds/1.json` — routine ops, no Solidity touched — turned this
     ///      suite red on whatever branch happened to be open, with a message about a docblock. Wrong tripwire.
     ///
     ///      What the docblock actually claims is the SHAPE of the gap: the harness builds every enabled adapter
-    ///      except the six whose deploy type it does not know. That is what is asserted here, so the test fails when
+    ///      except the eight whose deploy type it does not know. That is what is asserted here, so the test fails when
     ///      the gap changes (a skipped type becomes recognised, or a new one appears) and stays green when unrelated
     ///      config grows. A lower bound is kept on the counts purely so a wholesale collapse of the harness cannot
     ///      pass unnoticed.
@@ -96,13 +96,15 @@ contract MainnetPaginatedNavIntegration is IntegrationFromConfigBase {
         address[] memory all = nav.getAllAdapters();
 
         // The gap, by name. These are absent because IntegrationFromConfigBase has no deploy branch for them.
-        string[6] memory skipped = [
+        string[8] memory skipped = [
             "EthenaCooldown",
             "LidoWithdrawalQueue",
             "EulerVaultsMeta",
+            "MerklRewards",
             "EtherFiWithdrawalQueueAssisted",
             "NexusMutualStakingPoolsAssisted",
-            "StakeWiseV3ExitQueueAssisted"
+            "StakeWiseV3ExitQueueAssisted",
+            "OriginARMWithdrawalQueueAssisted"
         ];
         for (uint256 i = 0; i < skipped.length; i++) {
             assertFalse(

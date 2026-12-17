@@ -34,7 +34,13 @@ import chainlib as c
 import seed_assisted as s
 
 SEL_OWNER_RESERVE = "ede6fade"  # OWNER_RESERVE()
-SEL_CAP = ("696ef305", "f7b24e08")  # MAX_TOKEN_IDS() (ether.fi, Nexus) / MAX_POSITIONS() (StakeWise)
+# Per-account cap getter, by deployment-record key prefix.
+SEL_CAP = {
+    "EtherFi": "696ef305",  # MAX_TOKEN_IDS()
+    "NexusMutual": "696ef305",  # MAX_TOKEN_IDS()
+    "StakeWise": "f7b24e08",  # MAX_POSITIONS()
+    "OriginARM": "0c04b24d",  # MAX_REQUEST_IDS()
+}
 SEL_SUBMITTER_ROLE = "91712a0b"  # SUBMITTER_ROLE()
 SEL_HAS_ROLE = "91d14854"  # hasRole(bytes32,address)
 SEL_GET_ALL_ADAPTERS = "e31ada97"  # getAllAdapters()
@@ -120,9 +126,11 @@ def role_findings(kind: str, holders: list[str], expected: set[str], must_hold: 
 # ---- Reads (callables injected so tests stub them) ----
 
 def read_cap(call, adapter: str, name: str) -> int:
-    """The member's public cap constant, chosen by the record key (not by parsing node error text):
-    `MAX_POSITIONS()` for the StakeWise member, `MAX_TOKEN_IDS()` for ether.fi and Nexus."""
-    sel = SEL_CAP[1] if name.startswith("StakeWise") else SEL_CAP[0]
+    """The member's public cap constant, chosen by the record key (not by parsing node error text). An unknown
+    key is an error, so a new assisted family fails here by name instead of as a reverted call."""
+    sel = next((v for k, v in SEL_CAP.items() if name.startswith(k)), None)
+    if sel is None:
+        raise MonitorError(f"{name}: no cap getter known for this assisted adapter; add it to SEL_CAP")
     return decode_uint(call(adapter, "0x" + sel))
 
 

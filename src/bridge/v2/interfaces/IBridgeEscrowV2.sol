@@ -49,8 +49,11 @@ interface IBridgeEscrowV2 {
     function enableRelease(bytes32 routeId) external;
     function setCloser(address newCloser) external;
 
+    /// @notice Payable: `msg.value` is the protocol's native messaging fee (CCIP, LayerZero), paid by the fund with
+    ///         the call and forwarded to the adapter. The adapter refunds any excess to the fund.
     function dispatch(bytes32 adapterId, uint64 dstChainId, bytes32 asset, uint256 amount)
         external
+        payable
         returns (bytes32 invoiceHash);
     function release(bytes calldata payload, address token, uint256 delivered) external;
     function markClosed(bytes32 invoiceHash) external;

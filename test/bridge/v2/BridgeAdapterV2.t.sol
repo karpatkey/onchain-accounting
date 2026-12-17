@@ -169,6 +169,24 @@ contract BridgeAdapterV2Test is Test {
         assertEq(destinationAdapter.parkedPayload(hash).length, 0);
     }
 
+    /// Spec §3: a short delivery is booked at the payload's credit and forwards what arrived — including nothing. A
+    /// zero delivery must neither revert the protocol callback (stranding the transfer) nor skip the counter.
+    function test_zeroDeliveryIsBookedAtCreditAndForwardsNothing() public {
+        uint256 amount = 3_000_000;
+        bytes memory payload = _dispatch(amount, 6);
+        uint256 credit = InvoiceV2Lib.decode(payload).credit;
+        bytes32 hash = keccak256(payload);
+
+        _wireDestination();
+        uint256 fundBefore = usdc.balanceOf(address(this));
+
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), 0, uint64(6 * HOUR + 17));
+
+        assertTrue(destination.released(hash));
+        assertEq(destination.receivedAt(_routeId(), ASSET, 6), credit, "booked at credit");
+        assertEq(usdc.balanceOf(address(this)), fundBefore, "nothing forwarded");
+    }
+
     function test_parkedDeliveryIsReleasableOnceByAnyoneAfterTheDelay() public {
         uint256 amount = 6_000_000;
         bytes memory payload = _dispatch(amount, 2);

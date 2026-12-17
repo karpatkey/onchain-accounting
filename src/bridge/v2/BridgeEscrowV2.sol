@@ -189,9 +189,11 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
     }
 
     /// @dev R1 fixes credit at dispatch from the measured amount; atomically storing it before `send` keeps both sides
-    ///      tied to one invoice even if a bridge adapter or token calls back.
+    ///      tied to one invoice even if a bridge adapter or token calls back. `msg.value` is the protocol's native fee,
+    ///      forwarded untouched to the adapter (which refunds any excess to the fund); the escrow never holds ETH.
     function dispatch(bytes32 adapterId, uint64 dstChainId, bytes32 asset, uint256 amount)
         external
+        payable
         override
         onlyFund
         nonReentrant
@@ -243,7 +245,7 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         sentTotal[routeId][asset] += credit;
 
         token.safeTransfer(adapter, received);
-        IBridgeAdapterV2(adapter).send(payload, tokenAddress, received);
+        IBridgeAdapterV2(adapter).send{value: msg.value}(payload, tokenAddress, received);
 
         emit InvoiceDispatched(invoiceHash, routeId, asset, epoch, invoiceNonce, credit, tokenAddress, received);
     }

@@ -153,7 +153,9 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
         // Decoding is the payload validation, and it is load-bearing before any parking: a payload the escrow
         // could not decode would make `releaseParked` revert forever, stranding the parked funds (R5).
         InvoiceV2Lib.decode(payload);
-        if (token == address(0) || delivered == 0) revert InvalidDelivery(token, delivered);
+        // A zero delivery is not rejected: spec §3 books a short delivery at its credit and forwards what arrived, and
+        // reverting the protocol callback would leave the transfer neither released nor parked.
+        if (token == address(0)) revert InvalidDelivery(token, delivered);
 
         bytes32 hash = keccak256(payload);
         if (_delivered[hash]) revert AlreadyDelivered(hash);

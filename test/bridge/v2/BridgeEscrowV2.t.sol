@@ -20,6 +20,7 @@ contract MockBridgeAdapter is IBridgeAdapterV2 {
     bytes public lastPayload;
     address public lastToken;
     uint256 public lastAmount;
+    uint256 public lastValue;
     bytes[] private _payloads;
     uint256[] private _amounts;
 
@@ -44,6 +45,7 @@ contract MockBridgeAdapter is IBridgeAdapterV2 {
         lastPayload = payload;
         lastToken = token;
         lastAmount = amount;
+        lastValue = msg.value;
         _payloads.push(payload);
         _amounts.push(amount);
     }
@@ -428,6 +430,24 @@ contract BridgeEscrowV2Test is Test {
     function test_constructorRejectsZeroEpochLength() public {
         vm.expectPartialRevert(BridgeEscrowV2.ZeroEpochLength.selector);
         new BridgeEscrowV2(address(this), address(this), 0);
+    }
+
+    /// The protocol's native fee is paid by the fund with `dispatch` and must reach the adapter untouched; the escrow
+    /// never keeps ETH (it has no way to move it out).
+    function test_dispatchForwardsTheNativeFeeToTheAdapter() public {
+        uint256 amount = 2_000_000;
+        uint256 fee = 0.01 ether;
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.warp(4 * HOUR + 17);
+        usdc.mint(address(this), amount);
+        usdc.approve(address(source), amount);
+        vm.deal(address(this), fee);
+
+        source.dispatch{value: fee}(ADAPTER_ID, DESTINATION_CHAIN_ID, ASSET, amount);
+
+        assertEq(sourceAdapter.lastValue(), fee, "fee forwarded to the adapter");
+        assertEq(address(sourceAdapter).balance, fee);
+        assertEq(address(source).balance, 0, "the escrow keeps no ETH");
     }
 
     function _dispatch(uint256 amount, uint64 epoch)

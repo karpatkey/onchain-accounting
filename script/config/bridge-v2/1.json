@@ -1,0 +1,37 @@
+{
+	"$comment": "Bridge v2 protocol constants for Ethereum mainnet (chain 1). Sources: CCIP router + selectors script/config/contracts-deployment-config/bridge-adapters/1.json and Chainlink CCIP directory (verified on-chain 2026-12-17: Router.typeAndVersion() = Router 1.2.0 at 0x80226fc0Ee2b096224EeAc085Bb9a8cba1146f7D; isChainSupported for the Arbitrum and Base selectors); LayerZero endpoint 0x1a44076050125825900e736c501f859c50fE728c (repo configs; same address on all chains, verified by eth_getCode) and eids from LayerZero docs (verified on-chain: endpoint.eid() = 30101 here, 30110 on Arbitrum, 30184 on Base); Stargate pools from Stargate V2 deployment artifacts (verified on-chain 2026-12-17: pool.token() reads as written). Finality delays (seconds, per SOURCE chain): Ethereum 900 = 15 confirmations x 12s block time of the mainnet USDC pool read 2026-12-15, rounded up to cover a possible owner change and the ~12.8-min documented Ethereum finality; Arbitrum 1800 and Base 1800 round the documented 17/18-min finality times up to a half hour. CCIP delays equal the Stargate ones per source: CCIP's finality-gated execution is DOCUMENTATION evidence only (src/bridge/v2/adapters/CCIP_FINALITY.md), not lane-configurable on-chain, so the deployment carries the same conservative delay.",
+	"ccip": {
+		"router": "0x80226fc0Ee2b096224EeAc085Bb9a8cba1146f7D",
+		"lanes": [
+			{
+				"chainId": 1,
+				"chainSelector": "5009297550715157269",
+				"finalityDelaySeconds": 900
+			},
+			{
+				"chainId": 42161,
+				"chainSelector": "4949039107694359620",
+				"finalityDelaySeconds": 1800
+			},
+			{
+				"chainId": 8453,
+				"chainSelector": "15971525489660198786",
+				"finalityDelaySeconds": 1800
+			}
+		]
+	},
+	"stargate": {
+		"endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
+		"lanes": [
+			{ "chainId": 1, "eid": 30101, "finalityDelaySeconds": 900 },
+			{ "chainId": 42161, "eid": 30110, "finalityDelaySeconds": 1800 },
+			{ "chainId": 8453, "eid": 30184, "finalityDelaySeconds": 1800 }
+		],
+		"pools": [
+			{
+				"token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+				"pool": "0xc026395860Db2d07ee33e05fE50ed7bD583189C7"
+			}
+		]
+	}
+}

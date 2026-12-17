@@ -55,7 +55,7 @@ The bot needs four pieces of operator-provided configuration:
 | Input | Source | Notes |
 |---|---|---|
 | **Account list** | Operator config | One or more EVM addresses to track. Typically the OIV's per-chain accounts. |
-| **Chain list** | Operator config | Subset of {1, 10, 100, 8453, 42161}. Merkl supports more chains; only those the OIV deploys to matter. |
+| **Chain list** | Operator config | Subset of {1, 10, 56, 100, 137, 8453, 42161}, plus 43114 once its adapter is deployed. Merkl supports more chains; only those the OIV deploys to matter. |
 | **Adapter address per chain** | `script/config/deployments/<id>.json` → `balanceAdapters.MerklRewards` | Read at startup; refresh on redeploy. |
 | **Keeper EOA** | Operator secret store | The EOA that signs `submitProofs`. **Must be granted `SUBMITTER_ROLE`** by the security council before it can feed anything — an ungranted keeper reverts every submit. Keep it topped up with gas on each chain. A hot EOA is still acceptable: the role lets it occupy cache slots and set campaign labels, but proof-verification means it can never fabricate an amount, and it cannot suppress a live entry (`clearAttestation` is stale-gated and needs no role at all). |
 

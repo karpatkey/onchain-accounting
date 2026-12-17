@@ -14,8 +14,8 @@ import {InvoiceV2Lib} from "src/bridge/v2/InvoiceV2Lib.sol";
 contract MockBridgeAdapter is IBridgeAdapterV2 {
     using SafeERC20 for IERC20;
 
-    bytes32 public immutable override adapterId;
-    address public immutable override escrow;
+    bytes32 public immutable adapterId;
+    address public immutable escrow;
     uint256 public fee;
     bytes public lastPayload;
     address public lastToken;
@@ -104,8 +104,8 @@ contract FeeOnTransferToken is Mock_ERC20 {
 /// @dev An adapter that answers the identity probes but has no usable `trustedSibling` getter: registration must
 ///      refuse it, or the write-once adapter id would be burned on an adapter no route can ever release for.
 contract LegacyAdapter is IBridgeAdapterV2 {
-    bytes32 public immutable override adapterId;
-    address public immutable override escrow;
+    bytes32 public immutable adapterId;
+    address public immutable escrow;
 
     constructor(address escrow_, bytes32 adapterId_) {
         escrow = escrow_;
@@ -527,7 +527,9 @@ contract BridgeEscrowV2Test is Test {
         }
 
         uint256 recent;
-        for (uint256 i = 1; i < sent.length; ++i) recent += sent[i];
+        for (uint256 i = 1; i < sent.length; ++i) {
+            recent += sent[i];
+        }
         uint256 oldPart = source.sentTotal(_routeId(), ASSET) - recent;
         assertEq(oldPart, source.sentAt(_routeId(), ASSET, 2));
 

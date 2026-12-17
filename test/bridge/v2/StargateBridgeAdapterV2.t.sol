@@ -24,7 +24,7 @@ import {
 contract MockStargatePoolV2 is IStargate {
     using SafeERC20 for IERC20;
 
-    address public immutable override token;
+    address public immutable token;
     address public immutable endpoint;
     uint16 public immutable feeBps;
     uint256 public immutable nativeFee;

@@ -123,9 +123,10 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         // The adapter must also expose the base's `trustedSibling` getter: `enableRelease` refuses a route whose
         // adapter sibling is unset, so an adapter without the getter could never release for a route — and would
         // have burned this write-once adapter id here.
-        (bool probeOk,) =
-            adapter.staticcall(abi.encodeWithSelector(IBridgeAdapterV2.trustedSibling.selector, uint64(0)));
-        if (!probeOk) revert AdapterConfigurationMismatch(adapterId, adapter, reportedAdapterId, reportedEscrow);
+        try candidate.trustedSibling(0) returns (bytes32) {}
+        catch {
+            revert AdapterConfigurationMismatch(adapterId, adapter, reportedAdapterId, reportedEscrow);
+        }
 
         registeredAdapter[adapterId] = adapter;
         emit AdapterRegistered(adapterId, adapter);

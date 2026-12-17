@@ -170,7 +170,9 @@ contract WireBridgeV2 is Script {
             wanted[n++] = remote;
         }
         remotes = new ChainDeployments[](n);
-        for (uint256 i; i < n; ++i) remotes[i] = readDeployments(vm, fundCfg.name, uint256(wanted[i]));
+        for (uint256 i; i < n; ++i) {
+            remotes[i] = readDeployments(vm, fundCfg.name, uint256(wanted[i]));
+        }
     }
 
     //
@@ -437,7 +439,9 @@ contract WireBridgeV2 is Script {
 
     function _take(_Builder memory b) private pure returns (SafeTxBuilder.Transaction[] memory out) {
         out = new SafeTxBuilder.Transaction[](b.n);
-        for (uint256 i; i < b.n; ++i) out[i] = b.txs[i];
+        for (uint256 i; i < b.n; ++i) {
+            out[i] = b.txs[i];
+        }
     }
 
     //

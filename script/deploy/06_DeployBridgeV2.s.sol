@@ -184,7 +184,9 @@ contract DeployBridgeV2 is Script {
             pools[i] = pool;
         }
         eids = new uint64[](proto.sgEids.length);
-        for (uint256 i; i < proto.sgEids.length; ++i) eids[i] = uint64(proto.sgEids[i]);
+        for (uint256 i; i < proto.sgEids.length; ++i) {
+            eids[i] = uint64(proto.sgEids[i]);
+        }
         delays = proto.sgDelays;
     }
 

@@ -799,7 +799,9 @@ contract DeployWireBridgeV2ForkTest is TestEnvConfigurator {
         if (data.length >= 68 && data[0] == 0x08 && data[1] == 0xc3 && data[2] == 0x79 && data[3] == 0xa0) {
             uint256 len = data.length - 68;
             bytes memory out = new bytes(len);
-            for (uint256 i; i < len; ++i) out[i] = data[i + 68];
+            for (uint256 i; i < len; ++i) {
+                out[i] = data[i + 68];
+            }
             return string(out);
         }
         return "custom revert";

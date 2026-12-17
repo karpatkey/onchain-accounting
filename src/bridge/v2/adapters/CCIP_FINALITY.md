@@ -21,40 +21,54 @@ transaction reaches full finality, **in both directions of every lane and in eve
   carries only `GenericExtraArgsV2`-style extra args (`gasLimit`, `allowOutOfOrderExecution`) — no finality
   override — so a send through it cannot opt into FTF.
 
-Therefore every lane this adapter uses is finality-gated by construction, and the deployment passes
-**`finalityDelay = 0`** for the chains in use (Ethereum, Arbitrum One, Base).
+[INFERENCE] Therefore every lane this adapter uses should be finality-gated by default. This is documentation
+evidence only: the per-lane on-chain configuration was not read (see below). **Decision: the deployment does not
+rely on it.** It passes non-zero `finalityDelay` values equal to the Stargate adapter's per-source delays, so the
+adapter parks until `dispatchedAt + delay` exactly as Stargate does. If CCIP is finality-gated as documented, a
+message usually arrives after that time and releases immediately, so the delay costs nothing in the normal case.
 
 ## Per-lane table
 
-"Finality-gated" = CCIP executes the message on the destination only after the source chain's transaction is
-final. `finalityDelay` is the constructor value for that **source** chain.
+"Finality-gated (documented)" = Chainlink's documentation says CCIP executes the message on the destination only
+after the source chain's transaction is final; not verified on-chain per lane. `finalityDelay` is the constructor
+value for that **source** chain; the values live in `script/config/bridge-v2/` and match the Stargate adapter's.
 
-| Lane (source → destination) | Finality-gated? | Source-chain finality method and time (source 3) | finalityDelay to pass |
+| Lane (source → destination) | Finality-gated (documented) | Source-chain finality method and time (source 3) | finalityDelay |
 | --- | --- | --- | --- |
-| Ethereum → Arbitrum | Yes (default, no FTF opt-in) | Ethereum: finality tag, ~12.8 min (v1 docs: 15 min) | **0** |
-| Ethereum → Base | Yes (default, no FTF opt-in) | Ethereum: finality tag, ~12.8 min (v1 docs: 15 min) | **0** |
-| Arbitrum → Base | Yes (default, no FTF opt-in) | Arbitrum: finality tag, 17 min | **0** |
-| Arbitrum → Ethereum | Yes (default, no FTF opt-in) | Arbitrum: finality tag, 17 min | **0** |
-| Base → Arbitrum | Yes (default, no FTF opt-in) | Base: finality tag, 18 min | **0** |
-| Base → Ethereum | Yes (default, no FTF opt-in) | Base: finality tag, 18 min | **0** |
+| Ethereum → Arbitrum | Yes (default, no FTF opt-in) | Ethereum: finality tag, ~12.8 min (v1 docs: 15 min) | same as Stargate (Ethereum) |
+| Ethereum → Base | Yes (default, no FTF opt-in) | Ethereum: finality tag, ~12.8 min (v1 docs: 15 min) | same as Stargate (Ethereum) |
+| Arbitrum → Base | Yes (default, no FTF opt-in) | Arbitrum: finality tag, 17 min | same as Stargate (Arbitrum) |
+| Arbitrum → Ethereum | Yes (default, no FTF opt-in) | Arbitrum: finality tag, 17 min | same as Stargate (Arbitrum) |
+| Base → Arbitrum | Yes (default, no FTF opt-in) | Base: finality tag, 18 min | same as Stargate (Base) |
+| Base → Ethereum | Yes (default, no FTF opt-in) | Base: finality tag, 18 min | same as Stargate (Base) |
 
-The finality times are estimates (source 3 marks them as such); they are relevant only as the fallback bound if a
-future deployment ever had to pass a non-zero delay: a lane without finality-gating evidence must pass a delay
-≥ its source's documented finality time. Since all three chains are finality-tag chains and the gating is
-documented as the default, the evidence above suffices and the deployment passes 0.
+The finality times are estimates (source 3 marks them as such). On Arbitrum and Base, Chainlink's "finality tag"
+means the L2 batch is final on L1, not that the fault-proof challenge window has closed. The residual R7 measures
+against the challenge window is handled at confirmation (spec §6), not by this delay.
 
 ## On-chain lane configuration
 
-- The CCIP contracts vendored here (`lib/chainlink-brownie-contracts`, CCIP 1.6) keep no finality parameter
-  on-chain: `OffRamp.DynamicConfig` holds only `feeQuoter`,
-  `permissionLessExecutionThresholdSeconds` and `messageInterceptor`; finality is enforced by the off-chain
-  committing/verifying DON, so there is no on-chain per-lane finality depth to read.
-- In CCIP 2.0 the equivalent knobs (token pool, CCV, executor and receiver `allowedFinalityConfig`) default to
-  full finality (source 1); FTF requires every participant to have opted in.
-- [INFERENCE] Our message requests only `gasLimit` + `allowOutOfOrderExecution` in its extra args, so it cannot
-  opt into FTF; combined with sources 1–4, execution on the destination is finality-gated for all lanes in use.
-  The token we send (mainnet USDC via CCTP) rides the lane's default pool policy — no FTF is requested or
-  permitted at the sender layer.
+- The live lanes into Ethereum from Arbitrum and Base run **OffRamp 2.0.0** (`0x408428bca0e24A25ac8baAc1b70f64AF257717c3`,
+  listed by the mainnet Router `getOffRamps()`, 2026-12-17), not the CCIP 1.6 contracts vendored here.
+- In CCIP 2.0 the finality knobs (token pool, CCV, executor and receiver `allowedFinalityConfig`) are on-chain and
+  default to full finality (source 1); FTF requires every participant to opt in. They were **not read** per lane;
+  the non-zero delays above make the adapter independent of them. Reading them is required before ever passing 0.
+- Per source 1, the OffRamp treats a receiver that does not declare a finality config (a legacy
+  `IAny2EVMMessageReceiver`, as this adapter is) as accepting full finality only.
+- For USDC, Chainlink states finality is governed by the CCTP verifier's thresholds.
+
+## Inbound sender encoding (verified on mainnet)
+
+`ccipReceive` authenticates the source with `abi.decode(message.sender, (address))`. The vendored 1.6 `OffRamp`
+wraps `sender` in a second `abi.encode`, which would break that decode, so the production encoding was checked
+against real executions with `debug_traceTransaction` (call tracer, the `ccipReceive` call's calldata):
+
+- Arbitrum → Ethereum through OffRamp 2.0.0, txs `0x0a7e6ff6a8a05179eb02e5f76129649e23d86e0de0231628f19a72d7f5175ca0`
+  and `0x14e7d867faec8d576b56eb2be5fc82e070ebd993238be50faa4743a9092837b0`: `sender` is 32 bytes,
+  `abi.encode(address)` (`0x…f0000058000021003e4754dca700c766de7601c2`).
+- Solana → Ethereum through OffRamp 1.6.0 (`0x26d3681DfC9E4c8C79cfbf461adec8A21d5d73C5`), tx
+  `0x02bc8f779be0660ed8919d7a0c0b22c5add2a0069361265ed6fe43d0840b40a8`: `sender` is the raw 32-byte source address,
+  with no second encoding.
 
 ## Sources
 

@@ -53,7 +53,9 @@ cd "$ROOT"
 
 # --- safety rail -------------------------------------------------------------
 case "$RPC" in
-  http://127.0.0.1:*|http://localhost:*) ;;
+  http://127.0.0.1:[0-9]*|http://localhost:[0-9]*)
+    # Exact form only (a prefix glob also matches http://127.0.0.1:1@evil.host/):
+    [[ "$RPC" =~ ^http://(127\.0\.0\.1|localhost):[0-9]+/?$ ]] || { echo "REFUSING: rehearsal RPC '$RPC' is not a plain loopback URL."; exit 2; } ;;
   *) echo "REFUSING: rehearsal RPC '$RPC' is not loopback."; exit 2 ;;
 esac
 
@@ -559,7 +561,8 @@ if [[ -n "$NEW_PROXY" ]]; then
   # so this is the assertion that proves the redeploy fixes it.
   for PAIR in "NexusMutualStakingPoolsAssistant:NexusMutualStakingPoolsAssisted" \
               "EtherFiWithdrawalQueueAssistant:EtherFiWithdrawalQueueAssisted" \
-              "StakeWiseV3ExitQueueAssistant:StakeWiseV3ExitQueueAssisted"; do
+              "StakeWiseV3ExitQueueAssistant:StakeWiseV3ExitQueueAssisted" \
+              "OriginARMWithdrawalQueueAssistant:OriginARMWithdrawalQueueAssisted"; do
     ASST_KEY=${PAIR%%:*}; ADAP_KEY=${PAIR##*:}
     ASST=$(jq -r ".${ASST_KEY} // \"\"" "script/config/deployments/${CHAIN_ID}.json")
     ADAP=$(jq -r ".balanceAdapters.${ADAP_KEY} // \"\"" "script/config/deployments/${CHAIN_ID}.json")

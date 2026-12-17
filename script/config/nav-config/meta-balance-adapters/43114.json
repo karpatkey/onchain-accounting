@@ -1,0 +1,21 @@
+{
+  "AaveV3InstancesMeta": {
+    "enabled": true,
+    "$comment": "Aave V3 instances on Avalanche for the KPK USDT fund. Each instance is the market's ProtocolDataProvider, not the Pool. Only registered reserves report (USDt today); a borrow in an unregistered reserve drops the whole instance rather than leaving supplies counted as unencumbered credit.",
+    "instances": [
+      "0x243Aa95cAC2a25651eda86e80bEe66114413c43b"
+    ],
+    "$instanceComment_AaveV3Avalanche": "0x243Aa95cAC2a25651eda86e80bEe66114413c43b = AaveProtocolDataProvider of the Aave V3 Avalanche market ('Avalanche Aave Market'). Read on-chain 2026-12-15: Pool 0x794a61358D6845594F94dc1DB02A252b5b4814aD -> ADDRESSES_PROVIDER 0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb -> getPoolDataProvider() = this address, and its ADDRESSES_PROVIDER() points back; all three match bgd-labs aave-address-book AaveV3Avalanche. USDt reserve: aToken 0x6ab707Aca953eDAeFBc4fD23bA73294241490620."
+  },
+  "AaveV4SpokesMeta": {
+    "enabled": true,
+    "$comment": "Aave V4 Spokes on Avalanche where USDt can be supplied, for the KPK USDT fund. One Hub on Avalanche (Core 0xd07369fAE4A5BB13c9Ce446B052c7867B1AbDf6e); every reserve below draws from it. Only registered reserves report (USDt today); an unregistered BORROW drops the whole Spoke, an unregistered supply is skipped.",
+    "instances": [
+      "0x435272CefF93a1E657E8ABfdf0A13e95900A3a56",
+      "0x6a37776B5E026dBdF043b4F933c323C84DD1B514"
+    ],
+    "$instanceComment_MainSpoke": "0x435272CefF93a1E657E8ABfdf0A13e95900A3a56 = Aave V4 Main Spoke on Avalanche. Read on-chain 2026-12-15: SPOKE_REVISION() == 1, getReserveCount() == 7 (0 WAVAX, 1 BTC.b, 2 USDC, 3 USDt, 4 WETH.e, 5 EURC, 6 USAT), all against the Core Hub. USDt is reserve 3 (supply cap 200,000,000).",
+    "$instanceComment_ForexSpoke": "0x6a37776B5E026dBdF043b4F933c323C84DD1B514 = Aave V4 Forex Spoke on Avalanche. Read on-chain 2026-12-15: SPOKE_REVISION() == 1, getReserveCount() == 3 (0 EURC, 1 USDC, 2 USDt), all against the Core Hub. USDt is reserve 2 (supply cap 2,000,000).",
+    "$excludedComment_EthenaEcosystemSpoke": "NOT carried: 0xaf22446124e566e54845f65b722E4dCbf12b650A, the Ethena Ecosystem Spoke, lists USDt (reserve 1) as borrow-only (supply cap 0), and its only collateral, USDe, is not a registered asset, so a position there could not be valued in full anyway. Adding it later is one addMetaInstances call."
+  }
+}

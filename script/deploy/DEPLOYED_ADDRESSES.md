@@ -4,7 +4,7 @@ Canonical deployed-address reference for the Onchain Accounting System (NAV). Th
 
 Deployed across **25 chains**: 8 fully configured (custom price feeds + balance adapters) + 17 with the NAV implementation + proxy only.
 
-- **Roles (current, 2026-10-09 — PR #338 timelock handoff complete):** on all 25 chains `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` and the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. The PR #338 step list and per-transaction log were removed after the migration completed (last present at commit `40ab9caf`).
+- **Roles (current, re-read 2026-12-15; PR #338 timelock handoff completed 2026-10-09):** `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` (`minDelay` 259200, 72 h); the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain) is the timelock's proposer and canceller and holds no NAV role directly (read onchain 2026-12-15 on chains 1, 143, 196, 204, 5042, 16661, 43111 and 43114); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. The PR #338 step list and per-transaction log were removed after the migration completed (last present at commit `40ab9caf`).
 - **Bridge:** deployed-but-dormant — only the `BridgeEscrow` implementation is deployed (no proxy, adapters, or wiring).
 - **Polygon zkEVM is intentionally excluded** — the network is being sunset by Polygon, so the system is not deployed there.
 
@@ -30,12 +30,12 @@ The throwaway 1/1 ops Safe `0xEEd8dC3c034Be12ff66646cCaAf07D35C43E8AA1` that exe
 | Contract | Address |
 | --- | --- |
 | **NAVCalculator proxy** | `0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214` — the address every consumer should call |
-| NAVCalculator implementation | `0xA7243DCDF7e4D6f8FA20A9F022186C0d0778C2b6` |
-| PriceFeedLib | `0x0f913658d70BB19b7B42eF9926c3df7c70fafCf2` |
+| NAVCalculator implementation | `0x1D7a950730620795434216827B8D15B6Fc37e79a` (ADR 0029, deployed 2026-10-28 on all 25 + Robinhood; becomes live on each chain when its Council batch executes `upgradeToAndCall` — until then the proxy still runs the previous `0xA7243DCDF7e4D6f8FA20A9F022186C0d0778C2b6`. Tx list: `script/deploy/ADR0029_DEPLOY_LOG.md`) |
+| PriceFeedLib | `0xaBCC2526a6ebCFE637EB2B660410adff60eCFB73` (linked into the implementation above; previous `0x0f913658d70BB19b7B42eF9926c3df7c70fafCf2`) |
 | NAVRegistryLib | `0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D` |
 | ERC20Default balance adapter | `0x4Bc39Dce61245F5A63189d1FA03E6D76646f1EE6` (created inside `NAVCalculator.initialize`; identical everywhere) |
 | UUPSPlaceholder | `0x85Ee38b0385D042918a59C01dB319b6eDdF7A8Cf` (temporary impl during atomic proxy deploy) |
-| TimelockController | `0xAB92EA75D07792915eB1f29259354866B880dFC2` — OpenZeppelin `TimelockController` (CREATE2, identical on all 25 chains). `minDelay` 0, proposer + canceller = the security-council Safe, open executor, self-administered. Holds `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV (PR #338) |
+| TimelockController | `0xAB92EA75D07792915eB1f29259354866B880dFC2` — OpenZeppelin `TimelockController` (CREATE2, identical on all 25 chains). `minDelay` 259200 (72 h), proposer + canceller = the security-council Safe, open executor, self-administered. Holds `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV (PR #338) |
 | BridgeEscrow implementation | `0xe2237d9776041514b1AC66856407Ed344b480De0` (dormant; recorded on 23 chains — no record on HyperEVM (999) or Arc (5042), the two in-scope chains brought up without the bridge layer) |
 
 **Superseded 2026-08-18** (do not call): proxy `0x80eD5cc6cEbAe4fEE1eD8687279aa492A50afa8d`,
@@ -71,8 +71,8 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 
 | Adapter | Address | Chains |
 | --- | --- | --- |
-| `AaveV3InstancesMeta` | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` | 1, 10, 100, 8453, 42161 |
-| `AaveV4SpokesMeta` | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` | 1 |
+| `AaveV3InstancesMeta` | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` | 1, 10, 100, 8453, 42161; 43114 pending |
+| `AaveV4SpokesMeta` | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` | 1; 43114 pending |
 | `AaveV3SafetyModule` | `0xa356717027B5d4010a7449904545E5aFb355Bdc9` | 1 |
 | `BalancerV3PoolsMeta` | `0x8AE70624CB7729B0408C8f0ce8ffdac9974FE33A` | 1, 8453, 42161 |
 | `CurvePoolsMeta` | `0x4c25B00401d28d5F6FC65a7Af8386b239FA5e735` | 1 |
@@ -80,7 +80,9 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `FluidFTokensMeta` | `0xb1a03cDD28cAA91f409C417C9f56ab53bc9d7ae9` | 1, 137, 8453, 42161 |
 | `GearboxV3MarketsMeta` | `0xE338E5d4F7adF34107239D59828DEAD2fa2cfD86` | 1 |
 | `MorphoVaultsMeta` | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` | 1, 42161 |
+| `OriginARMsMeta` | `0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179` | 1 |
 | `SymbioticVaultsMeta` | `0x320699dE0693d71C28f5559a68635495AdA0826c` | 1 |
+| `YieldBasisMarketsMeta` | `0x8A301651eD393029E75eDC8383A90bF79332c2d3` | 1 |
 | `YoVaultsMeta` | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` | 1 |
 | `AaveSavingsWalletMeta` | `0x36A3F6424FB9AA5B1a3cDD33B2cE09C0c5035D8F` | 1 |
 | `AnkrStakedEthWalletMeta` | `0xc157f1dF063b161Ec9a89aE25aeBc6fB95b6E90e` | 1 |
@@ -92,7 +94,6 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `LiquidCollectiveStakedEthWalletMeta` | `0x1473445103673F89Af909387eB905B4328D522D3` | 1 |
 | `MapleSavingsWalletMeta` | `0xDeE2BcC847DFc113ec70296C5D31e055a6cd902b` | 1, 42161 |
 | `NexusMutualVaultsWalletMeta` | `0xeA71c3af5127f7fC0F791FE0bFfF9826Ea589060` | 1 |
-| `RenzoRestakedEthWalletMeta` | `0x9145A559108426e1eA429A2A6441e2A875f069ec` | 1, 42161 |
 | `ReserveBasketsWalletMeta` | `0x11e68edfBc0449b1c863e11b866B7aF4290F8469` | 1 |
 | `RocketPoolStakedEthWalletMeta` | `0x75D1cB3040Dc0322C3f747807360A1Ec03A80eB4` | 1 |
 | `SkySavingsWalletMeta` | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` | 1, 100 |
@@ -100,10 +101,10 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with one exception: `YoVaultsMeta` on chain 1 is deployed but **not yet registered** on the NAV Calculator. Its registration (`addMetaBalanceAdapter` with the yoUSD Edge instance) is pending a Security Council batch through the NAV timelock; until then it is marked † in the Ethereum table below. The address is a pure function
+Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2; the assisted `OriginARMWithdrawalQueueAssisted`, which is plain CREATE, is likewise unregistered). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. On Avalanche (43114), `AaveV3InstancesMeta` and `AaveV4SpokesMeta` are marked pending: not deployed yet, see the Avalanche section below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
-wallet-yield adapters (added 2026-09-29 by PR #338) are NAV-only too, and are confirmed identical across every chain
+wallet-yield adapters (added 2026-09-29 by PR #338; Renzo's has since been removed from the NAV and is no longer listed) are NAV-only too, and are confirmed identical across every chain
 that deploys them by `published_addresses_guard.py` against the records.
 
 **Every other balance adapter and all custom price feeds remain plain CREATE, and correctly so:** their
@@ -134,7 +135,7 @@ could not give them a shared address. Read those per-chain from the deployment r
 | Scroll | 534352 | impl + proxy | — | — |
 | X Layer | 196 | impl + proxy | — | — |
 | Celo | 42220 | impl + proxy | — | — |
-| Avalanche | 43114 | impl + proxy | — | — |
+| Avalanche | 43114 | impl + proxy; AVAX feed, USDt, USAT + 2 adapters pending | — | 0 (2 pending) |
 | Mantle | 5000 | impl + proxy | — | — |
 | World Chain | 480 | impl + proxy | — | — |
 | Monad | 143 | impl + proxy | — | — |
@@ -177,6 +178,7 @@ positions there.
 | UniswapV3PoolsMeta ☆ | `0xaC47D9Cbe8B3EDc9c9d1a6c8092054299bBC1adE` | 100 | — | Gnosis hosts its OWN Uniswap V3: NPM `0xAE8fbE…9FA3`, factory `0xe32F7d…89B1`. A different constructor arg, so a different address — it is not part of the row above |
 | MorphoMarketsMeta ☆ | `0x08e590BcFc753fC6383aFE327253558C962D3EB6` | **1, 8453** | — | both host Morpho at `0xBBBB…FFCb`, so both already answer at this one address |
 | MorphoMarketsMeta ☆ | `0xCFf47e28B51a7f4599150f73c348E1a155A93437` | 42161 | — | Arbitrum's Morpho is a separate deployment at `0x6c247b1F…8F5e` |
+| OriginARMWithdrawalQueueAssisted ☆ | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` | 1 | — | its constructor takes the Origin WETH ARM `0x68025A4615407993A680102b08a23A61D11C657C`, WETH and the admin (the Security Council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537`) alongside the NAV; that ARM exists on Ethereum only |
 | FluidVaultsMeta ☆ | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` | 1 | 56, 137, 8453, 9745, 42161 | Fluid deploys its VaultResolver deterministically at `0xA5C3E165…95cC` on all six |
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161** | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all seven, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
 
@@ -221,8 +223,9 @@ position manager is at a different address entirely.
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
 | NexusMutualStakingPoolsAssisted | `0x535861D4f3AE8eC84d0aEd11134fF5F992b47F8D` |
 | NexusMutualVaultsWalletMeta ★ | `0xeA71c3af5127f7fC0F791FE0bFfF9826Ea589060` |
+| OriginARMsMeta ★ † | `0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179` |
+| OriginARMWithdrawalQueueAssisted ☆ † | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` |
 | PolygonStakingMeta | `0x905c04819dd4DB75590663658B7cd635aD67B151` |
-| RenzoRestakedEthWalletMeta ★ | `0x9145A559108426e1eA429A2A6441e2A875f069ec` |
 | ReserveBasketsWalletMeta ★ | `0x11e68edfBc0449b1c863e11b866B7aF4290F8469` |
 | RocketPoolStakedEthWalletMeta ★ | `0x75D1cB3040Dc0322C3f747807360A1Ec03A80eB4` |
 | SkySavingsWalletMeta ★ | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` |
@@ -235,7 +238,8 @@ position manager is at a different address entirely.
 | StakeWiseV3VaultsMeta | `0xE97bE4B11EE8D65A123dD99bDdec7a4fDcA6359E` |
 | SymbioticVaultsMeta ★ | `0x320699dE0693d71C28f5559a68635495AdA0826c` |
 | UniswapV3PoolsMeta ☆ | `0x2F7e8f78FD8EE977F6D53752b03A79c77012Ba52` |
-| YoVaultsMeta ★ † | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` |
+| YieldBasisMarketsMeta ★ † | `0x8A301651eD393029E75eDC8383A90bF79332c2d3` |
+| YoVaultsMeta ★ | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` |
 
 ### Optimism (10)
 
@@ -263,7 +267,6 @@ position manager is at a different address entirely.
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` |
 | MorphoMarketsMeta ☆ | `0xCFf47e28B51a7f4599150f73c348E1a155A93437` |
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
-| RenzoRestakedEthWalletMeta ★ | `0x9145A559108426e1eA429A2A6441e2A875f069ec` |
 | UniswapV3PoolsMeta ☆ † | `0x2F7e8f78FD8EE977F6D53752b03A79c77012Ba52` |
 
 ### Base (8453)
@@ -315,6 +318,17 @@ position manager is at a different address entirely.
 | --- | --- |
 | MorphoVaultsMeta ★ | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` |
 
+### Avalanche (43114)
+
+**Pending, not deployed yet** (no table until they are, so the published-addresses guard stays a record check):
+`AaveV3InstancesMeta` ★ `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` and `AaveV4SpokesMeta` ★
+`0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3`. `04_DeployBalanceAdapters` deploys both at these CREATE2 addresses and
+writes them to `deployments/43114.json`; this note then becomes the table. Any EOA can run `04`: the address does
+not depend on the sender. Registration, with USDt, USAT, the Chainlink AVAX/USD feed and classification for native AVAX
+(pre-registered by `initialize()` with no feed), and the instances in `nav-config/meta-balance-adapters/43114.json`
+(the Aave V3 data provider and the V4 Main and Forex spokes), is a Security Council `scheduleBatch` through the NAV
+timelock, which can only execute once both are deployed.
+
 ## Assisted-adapter assistants (per chain, plain CREATE)
 
 Delegatecall action modules for the assisted adapters. They are **not** registered on the NAV Calculator —
@@ -322,10 +336,14 @@ the owner Safe delegatecalls them, so the adapter sees `msg.sender = Safe`. Reco
 `script/config/deployments/<chainId>.json`, not under `balanceAdapters`.
 
 **ADR 0030 redeploy (2026-11-04):** the assisted adapters and these Assistants were redeployed with the keeper path
-(`submitFor` / `removeFor` / `evict` / `previewPositions`). The new adapters are registered on the NAV only when the
-ADR 0030 swap (one timelocked Council operation: remove old + add new) executes; until then the NAV still reads the
-previous ones, which are recorded under `retiredAssistedAdapters` in `deployments/{1,100}.json`. Positions must be
-opened through the NEW Assistants only after that swap.
+(`submitFor` / `removeFor` / `evict` / `previewPositions`). The NAV reads a new adapter only once the ADR 0030 swap (one
+timelocked Council operation: remove old + add new) has executed on that chain:
+
+- **Ethereum: executed 2026-11-30** (tx `0x81de23c328ce224ecb41512d9f150bf90cfbe80c55332297262befd193f35760`). Open
+  positions only through the new Assistants below.
+- **Gnosis: pending.** The NAV still reads the previous StakeWise adapter, so keep using the previous Assistant.
+
+The previous addresses are recorded under `retiredAssistedAdapters` in `deployments/{1,100}.json`.
 
 ### Ethereum (1)
 
@@ -333,7 +351,11 @@ opened through the NEW Assistants only after that swap.
 | --- | --- |
 | EtherFiWithdrawalQueueAssistant | `0xD2EA372e6c1bA08cE3d20F4Ce69d68f13E1F92c4` |
 | NexusMutualStakingPoolsAssistant | `0x35cd6EA4e28001FCA5E718De1D1c70Ac3A79E3DE` |
+| OriginARMWithdrawalQueueAssistant | `0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E` |
 | StakeWiseV3ExitQueueAssistant | `0xc020E93CA7BFB23E63aDeE13b2bB97ABc78db13d` |
+
+`OriginARMWithdrawalQueueAssistant` is the one exception to plain CREATE: it is CREATE2
+(`DeploySalts.ORIGIN_ARM_WITHDRAWAL_QUEUE_ASSISTANT`), so the Roles that delegatecall it can name it before the deploy.
 
 ### Gnosis (100)
 
@@ -350,73 +372,68 @@ addresses. Chains not listed have no custom feeds; their assets use direct feeds
 
 | Token | Feed address |
 | --- | --- |
-| ETHx | `0x21BAd3b9B08D256639099f6932d93684e1a3C759` |
-| ETHxCrossRate | `0x4483406b4cF91FF76d007198392ABb8C9852EEF2` |
-| LBTC | `0x91FF9E29C489350a977570adF94f67361f0cE52F` |
-| LBTCCrossRateMarket | `0x558eC1E928a5b9cDbb3ae8d254f1A7ee0f760520` |
-| LDO | `0x1c876c765e7E0A60Fe6C637B6fef93415e6a60AF` |
-| NXM | `0x8D5B6d7aD70a71663a1d7A0552E904b1DDBF1dC3` |
-| RWIV | `0x668738cdCA8ab586d5BBA7D0a41441b84B42C4B4` |
-| ankrETH | `0x410004373F97fc53145BCD3D72D94BF0BEC69148` |
-| eETH | `0xc81C4777a2A6CA69AE42558cB22e821d5114FdAF` |
-| ezETH | `0x692b06246bA895D2b7e82c635Cec6F2C3B32302b` |
-| ezETHCrossRate | `0x632c5204147c5AacB6E4D859C42A5e9060837EbF` |
-| ezETHCrossRateMarket | `0xa52d9675F2d58858AC72f5889f13211CbEF37055` |
-| lsETH | `0x746749660345B1EcB570Af44111eb91a5A8e9d45` |
-| osETH | `0x6470d36F9daC1e52993FA7690f7561773ca79D6C` |
-| osETHCrossRate | `0x34c148a4E8878547E5D4061B5edc0683a0A6DEf4` |
-| rETH | `0x28998b0BE5Dc06525FB0d5585Dc7eD7cEa448DF7` |
-| rETHCrossRate | `0xd6ceD2c5B2F19Bb6781d1bf8bfB0978e199de2Be` |
-| rsETH | `0x39d4D331BbEd4c3Eca4c80f7F674e3268b93b6c3` |
-| sDAI | `0x84eDa44d3ab2982692804b153D4bE88A0AfD533C` |
-| sGHO | `0x6c258D6B0e7b934cA96e8eA0CF5543FEF045B8c2` |
-| sUSDS | `0x1581d5Cecb71fEca102C61572924CC33859714DA` |
-| sUSDe | `0x901cBc08fAc7296200cF69F27a904D1d218c8D90` |
-| stETHCrossRate | `0xa5Ea631C2100D1B38666aCDDE215bf37b1813B69` |
-| stETHFundamental | `0x1F707cA1Ffd99ae3215f223f6a41571e0d3a4F47` |
-| spETH | `0x93E408dF0A0BEb203e24163bE513e25ca6EF983B` |
-| spUSDC | `0x571cB9069eb2ad434d8A5bB4853602eb6D2a6d43` |
-| spUSDT | `0xA41107cb75012A399358482cC850630D9dD8672A` |
-| syrupUSDC | `0xB88B09725A2d8c3D05f77d0D4225b5DAE673Dfeb` |
-| syrupUSDG | `0x99b00DC4a17eE195a691B9c2281Ea5928e923e41` |
-| syrupUSDT | `0xfA25d9C240bA0d43b71672c1E04De882E324cFA9` |
-| wARS | `0xbAcb08665c68b5798D6C6138cA02471e7c704931` |
-| wNXM | `0x9e032A4536Bd09cF253ec1097d1c4D9540d4273A` |
-| weETH | `0x9E435B56E0e210342Db30d30cafeb5855F73c5A4` |
-| wstETH | `0x1Da18b841caB327C850854dA964D08F1F0ef7EA6` |
+| ETHx | `0x1e5c8c1CD602E9aF8E32C8F0Db6df12BFf07ef39` |
+| ETHxCrossRate | `0x2471FC16CAdd1DEA6448080a6A0be7F9987a8626` |
+| LBTC | `0x676bcb3CA68769B00b1A7FB8e70928De7a6652BA` |
+| LBTCCrossRateMarket | `0x04FBB733112300c09125E91cC500FE4033df7842` |
+| WBTCCrossRate | `0xEA2a1DAEe93626d2F8f06dCB74F808b77a13513D` |
+| WBTCCrossRateRedstone | `0x2B6b43852Cf181e04C620FEB55B602D3b1Da8663` |
+| LDO | `0xa215bb87448d69F5389BBD58FE87F47f05CbB880` |
+| NXM | `0x5481f435dd6DDE913CA0fBEA4F1B3BdA883DF44c` |
+| RWIV | `0x9f754fc5611b20978cD971c0EEeF53bB258972D6` |
+| ankrETH | `0xb24353A022BC964601D93B31e7b4AA4ba5411fA6` |
+| eETH | `0x9925829882B1b562E5c527c2F519f63B1136E7bd` |
+| lsETH | `0xA60F3F3F992062B0d3A4C06169e4998F1A21bB5c` |
+| osETH | `0x51Da3d0E890A63C9C960B21d19FcD3F81ea4D75E` |
+| rETH | `0x9307dbff0EDca57541D21B2383fb5a778F0FFf21` |
+| rETHCrossRate | `0xb0C579815a3888a47dC3346e151e80f893D758D9` |
+| rsETH | `0xb5A6993335B046C373a637b4200446613302D9fF` |
+| sDAI | `0x4a1e7c2F32Dbb348E197eADBfFe5b82F7597F632` |
+| sGHO | `0x6E51baaC4Cd0bd3B0134596Ffe9fAD91eA12458f` |
+| sUSDS | `0x49722F676dc72274c78F1F188a5347b84636647D` |
+| sUSDe | `0x234B2C5a02860E2fA67b4aAA018794583c04DE4b` |
+| stETHCrossRate | `0x3Aec270a31A05F497714a963564b22cC39E007ee` |
+| stETHFundamental | `0x73F88DC4aC4D66752430F481778863E9D8D28C1b` |
+| spETH | `0x64c77D734Ad06D007536C31B2Ff78f11C6AE9FD1` |
+| spUSDC | `0x7F3ceBdeCf9eA0e3ef98e4c47247B0e898cA0e2a` |
+| spUSDT | `0x95DbbaC54fD9f24Bc7D470e7af28FE9Cbb518D9f` |
+| syrupUSDC | `0x7Bc96E9455426dC88E467bC065eea8Abe99A7bFB` |
+| syrupUSDG | `0x61e39bFdB1274b939836177A4F4236F7280D8a88` |
+| syrupUSDT | `0x25b10769a991cEdD1DAf522ff36AaFBE2510a827` |
+| wARS | `0x11618048a0746967C31d103A52985bF59EDbB6aA` |
+| wNXM | `0xb716d5B601F2979201bcb2dDEcF241d836d9E7eb` |
+| weETH | `0xA564909D2815ebc6f3449F3F6105cD8B07C29373` |
+| wstETH | `0xe2a290E65af7288c2fec0a37078B3F95c135141A` |
 
 ### Arbitrum (42161)
 
 | Token | Feed address |
 | --- | --- |
-| ezETHCrossRate | `0xCEbB97a1c4aA99EbA63b3885e5BbB76a4893C090` |
-| ezETH_L2 | `0xc8FDD6D339864eEd91Ea94f9018439Ff5c98f5EC` |
-| rsETHCrossRate | `0x4531e81ce4193071311D0De838412cAfCCc0000C` |
-| rsETH_L2 | `0x500b6920248eAFbB2a11Eaa79193A0C5Cd219c5E` |
-| syrupUSDC_L2 | `0x925194Ba011f5907943BC1A1CbF7bCaee806aeb5` |
-| weETHCrossRate | `0xA99bE398df4eab668585d5eeC5de7c80f4bB634f` |
-| weETH_L2 | `0xE641c8cD8e3f7C31C0312b30cB20620bc80749Ef` |
-| wstETH_L2 | `0x24ACa7b73dda9f4f6Fbd366f0537b70C491FEe30` |
+| rsETH_L2 | `0x1682f4DC1d22E3E8Ee25F80E1823F433f7518d7b` |
+| syrupUSDC_L2 | `0x9675780D906203f7dF6A8e98FC27F11F8c4294a6` |
+| weETHCrossRate | `0x2105d9F888Bc05512660050b8f8EF844f15f1e05` |
+| weETH_L2 | `0xF9A11fd76d76de5F5b2c85b33b9741bD9177409b` |
+| wstETH_L2 | `0x7fff8527DfCB5D4E00cfa81c2af702D15b1c0521` |
 
 ### Base (8453)
 
 | Token | Feed address |
 | --- | --- |
-| cbETH_L2 | `0x0E415360A30dFd38aC50EB6F32C27b2A3a181DE1` |
-| weETHCrossRate | `0x6b9c230245cf9c149BF133120710E4f74dc38536` |
-| weETH_L2 | `0x02C628215643cBa80C96C620cB935eD808AABDDC` |
-| wstETH_L2 | `0xD4583b75B09f40E6a39F508afD502249E4bfEb48` |
+| cbETH_L2 | `0xaa3E29e95E8e573A6b07640a0EE2b597B21c7774` |
+| weETHCrossRate | `0x4BC85b1f615258D0a35F01DDfa44Df5CE8cF8764` |
+| weETH_L2 | `0x92bDA9Ff899f2e37832943E72fE2d5Ed9F5Fa7FD` |
+| wstETH_L2 | `0x1f6fB1969B79E3A43e63103C39E13457a5340a64` |
 
 ### Gnosis (100)
 
 | Token | Feed address |
 | --- | --- |
-| osGNO | `0xd0e852a932490290B5bAACe8DafF04D9ec19c164` |
-| sXDAI | `0x513F159f9a2a65fec8AC61d16203450fDC7cA893` |
-| wstETH_L2 | `0x2A0Fa71f5923f720c4a622cD4Da0b7837C466612` |
+| osGNO | `0xC3b09C9a8B7c7bCe3442c22A834069dF737713Ad` |
+| sXDAI | `0xBEF120B82415F113F8997Ff1C17360c678359187` |
+| wstETH_L2 | `0x8b9f7493100fbd1D2B70f873cE270c586D49FE45` |
 
 ### Arc (5042)
 
 | Token | Feed address |
 | --- | --- |
-| wARS | `0xC67360B2Cf8d23849ad2b7F3E79AB813D64A94C5` |
+| wARS | `0x3edc5A9B0DB866779aca1710B4F27179E160920E` |

@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted — adapters and Assistants deployed 2026-11-04 on chains 1 and 100; NAV swap pending (amends [0015](0015-assisted-balance-adapter-family.md) and [0018](0018-assistant-fed-assisted-balance-adapters.md))
+accepted — adapters and Assistants deployed 2026-11-04 on chains 1 and 100; NAV swap executed on chain 1 on 2026-11-30, pending on chain 100 (amends [0015](0015-assisted-balance-adapter-family.md) and [0018](0018-assistant-fed-assisted-balance-adapters.md))
 
 ## Context
 

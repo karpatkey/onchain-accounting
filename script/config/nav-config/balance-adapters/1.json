@@ -45,6 +45,10 @@
     "enabled": true,
     "$comment": "StakeWise V3 exit-queue assisted adapter (ADR 0018/0030). Registered via addBalanceAdapters; reports the account's cached (vault, positionTicket, timestamp) tuples, fed by its assistant or the SUBMITTER_ROLE keeper."
   },
+  "OriginARMWithdrawalQueueAssisted": {
+    "enabled": true,
+    "$comment": "Origin ARM redeem-request assisted adapter (ADR 0018/0030). Registered via addBalanceAdapters; reports the account's cached ARM-WETH request ids in WETH, fed by its assistant or the SUBMITTER_ROLE keeper."
+  },
   "MerklRewards": {
     "enabled": true
   }

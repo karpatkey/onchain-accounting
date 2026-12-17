@@ -61,7 +61,7 @@ Deploys the custom price-feed adapter contracts only (chain-branched, enabled pe
 
 ## 04_DeployBalanceAdapters.s.sol
 
-Deploys the per-protocol balance adapters (incl. the meta-adapters) from the deployer EOA, logging their addresses (persisted to the deployments file `script/config/deployments/{chainId}.json`). Three tiers: adapters whose only constructor argument is the NAV proxy are CREATE2-deployed at one address fleet-wide (`_create2NavOnly`); adapters with one chain-specific protocol argument (`MorphoMarketsMeta`, `UniswapV3PoolsMeta`, `FluidVaultsMeta`, plus `MerklRewards`) are CREATE2-deployed with `_create2WithArgs`, so their address is shared only where the argument is; every other adapter is plain `new` (CREATE), chain- and run-specific.
+Deploys the per-protocol balance adapters (incl. the meta-adapters) from the deployer EOA, logging their addresses (persisted to the deployments file `script/config/deployments/{chainId}.json`). Three tiers: adapters whose only constructor argument is the NAV proxy are CREATE2-deployed at one address fleet-wide (`_create2NavOnly`); adapters with one chain-specific protocol argument (`MorphoMarketsMeta`, `UniswapV3PoolsMeta`, `FluidVaultsMeta`, plus `MerklRewards`, and `OriginARMWithdrawalQueueAssisted` with its assistant) are CREATE2-deployed with `_create2WithArgs`, so their address is shared only where the argument is; every other adapter is plain `new` (CREATE), chain- and run-specific.
 
 ## 05_DeployBridgeAdapters.s.sol (CREATE2 same-address, ADR 0012 D7)
 

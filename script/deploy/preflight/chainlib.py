@@ -66,6 +66,10 @@ CHAIN_URL_ENV = {
     5000: "MANTLE_URL", 8453: "BASE_URL", 9745: "PLASMA_URL", 42161: "ARBITRUM_URL",
     42220: "CELO_URL", 43114: "AVALANCHE_URL", 57073: "INK_URL", 59144: "LINEA_URL",
     80094: "BERACHAIN_URL", 534352: "SCROLL_URL",
+    # Chains whose config rpc is `$ALCHEMY` with no other env var: unset by default (the public fallback below serves
+    # reads); the fork rehearsals set them to point snapshot_production at the fork. (43111/16661 already have one: their
+    # config rpc is `$QUICKNODE_*`.)
+    143: "MONAD_URL", 196: "XLAYER_URL", 204: "OPBNB_URL",
 }
 
 # Public fallbacks for chains with no configured endpoint at all. Read-only use only; the deploy
@@ -468,8 +472,9 @@ def fork_rpc_spec(chain_id: int, allow_public_fallback: bool = True) -> tuple[st
         # The fallback is a public endpoint for the SAME chain, so it never violates the "never
         # another chain's endpoint" rule — but it does let a caller proceed in a credential state
         # where the DEPLOY would fail. It is on by default because the six chains that reach here
-        # (143, 196, 204, 5042, 43111, 16661) have no CHAIN_URL_ENV entry and a credential-gated config
-        # rpc, so without it they cannot be rehearsed at all; and the caller announces it loudly.
+        # (143, 196, 204, 5042, 43111, 16661) have a credential-gated config rpc and no CHAIN_URL_ENV var set
+        # (143/196/204's are normally unset; 5042/43111/16661 have none), so without it they cannot be rehearsed at
+        # all; and the caller announces it loudly.
         # `allow_public_fallback=False` gives the strict behaviour to anyone who wants a missing
         # credential to be fatal rather than degraded.
         if allow_public_fallback:
@@ -499,6 +504,15 @@ def fork_rpc(chain_id: int) -> tuple[str | None, str]:
     """
     spec, note = fork_rpc_spec(chain_id)
     return (_materialise_spec(spec) if spec else None), note
+
+
+_URL_RE = re.compile(r"(?:https?|wss?)://\S+|with url: \S+|/v[0-9]/[A-Za-z0-9_-]+|host='[^']*'|'[\w.-]+\.[a-z]{2,}(?:/\S*)?'")
+
+
+def scrub(e) -> str:
+    """Text with any URL, API-key path or host removed: transport errors from `requests` embed the full RPC URL, key
+    included, and these messages are printed and pasted into reviews."""
+    return _URL_RE.sub("<rpc>", str(e))
 
 
 class RpcError(RuntimeError):
@@ -574,7 +588,7 @@ def rpc(url: str, method: str, params: list, retries: int = 4, timeout: int = 60
         except Exception as e:  # transport / json / rate limit
             last = e
             time.sleep(1.5 * (attempt + 1))
-    raise RpcError(f"{method} failed after {retries} attempts: {last}")
+    raise RpcError(f"{method} failed after {retries} attempts: {scrub(last)}")
 
 
 def eth_call(url: str, to: str, data: str, block: str = "latest") -> str:
@@ -609,7 +623,7 @@ def rpc_batch(url: str, calls: list[tuple[str, list]], chunk: int = 40,
                 time.sleep(2.0 * (attempt + 1))
         if body is None:
             for i in range(len(window)):
-                out[base + i] = RpcError(f"batch failed: {last}")
+                out[base + i] = RpcError(f"batch failed: {scrub(last)}")
             continue
         by_id = {item.get("id"): item for item in body}
         for i, (m, _p) in enumerate(window):
@@ -654,6 +668,7 @@ CANONICAL_KEYS = {
     "NexusMutualStakingPoolsAssistant": "NexusMutualStakingPoolsAssistant",
     "EtherFiWithdrawalQueueAssistant": "EtherFiWithdrawalQueueAssistant",
     "StakeWiseV3ExitQueueAssistant": "StakeWiseV3ExitQueueAssistant",
+    "OriginARMWithdrawalQueueAssistant": "OriginARMWithdrawalQueueAssistant",
 }
 
 # `retiredCustomPriceFeeds` is here for COMPLETENESS, and leaving it out was the trap. A section that
@@ -708,6 +723,23 @@ def enumerate_deployed(chain_id: int) -> list[dict]:
                             name=CANONICAL_KEYS.get(k)))
     return out
 
+
+
+def is_loopback_rpc(url: str) -> bool:
+    """True only for a plain local-fork endpoint: http, host exactly 127.0.0.1 or localhost, a numeric port, no
+    user/password part and no path beyond "/". A prefix check is not enough: `http://127.0.0.1:1@evil.example/` starts
+    with `http://127.0.0.1:` but connects to evil.example."""
+    from urllib.parse import urlsplit
+    if not isinstance(url, str) or any(ch.isspace() for ch in url) or "?" in url or "#" in url:
+        return False  # urlsplit normalises whitespace away; validate the exact string that will be used
+    try:
+        u = urlsplit(url or "")
+        port = u.port
+    except ValueError:
+        return False
+    return (u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost") and port is not None
+            and u.username is None and u.password is None and "@" not in u.netloc
+            and u.path in ("", "/") and not u.query and not u.fragment)
 
 if __name__ == "__main__":
     # Tiny CLI so shell tooling resolves endpoints through THIS module rather than reimplementing

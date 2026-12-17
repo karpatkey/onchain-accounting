@@ -1,0 +1,12 @@
+{
+  "AaveV3InstancesMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010). Constructor takes only the NAV proxy, so 04 CREATE2-deploys it at the fleet-wide 0xa1b3c695A768A6Ce571fF699F463224CB32260C1 (DeploySalts.AAVE_V3_INSTANCES_META = 2), the same address as on chains 1, 10, 100, 8453 and 42161. Not deployed on Avalanche until 04 runs (no code there on 2026-12-15).",
+    "constructor": {}
+  },
+  "AaveV4SpokesMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010). Constructor takes only the NAV proxy, so 04 CREATE2-deploys it at the fleet-wide 0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3 (DeploySalts.AAVE_V4_SPOKES_META = 2), the same address as on chain 1. Not deployed on Avalanche until 04 runs (no code there on 2026-12-15).",
+    "constructor": {}
+  }
+}

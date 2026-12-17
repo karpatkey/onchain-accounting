@@ -453,7 +453,7 @@ contract ConfigReaderTest is TestEnvConfigurator {
 
     /// @notice All chains that carry config files (broader than `_supportedChainIds`, which is deployed-proxy chains).
     function _allConfiguredChainIds() internal pure returns (uint256[] memory ids) {
-        ids = new uint256[](7);
+        ids = new uint256[](8);
         ids[0] = 1;
         ids[1] = 10;
         ids[2] = 56;
@@ -461,6 +461,7 @@ contract ConfigReaderTest is TestEnvConfigurator {
         ids[4] = 137;
         ids[5] = 8453;
         ids[6] = 42161;
+        ids[7] = 43114;
     }
 
     /// @notice Test that config files are properly formatted JSON

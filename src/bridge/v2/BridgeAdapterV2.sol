@@ -150,6 +150,9 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     ///      Stargate dust from `_ld2sd` rounding) returns to the fund with an event, and any native value the
     ///      concrete send did not spend (an over-paid fee, a protocol refund to this adapter) follows in the same
     ///      call.
+    ///      Constraint on concrete adapters: `_send` must not leave the token balance above its entry value (a
+    ///      protocol that returns tokens synchronously). The spend is measured as a decrease, so that case
+    ///      underflows and reverts the whole dispatch: fail-closed, but such an adapter needs its own handling.
     function send(bytes calldata payload, address token, uint256 amount) external payable override {
         if (msg.sender != escrow) revert OnlyEscrow(msg.sender);
         uint256 required = parkedTotal[token] + amount;

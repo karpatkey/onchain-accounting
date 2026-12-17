@@ -1,0 +1,93 @@
+# CCIP finality evidence (R7) — `CcipBridgeAdapterV2`
+
+Date: 2026-12-17. Rule (spec draft 9 §4 R7): releases follow finalized dispatches. The adapter derives
+`releasableAt = dispatchedAt + finalityDelayOf[srcChainId]` for every inbound delivery; this doc records the
+per-lane `finalityDelay` the deployment must pass, with evidence.
+
+## Summary
+
+Chainlink's documentation states that CCIP executes a message on the destination only after the source chain's
+transaction reaches full finality, **in both directions of every lane and in every CCIP version**:
+
+- CCIP 1.x: "The Committing Decentralized Oracle Network (DON) waits for the block containing the transaction to
+  achieve finality", and only then "relays the Merkle root of a batch of finalized messages to the OffRamp contract
+  on the destination chain" (source 4).
+- CCIP 2.0: "By default, CCIP 2.0 waits for full source-chain finality before validating messages, producing
+  attestations, and executing messages on the destination chain" (source 3); "all messages wait for full source
+  chain finality before attestation and execution on the destination chain. Faster-Than-Finality (FTF) is an
+  opt-in capability" (source 1).
+- Faster-than-finality is **opt-in at every layer** (sender `requestedFinalityConfig` in `ExtraArgsV3`, token pool,
+  CCVs, executor, receiver), and all layers default to `WAIT_FOR_FINALITY_FLAG` (source 1). Our adapter's message
+  carries only `GenericExtraArgsV2`-style extra args (`gasLimit`, `allowOutOfOrderExecution`) — no finality
+  override — so a send through it cannot opt into FTF.
+
+Therefore every lane this adapter uses is finality-gated by construction, and the deployment passes
+**`finalityDelay = 0`** for the chains in use (Ethereum, Arbitrum One, Base).
+
+## Per-lane table
+
+"Finality-gated" = CCIP executes the message on the destination only after the source chain's transaction is
+final. `finalityDelay` is the constructor value for that **source** chain.
+
+| Lane (source → destination) | Finality-gated? | Source-chain finality method and time (source 3) | finalityDelay to pass |
+| --- | --- | --- | --- |
+| Ethereum → Arbitrum | Yes (default, no FTF opt-in) | Ethereum: finality tag, ~12.8 min (v1 docs: 15 min) | **0** |
+| Ethereum → Base | Yes (default, no FTF opt-in) | Ethereum: finality tag, ~12.8 min (v1 docs: 15 min) | **0** |
+| Arbitrum → Base | Yes (default, no FTF opt-in) | Arbitrum: finality tag, 17 min | **0** |
+| Arbitrum → Ethereum | Yes (default, no FTF opt-in) | Arbitrum: finality tag, 17 min | **0** |
+| Base → Arbitrum | Yes (default, no FTF opt-in) | Base: finality tag, 18 min | **0** |
+| Base → Ethereum | Yes (default, no FTF opt-in) | Base: finality tag, 18 min | **0** |
+
+The finality times are estimates (source 3 marks them as such); they are relevant only as the fallback bound if a
+future deployment ever had to pass a non-zero delay: a lane without finality-gating evidence must pass a delay
+≥ its source's documented finality time. Since all three chains are finality-tag chains and the gating is
+documented as the default, the evidence above suffices and the deployment passes 0.
+
+## On-chain lane configuration
+
+- The CCIP contracts vendored here (`lib/chainlink-brownie-contracts`, CCIP 1.6) keep no finality parameter
+  on-chain: `OffRamp.DynamicConfig` holds only `feeQuoter`,
+  `permissionLessExecutionThresholdSeconds` and `messageInterceptor`; finality is enforced by the off-chain
+  committing/verifying DON, so there is no on-chain per-lane finality depth to read.
+- In CCIP 2.0 the equivalent knobs (token pool, CCV, executor and receiver `allowedFinalityConfig`) default to
+  full finality (source 1); FTF requires every participant to have opted in.
+- [INFERENCE] Our message requests only `gasLimit` + `allowOutOfOrderExecution` in its extra args, so it cannot
+  opt into FTF; combined with sources 1–4, execution on the destination is finality-gated for all lanes in use.
+  The token we send (mainnet USDC via CCTP) rides the lane's default pool policy — no FTF is requested or
+  permitted at the sender layer.
+
+## Sources
+
+1. https://docs.chain.link/ccip/concepts/execution-latency/ftf (last updated 2025-05-19): "CCIP 2.0's default
+   finality behavior is identical to prior CCIP versions: all messages wait for full source chain finality before
+   attestation and execution on the destination chain. Faster-Than-Finality (FTF) is an opt-in capability."
+   Layer table: "All layers default to full finality (`WAIT_FOR_FINALITY_FLAG`)"; "If any layer rejects the
+   requested mode, the message cannot be sent (revert at `ccipSend`) or cannot be executed".
+2. https://docs.chain.link/ccip/concepts/architecture/overview: Finality — "By default, messages sent over CCIP
+   wait for full source-chain finality before a verifier will attest, with the threshold defined by a finality tag
+   or block depth depending on the blockchain's finality properties." Verify step — "Cross-Chain Verifiers (CCVs)
+   watch the source chain independently, wait until the message reaches sufficient finality, and produce signed
+   attestations."
+3. https://docs.chain.link/ccip/concepts/execution-latency/finality-by-chain: "By default, CCIP 2.0 waits for full
+   source-chain finality before validating messages, producing attestations, and executing messages on the
+   destination chain." Table: Ethereum — Finality tag — ~12.8 minutes; Arbitrum — Finality tag — 17 minutes;
+   Base — Finality tag — 18 minutes.
+4. https://docs.chain.link/ccip/v1/ccip-execution-latency (last updated 2025-06-04; architecture of the 1.x
+   contracts vendored here): "The Committing Decentralized Oracle Network (DON) waits for the block containing the
+   transaction to achieve finality." / "After finality is reached on the source blockchain, the Committing DON
+   relays the Merkle root of a batch of finalized messages to the OffRamp contract on the destination chain."
+   Table: Ethereum — Finality tag — 15 minutes; Arbitrum — Finality tag — 17 minutes; Base — Finality tag —
+   18 minutes.
+
+## Delivery gas limit (`CCIP_DELIVERY_GAS_LIMIT`)
+
+Measured, both paths through the real escrow and adapter logic:
+
+- Parked delivery (finalityDelay > 0): **387,597 gas** including call overhead
+  (`test/bridge/v2/CcipBridgeAdapterV2.t.sol::test_ccipReceiveWithPositiveDelayParksUntilReleasable`).
+- Immediate release on the mainnet fork (real escrow, real token transfer to the fund): **243,135 gas**
+  (`test/bridge/v2/fork/CcipBridgeAdapterV2.fork.t.sol::testFork_ccip_dispatchThroughRealRouterAndReceiveOnSimulatedArbitrum`).
+
+`CCIP_DELIVERY_GAS_LIMIT = 500,000` = the larger measurement plus a ~29% margin (covers heavier escrow states,
+Safe recipients and storage growth). Both tests assert the measured gas fits the constant, so a regression that
+pushes a delivery path past the limit fails CI.

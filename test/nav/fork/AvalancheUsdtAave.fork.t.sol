@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8;
 
+import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
@@ -19,6 +20,16 @@ import {
     MerklRewardsAttestedBalanceAdapter,
     IMerklDistributor
 } from "src/balances/AttestedBalanceAdapters/MerklRewardsAttestedBalanceAdapter.sol";
+
+/// @dev Merkl's claim entrypoint: `amounts` are cumulative and the distributor pays out what is not yet claimed.
+interface IMerklClaim {
+    function claim(
+        address[] calldata users,
+        address[] calldata tokens,
+        uint256[] calldata amounts,
+        bytes32[][] calldata proofs
+    ) external;
+}
 
 interface ITimelockBatch {
     function scheduleBatch(
@@ -54,8 +65,9 @@ interface IAaveV4SpokeView {
 
 /// @notice Onboards native AVAX's feed, USDt, USAT, the Aave V3/V4 meta-adapters, the Merkl rewards adapter and
 ///         the Merkl-wrapped USAT it pays in on the live Avalanche NAV, the way the Security Council batch does: the
-///         adapters are CREATE2-deployed as 04 deploys them and the batch runs through the real timelock. The batch inputs are pinned here, so a later config edit cannot move the op
-///         id; `testConfigCarriesTheBatch` checks that the config still holds them and still enables the adapters.
+///         adapters are CREATE2-deployed as 04 deploys them and the batch runs through the real timelock. The batch
+///         inputs are pinned here, so a later config edit cannot move the op id; `testConfigCarriesTheBatch` checks
+///         that the config still holds them and still enables the adapters.
 contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
     uint256 internal constant CHAIN_ID = 43114;
     uint256 internal constant FORK_BLOCK = 103_193_600;
@@ -645,7 +657,8 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
     /// @dev The admin EOA grants a keeper SUBMITTER_ROLE and the keeper submits the live proof for a USDt lender's
     ///      unclaimed rewards. With the adapter registered but not the wrapper (calls 1 to 8 and 11) the NAV counts
     ///      nothing, because the adapter skips an unregistered reward token; calls 9 and 10 make it count the rewards
-    ///      as Merkl-wrapped USAT at the USAT/USD answer, with no stale or irregular flag.
+    ///      as Merkl-wrapped USAT at the USAT/USD answer, with no stale or irregular flag. A claim then pays the same
+    ///      amount of native USAT and leaves no wrapper behind, so the Merkl leg becomes a wallet leg at equal NAV.
     function testUnclaimedMerklUsatRewardsAreValued() public {
         createSelectForkWithCadence(getAlchemyUrl("avax-mainnet"), MERKL_FORK_BLOCK);
         _deployAdapters();
@@ -657,15 +670,18 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
         assertTrue(merkl.hasRole(DEFAULT_ADMIN, KPK_DEPLOYER_EOA), "deployer EOA is not the adapter admin");
         address keeper = makeAddr("merklKeeper");
         MerklRewardsAttestedBalanceAdapter.Allocation[] memory allocs = _merklAllocation();
-        vm.expectRevert();
+        // Read before the prank: the getter is itself a call and would consume it.
+        bytes32 submitterRole = merkl.SUBMITTER_ROLE();
+        vm.expectRevert(
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, keeper, submitterRole)
+        );
         vm.prank(keeper);
         merkl.submitProofs(V4_MAIN_HOLDER, allocs);
 
         _applyCalls(0, 8);
         _applyCalls(10, 11);
-        vm.startPrank(KPK_DEPLOYER_EOA);
-        merkl.grantRole(merkl.SUBMITTER_ROLE(), keeper);
-        vm.stopPrank();
+        vm.prank(KPK_DEPLOYER_EOA);
+        merkl.grantRole(submitterRole, keeper);
         vm.prank(keeper);
         merkl.submitProofs(V4_MAIN_HOLDER, allocs);
         assertEq(_merklLegs(V4_MAIN_HOLDER).length, 0, "rewards counted in an unregistered wrapper");
@@ -685,5 +701,28 @@ contract AvalancheUsdtAaveForkTest is TestEnvConfigurator {
             / int256(10 ** (6 + uint256(legs[0].priceDecimals)));
         assertApproxEqAbs(afterNav.value - before.value, expected, 1, "NAV did not grow by the unclaimed USAT");
         _assertNavClean(V4_MAIN_HOLDER);
+
+        _claimMerkl(V4_MAIN_HOLDER, allocs[0]);
+
+        assertEq(_merklLegs(V4_MAIN_HOLDER).length, 0, "claimed rewards still counted as unclaimed");
+        INAVCalculator.NAV memory claimedNav = INAVCalculator(nav).getAccountNav(V4_MAIN_HOLDER, address(0));
+        assertApproxEqAbs(claimedNav.value, afterNav.value, 1, "claiming changed the NAV");
+    }
+
+    /// @dev Claims `a` as the rewarded account and checks it is paid 1:1 in native USAT and keeps no wrapper.
+    function _claimMerkl(address account, MerklRewardsAttestedBalanceAdapter.Allocation memory a) internal {
+        address[] memory users = new address[](1);
+        users[0] = account;
+        address[] memory tokens = new address[](1);
+        tokens[0] = a.token;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = a.cumulativeAmount;
+        bytes32[][] memory proofs = new bytes32[][](1);
+        proofs[0] = a.proof;
+        uint256 usatBefore = IERC20(USAT).balanceOf(account);
+        vm.prank(account);
+        IMerklClaim(MERKL_DISTRIBUTOR).claim(users, tokens, amounts, proofs);
+        assertEq(IERC20(USAT).balanceOf(account) - usatBefore, a.cumulativeAmount, "claim did not pay USAT 1:1");
+        assertEq(IERC20(a.token).balanceOf(account), 0, "claim left wrapper tokens");
     }
 }

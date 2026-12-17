@@ -83,6 +83,10 @@ enabled, and the destination adapter's sibling already set to the source adapter
 not executed yet, the script reverts and writes nothing. Do not sign a dispatch batch before its destination
 batch is on-chain.
 
+**When to execute it**: generating the dispatch batch is safe at any time, but executing it starts the counters.
+Execute it only at spec §9 step 5, after dealing is suspended, the approval sweep is done and settlement has moved to
+the guard (steps 3–4). A dispatch before then puts a transfer in flight while settlement still runs on the old path.
+
 ## Signing and executing
 
 - Each batch JSON names `createdFromSafeAddress` = the fund's governance Safe from the fund config; it is

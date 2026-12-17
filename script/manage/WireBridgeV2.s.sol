@@ -23,18 +23,21 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 ///      Phases (BRIDGE_V2_PHASE, default "destination"), in execution order:
 ///        1. "destination" — for every fund route ENDING on the current chain (spec §9 per route):
 ///             a. escrow.registerAdapter — once per adapter the routes use;
-///             b. escrow.registerRoute(route, asset, destination token)  (write-once, R8);
-///             c. destination adapter.setTrustedSibling(source chain → source adapter) (write-once, R4);
-///             d. escrow.enableRelease(route)                            (write-once, R9).
+///             b. escrow.registerRoute(route, asset, destination token)  (write-once, R8) — once per asset;
+///             c. destination adapter.setTrustedSibling(source chain → source adapter) (write-once, R4) —
+///                once per (src, dst, adapter) route: several assets on one route share the route's slots;
+///             d. escrow.enableRelease(route)                            (write-once, R9) — once per route.
 ///        2. "dispatch" — for every fund route STARTING on the current chain, a SEPARATE batch that must only be
 ///           executed after that route's destination batch has executed on-chain:
-///             a. source adapter.setTrustedSibling(destination chain → destination adapter) — the send target;
-///             b. escrow.registerRoute(route, asset, source token);
-///             c. escrow.setDispatchEligible(route, true) — LAST (R9).
+///             a. source adapter.setTrustedSibling(destination chain → destination adapter) — the send target,
+///                once per route;
+///             b. escrow.registerRoute(route, asset, source token) — once per asset;
+///             c. escrow.setDispatchEligible(route, true) — LAST (R9), once per route.
 ///
 ///      Preflight assertions (read live, not from config; remote chains through forks): both escrows' fund()
-///      equal the config fund; both escrows' governance()/epochLength() equal the config; every token has code
-///      and its decimals() reads; each sibling equals the remote adapter's recorded deployed address, re-checked
+///      equal the config fund; both escrows' governance()/epochLength() equal the config; each route's two
+///      tokens have code and readable decimals(), each checked ON ITS OWN CHAIN (a token address has code on
+///      one chain only); each sibling equals the remote adapter's recorded deployed address, re-checked
 ///      live (adapterId + escrow binding); and for a dispatch batch the destination is already FULLY wired
 ///      on-chain (route and asset registered with the expected token, release enabled, destination sibling set).
 ///
@@ -48,8 +51,15 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 ///      code/decimals, the dispatch gate), with a loud log per phase. Production runs MUST NOT set this: the
 ///      live preflights (including the dispatch gate) are what make the generated batches safe to sign.
 ///
+///      Remote reads fork through RPCs resolved from `script/config/chains/<chainId>.json` (the `$ALCHEMY`
+///      entries need `ALCHEMY_API_KEY` in the environment). Home chain Base (or another OP-stack chain): run
+///      with `--network ethereum` — Foundry refuses cross-family forks from a `base` EVM ('cannot create a
+///      `ethereum` fork with an EVM instantiated for `base`'), while an `ethereum` EVM forks Base fine, and
+///      every Base route reads an Ethereum or Arbitrum end.
+///
 ///      Run with: BRIDGE_V2_FUND=<name> [BRIDGE_V2_PHASE=destination|dispatch] [BRIDGE_V2_DRY_RUN=1] \
 ///                  forge script script/manage/WireBridgeV2.s.sol --fork-url <chain rpc>
+///      (add `--network ethereum` when the home chain is Base — see above).
 contract WireBridgeV2 is Script {
     using BridgeV2Config for *;
     using stdJson for string;
@@ -57,8 +67,9 @@ contract WireBridgeV2 is Script {
     string internal constant PHASE_DESTINATION = "destination";
     string internal constant PHASE_DISPATCH = "dispatch";
 
-    /// @notice Deployed addresses for one chain (from script/config/deployments/bridge-v2/<chainId>.json); the
-    ///         fund/governance/epochLength copies are what the DRY RUN preflights assert against.
+    /// @notice Deployed addresses for one fund on one chain (from
+    ///         script/config/deployments/bridge-v2/<fundName>/<chainId>.json); the fund/governance/epochLength
+    ///         copies are what the DRY RUN preflights assert against.
     struct ChainDeployments {
         uint64 chainId;
         address escrow;
@@ -87,7 +98,7 @@ contract WireBridgeV2 is Script {
             vm.selectFork(vm.createSelectFork(BridgeV2Config.rpcFor(vm, chainId)));
         }
 
-        ChainDeployments memory self = _readDeployments(vm, chainId);
+        ChainDeployments memory self = readDeployments(vm, fundName, chainId);
         ChainDeployments[] memory remotes = _readRemoteDeployments(fundCfg, chainId, destinationPhase);
 
         console2.log("\n=== Bridge v2 wiring batch ===");
@@ -127,9 +138,14 @@ contract WireBridgeV2 is Script {
     // Deployment-record input
     //
 
-    function _readDeployments(Vm vm, uint256 chainId) private view returns (ChainDeployments memory d) {
+    /// @dev Public: the fork test round-trips it against DeployBridgeV2.persist (deployment-record I/O).
+    function readDeployments(Vm vm, string memory fundName, uint256 chainId)
+        public
+        view
+        returns (ChainDeployments memory d)
+    {
         // forge-lint: disable-next-line(unsafe-cheatcode)
-        string memory json = vm.readFile(BridgeV2Config.deploymentsPath(vm, chainId));
+        string memory json = vm.readFile(BridgeV2Config.deploymentsPath(vm, fundName, chainId));
         d.chainId = uint64(chainId);
         d.escrow = json.readAddress(".escrow");
         d.ccipAdapter = json.readAddress(".adapters.CCIP");
@@ -154,7 +170,7 @@ contract WireBridgeV2 is Script {
             wanted[n++] = remote;
         }
         remotes = new ChainDeployments[](n);
-        for (uint256 i; i < n; ++i) remotes[i] = _readDeployments(vm, uint256(wanted[i]));
+        for (uint256 i; i < n; ++i) remotes[i] = readDeployments(vm, fundCfg.name, uint256(wanted[i]));
     }
 
     //
@@ -176,10 +192,11 @@ contract WireBridgeV2 is Script {
             BridgeV2Config.Route memory r = fundCfg.routes[i];
             if (r.dstChainId != chainId) continue;
             ChainDeployments memory remote = _remoteFor(remotes, r.srcChainId);
-            if (!dryRun) _requireTokenReal(r.srcToken, "source token");
             address remoteAdapter = _adapterFor(remote, r.adapter);
             if (!dryRun) {
                 _enterChain(r.srcChainId);
+                // the source token exists on the source chain only — asserted through its fork, not at home
+                _requireTokenReal(r.srcToken, "source token");
                 _assertEscrowMatchesConfig(remote, fundCfg, "source chain");
                 _assertAdapterLive(remoteAdapter, remote.escrow, BridgeV2Config.adapterId(r.adapter), "source adapter");
                 _exitChain(chainId);
@@ -238,65 +255,16 @@ contract WireBridgeV2 is Script {
         _Builder memory b = _Builder(new SafeTxBuilder.Transaction[](4 * fundCfg.routes.length), 0);
 
         // Step a: escrow.registerAdapter, once per DISTINCT adapter the routes ending here use.
-        bytes32[] memory ids = new bytes32[](fundCfg.routes.length);
-        address[] memory adapters = new address[](fundCfg.routes.length);
-        uint256 nAdapters;
+        _adapterRegistrationTxs(b, fundCfg, self, chainId, true);
+
+        // Steps b–d, per route entry: registerRoute per asset, the route-level slots (sibling, release) once
+        // per (src, dst, adapter) route — the config expresses several assets on one route as repeated entries.
+        bytes32[] memory seenRoutes = new bytes32[](fundCfg.routes.length);
+        uint256 nSeen;
         for (uint256 i; i < fundCfg.routes.length; ++i) {
             BridgeV2Config.Route memory r = fundCfg.routes[i];
             if (r.dstChainId != chainId) continue;
-            bytes32 id = BridgeV2Config.adapterId(r.adapter);
-            address adapter = _adapterFor(self, r.adapter);
-            if (!_containsAdapter(ids, nAdapters, id)) {
-                address registered = dryRun ? address(0) : BridgeEscrowV2(self.escrow).registeredAdapter(id);
-                if (registered == address(0)) {
-                    ids[nAdapters] = id;
-                    adapters[nAdapters++] = adapter;
-                } else if (registered != adapter) {
-                    revert("adapter already registered to a different address (write-once; cannot fix)");
-                }
-            }
-        }
-        for (uint256 i; i < nAdapters; ++i) {
-            b.txs[b.n++] = SafeTxBuilder.call(
-                self.escrow, 0, abi.encodeCall(IBridgeEscrowV2.registerAdapter, (ids[i], adapters[i]))
-            );
-        }
-
-        // Steps b–d, per route.
-        for (uint256 i; i < fundCfg.routes.length; ++i) {
-            BridgeV2Config.Route memory r = fundCfg.routes[i];
-            if (r.dstChainId != chainId) continue;
-            bytes32 routeId = BridgeV2Config.routeId(r);
-            bytes32 asset = BridgeV2Config.assetId(r.asset);
-            bytes32 id = BridgeV2Config.adapterId(r.adapter);
-            address adapter = _adapterFor(self, r.adapter);
-            bytes32 sibling = _sibling(_adapterFor(_remoteFor(remotes, r.srcChainId), r.adapter));
-
-            // b. destination registerRoute (write-once)
-            address registeredToken = dryRun ? address(0) : IBridgeEscrowV2(self.escrow).registeredToken(routeId, asset);
-            if (registeredToken == address(0)) {
-                b.txs[b.n++] = SafeTxBuilder.call(
-                    self.escrow,
-                    0,
-                    abi.encodeCall(IBridgeEscrowV2.registerRoute, (r.srcChainId, r.dstChainId, id, asset, r.dstToken))
-                );
-            } else if (registeredToken != r.dstToken) {
-                revert("route/asset already registered to a different token (write-once; cannot fix)");
-            }
-            // c. the destination adapter's accepted source (write-once; also what enableRelease demands)
-            bytes32 currentSibling = dryRun ? bytes32(0) : IBridgeAdapterV2(adapter).trustedSibling(r.srcChainId);
-            if (currentSibling == bytes32(0)) {
-                b.txs[b.n++] = SafeTxBuilder.call(
-                    adapter, 0, abi.encodeWithSignature("setTrustedSibling(uint64,bytes32)", r.srcChainId, sibling)
-                );
-            } else if (currentSibling != sibling) {
-                revert("trusted sibling already set to a different adapter (write-once; cannot fix)");
-            }
-            // d. release eligibility (write-once, R9)
-            if (dryRun || !IBridgeEscrowV2(self.escrow).isReleaseEnabled(routeId)) {
-                b.txs[b.n++] =
-                    SafeTxBuilder.call(self.escrow, 0, abi.encodeCall(IBridgeEscrowV2.enableRelease, (routeId)));
-            }
+            nSeen = _destinationRouteTxs(b, self, remotes, r, seenRoutes, nSeen);
         }
         return _take(b);
     }
@@ -311,22 +279,44 @@ contract WireBridgeV2 is Script {
 
         // Step a0: escrow.registerAdapter on THIS escrow — the routes' registerRoute below needs it, and the
         // destination batch could only register the destination escrow's set.
+        _adapterRegistrationTxs(b, fundCfg, self, chainId, false);
+
+        bytes32[] memory seenRoutes = new bytes32[](fundCfg.routes.length);
+        uint256 nSeen;
+        for (uint256 i; i < fundCfg.routes.length; ++i) {
+            BridgeV2Config.Route memory r = fundCfg.routes[i];
+            if (r.srcChainId != chainId) continue;
+            nSeen = _dispatchRouteTxs(b, self, remotes, r, seenRoutes, nSeen);
+        }
+        return _take(b);
+    }
+
+    /// @dev Step a in both builders: escrow.registerAdapter for each DISTINCT adapter the routes on this side
+    ///      use, plus the write-once refusal when a slot is already registered to a different address. Appends
+    ///      to `b` (a memory reference, so mutations persist at the call site).
+    /// @param destinationSide true for the destination batch (routes ENDING on `chainId`), false for dispatch.
+    function _adapterRegistrationTxs(
+        _Builder memory b,
+        BridgeV2Config.FundConfig memory fundCfg,
+        ChainDeployments memory self,
+        uint256 chainId,
+        bool destinationSide
+    ) private view {
         bytes32[] memory ids = new bytes32[](fundCfg.routes.length);
         address[] memory adapters = new address[](fundCfg.routes.length);
         uint256 nAdapters;
         for (uint256 i; i < fundCfg.routes.length; ++i) {
             BridgeV2Config.Route memory r = fundCfg.routes[i];
-            if (r.srcChainId != chainId) continue;
+            if ((destinationSide ? r.dstChainId : r.srcChainId) != chainId) continue;
             bytes32 id = BridgeV2Config.adapterId(r.adapter);
             address adapter = _adapterFor(self, r.adapter);
-            if (!_containsAdapter(ids, nAdapters, id)) {
-                address registered = dryRun ? address(0) : BridgeEscrowV2(self.escrow).registeredAdapter(id);
-                if (registered == address(0)) {
-                    ids[nAdapters] = id;
-                    adapters[nAdapters++] = adapter;
-                } else if (registered != adapter) {
-                    revert("adapter already registered to a different address (write-once; cannot fix)");
-                }
+            if (_containsBytes32(ids, nAdapters, id)) continue;
+            address registered = dryRun ? address(0) : BridgeEscrowV2(self.escrow).registeredAdapter(id);
+            if (registered == address(0)) {
+                ids[nAdapters] = id;
+                adapters[nAdapters++] = adapter;
+            } else if (registered != adapter) {
+                revert("adapter already registered to a different address (write-once; cannot fix)");
             }
         }
         for (uint256 i; i < nAdapters; ++i) {
@@ -334,17 +324,77 @@ contract WireBridgeV2 is Script {
                 self.escrow, 0, abi.encodeCall(IBridgeEscrowV2.registerAdapter, (ids[i], adapters[i]))
             );
         }
+    }
 
-        for (uint256 i; i < fundCfg.routes.length; ++i) {
-            BridgeV2Config.Route memory r = fundCfg.routes[i];
-            if (r.srcChainId != chainId) continue;
-            bytes32 routeId = BridgeV2Config.routeId(r);
-            bytes32 asset = BridgeV2Config.assetId(r.asset);
-            bytes32 id = BridgeV2Config.adapterId(r.adapter);
-            address adapter = _adapterFor(self, r.adapter);
+    /// @dev Steps b–d for ONE route entry ending on the home chain: registerRoute per asset, then — once per
+    ///      (src, dst, adapter) route, tracked in `seenRoutes` — the write-once sibling and release.
+    /// @return the updated count of tracked routes (nSeen when this route was already handled).
+    function _destinationRouteTxs(
+        _Builder memory b,
+        ChainDeployments memory self,
+        ChainDeployments[] memory remotes,
+        BridgeV2Config.Route memory r,
+        bytes32[] memory seenRoutes,
+        uint256 nSeen
+    ) private view returns (uint256) {
+        bytes32 routeId = BridgeV2Config.routeId(r);
+        bytes32 asset = BridgeV2Config.assetId(r.asset);
+        address adapter = _adapterFor(self, r.adapter);
+
+        // b. destination registerRoute (write-once, per asset on the route)
+        address registeredToken = dryRun ? address(0) : IBridgeEscrowV2(self.escrow).registeredToken(routeId, asset);
+        if (registeredToken == address(0)) {
+            b.txs[b.n++] = SafeTxBuilder.call(
+                self.escrow,
+                0,
+                abi.encodeCall(
+                    IBridgeEscrowV2.registerRoute,
+                    (r.srcChainId, r.dstChainId, BridgeV2Config.adapterId(r.adapter), asset, r.dstToken)
+                )
+            );
+        } else if (registeredToken != r.dstToken) {
+            revert("route/asset already registered to a different token (write-once; cannot fix)");
+        }
+        if (_containsBytes32(seenRoutes, nSeen, routeId)) return nSeen; // c./d. already emitted for this route
+        seenRoutes[nSeen] = routeId;
+        bytes32 sibling = _sibling(_adapterFor(_remoteFor(remotes, r.srcChainId), r.adapter));
+
+        // c. the destination adapter's accepted source (write-once; also what enableRelease demands)
+        bytes32 currentSibling = dryRun ? bytes32(0) : IBridgeAdapterV2(adapter).trustedSibling(r.srcChainId);
+        if (currentSibling == bytes32(0)) {
+            b.txs[b.n++] = SafeTxBuilder.call(
+                adapter, 0, abi.encodeWithSignature("setTrustedSibling(uint64,bytes32)", r.srcChainId, sibling)
+            );
+        } else if (currentSibling != sibling) {
+            revert("trusted sibling already set to a different adapter (write-once; cannot fix)");
+        }
+        // d. release eligibility (write-once, R9; a route-level slot)
+        if (dryRun || !IBridgeEscrowV2(self.escrow).isReleaseEnabled(routeId)) {
+            b.txs[b.n++] = SafeTxBuilder.call(self.escrow, 0, abi.encodeCall(IBridgeEscrowV2.enableRelease, (routeId)));
+        }
+        return nSeen + 1;
+    }
+
+    /// @dev Steps a–c for ONE route entry starting on the home chain: the write-once sibling (a) and the
+    ///      dispatch eligibility (c, LAST) once per (src, dst, adapter) route, registerRoute (b) per asset.
+    /// @return the updated count of tracked routes (nSeen when this route was already handled).
+    function _dispatchRouteTxs(
+        _Builder memory b,
+        ChainDeployments memory self,
+        ChainDeployments[] memory remotes,
+        BridgeV2Config.Route memory r,
+        bytes32[] memory seenRoutes,
+        uint256 nSeen
+    ) private view returns (uint256) {
+        bytes32 routeId = BridgeV2Config.routeId(r);
+        bytes32 asset = BridgeV2Config.assetId(r.asset);
+        address adapter = _adapterFor(self, r.adapter);
+
+        bool firstForRoute = !_containsBytes32(seenRoutes, nSeen, routeId);
+        if (firstForRoute) {
+            seenRoutes[nSeen] = routeId;
             bytes32 sibling = _sibling(_adapterFor(_remoteFor(remotes, r.dstChainId), r.adapter));
-
-            // a. the source adapter's send target (write-once)
+            // a. the source adapter's send target (write-once, once per route)
             bytes32 currentSibling = dryRun ? bytes32(0) : IBridgeAdapterV2(adapter).trustedSibling(r.dstChainId);
             if (currentSibling == bytes32(0)) {
                 b.txs[b.n++] = SafeTxBuilder.call(
@@ -353,25 +403,31 @@ contract WireBridgeV2 is Script {
             } else if (currentSibling != sibling) {
                 revert("trusted sibling already set to a different adapter (write-once; cannot fix)");
             }
-            // b. the source end registers the same (route, asset) with its own token (write-once)
-            address registeredToken = dryRun ? address(0) : IBridgeEscrowV2(self.escrow).registeredToken(routeId, asset);
-            if (registeredToken == address(0)) {
-                b.txs[b.n++] = SafeTxBuilder.call(
-                    self.escrow,
-                    0,
-                    abi.encodeCall(IBridgeEscrowV2.registerRoute, (r.srcChainId, r.dstChainId, id, asset, r.srcToken))
-                );
-            } else if (registeredToken != r.srcToken) {
-                revert("route/asset already registered to a different token (write-once; cannot fix)");
-            }
-            // c. dispatch eligibility, LAST (R9)
+        }
+        // b. the source end registers the same (route, asset) with its own token (write-once, per asset)
+        address registeredToken = dryRun ? address(0) : IBridgeEscrowV2(self.escrow).registeredToken(routeId, asset);
+        if (registeredToken == address(0)) {
+            b.txs[b.n++] = SafeTxBuilder.call(
+                self.escrow,
+                0,
+                abi.encodeCall(
+                    IBridgeEscrowV2.registerRoute,
+                    (r.srcChainId, r.dstChainId, BridgeV2Config.adapterId(r.adapter), asset, r.srcToken)
+                )
+            );
+        } else if (registeredToken != r.srcToken) {
+            revert("route/asset already registered to a different token (write-once; cannot fix)");
+        }
+        if (firstForRoute) {
+            // c. dispatch eligibility, LAST (R9; a route-level slot, once per route)
             if (dryRun || !IBridgeEscrowV2(self.escrow).isDispatchEligible(routeId)) {
                 b.txs[b.n++] = SafeTxBuilder.call(
                     self.escrow, 0, abi.encodeCall(IBridgeEscrowV2.setDispatchEligible, (routeId, true))
                 );
             }
+            return nSeen + 1;
         }
-        return _take(b);
+        return nSeen;
     }
 
     struct _Builder {
@@ -541,7 +597,8 @@ contract WireBridgeV2 is Script {
         return false;
     }
 
-    function _containsAdapter(bytes32[] memory arr, uint256 len, bytes32 v) private pure returns (bool) {
+    /// @dev Shared by the adapter dedup and the per-route write-once dedup (both key on bytes32 ids).
+    function _containsBytes32(bytes32[] memory arr, uint256 len, bytes32 v) private pure returns (bool) {
         for (uint256 i; i < len; ++i) {
             if (arr[i] == v) return true;
         }

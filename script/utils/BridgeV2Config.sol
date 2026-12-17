@@ -14,8 +14,9 @@ import {console2} from "forge-std/console2.sol";
 ///        delays, LayerZero endpoint, Stargate pools + endpoint ids + finality delays. Sources per value in the
 ///        README next to the files.
 ///      - `funds/<name>.json`     — per-fund config: fund, governance, epochLength, enabled chains and routes.
-///      - deployments are written to `script/config/deployments/bridge-v2/<chainId>.json` by
-///        06_DeployBridgeV2 (repo convention: gated on PERSIST_DEPLOYMENTS=1) and read by WireBridgeV2.
+///      - deployments are written to `script/config/deployments/bridge-v2/<fundName>/<chainId>.json` by
+///        06_DeployBridgeV2 (repo convention: gated on PERSIST_DEPLOYMENTS=1) and read by WireBridgeV2; the
+///        fund component scopes the record so several funds can share a chain without overwriting each other.
 ///
 ///      Parsing note: every repeated entry (routes, lanes, pools) is read FIELD BY FIELD with stdJson; the count
 ///      is found by reading index `i` until the read reverts. `vm.parseJson`'s whole-array decode into a struct
@@ -74,10 +75,14 @@ library BridgeV2Config {
         return string(abi.encodePacked(vm.projectRoot(), "/script/config/bridge-v2/funds/", name, ".json"));
     }
 
-    function deploymentsPath(Vm vm, uint256 chainId) internal view returns (string memory) {
-        return string(
-            abi.encodePacked(vm.projectRoot(), "/script/config/deployments/bridge-v2/", vm.toString(chainId), ".json")
-        );
+    /// @notice Directory of one fund's bridge v2 deployment records (06_DeployBridgeV2 creates it on persist).
+    function deploymentsDir(Vm vm, string memory fundName) internal view returns (string memory) {
+        return string(abi.encodePacked(vm.projectRoot(), "/script/config/deployments/bridge-v2/", fundName));
+    }
+
+    /// @notice One fund's deployment record on `chainId`.
+    function deploymentsPath(Vm vm, string memory fundName, uint256 chainId) internal view returns (string memory) {
+        return string(abi.encodePacked(deploymentsDir(vm, fundName), "/", vm.toString(chainId), ".json"));
     }
 
     /// @notice The resolved RPC of `chainId` (from `script/config/chains/<chainId>.json`), for remote forks.

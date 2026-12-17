@@ -31,7 +31,9 @@ import {StargateBridgeAdapterV2} from "../../src/bridge/v2/adapters/StargateBrid
 ///
 ///      Run with: BRIDGE_V2_FUND=<name> forge script script/deploy/06_DeployBridgeV2.s.sol \
 ///                   --rpc-url <chain rpc> --broadcast [--account/--private-key ...]
-///      Add PERSIST_DEPLOYMENTS=1 to write script/config/deployments/bridge-v2/<chainId>.json (repo convention).
+///      Add PERSIST_DEPLOYMENTS=1 to write script/config/deployments/bridge-v2/<fund>/<chainId>.json (repo
+///      convention, one record per fund so several funds can share a chain); the fund directory is created,
+///      so a fresh checkout needs no setup.
 contract DeployBridgeV2 is Script {
     using BridgeV2Config for *;
 
@@ -66,7 +68,7 @@ contract DeployBridgeV2 is Script {
         Deployments memory d = deploy(fundCfg, proto);
         vm.stopBroadcast();
 
-        _persist(chainId, fundCfg, d);
+        persist(chainId, fundCfg, d);
         console2.log("\n=== Next steps ===");
         console2.log("1. Run this script on every other chain of the fund.");
         console2.log("2. Wire the routes with script/manage/WireBridgeV2.s.sol (Safe batches, in the runbook order).");
@@ -226,7 +228,10 @@ contract DeployBridgeV2 is Script {
     // Deployment record (the wiring script's input)
     //
 
-    function _persist(uint256 chainId, BridgeV2Config.FundConfig memory fundCfg, Deployments memory d) private {
+    /// @dev Public for the fork test, which round-trips it through WireBridgeV2.readDeployments. Creates the
+    ///      fund's record directory first: a fresh checkout ships no deployments/bridge-v2/<fund>/ directory.
+    function persist(uint256 chainId, BridgeV2Config.FundConfig memory fundCfg, Deployments memory d) public {
+        string memory path = BridgeV2Config.deploymentsPath(vm, fundCfg.name, chainId);
         string memory json = string(
             abi.encodePacked(
                 '{"chainId":',
@@ -247,8 +252,9 @@ contract DeployBridgeV2 is Script {
             )
         );
         if (vm.envOr("PERSIST_DEPLOYMENTS", false)) {
-            vm.writeFile(BridgeV2Config.deploymentsPath(vm, chainId), json);
-            console2.log("Deployment record written to:", BridgeV2Config.deploymentsPath(vm, chainId));
+            vm.createDir(BridgeV2Config.deploymentsDir(vm, fundCfg.name), true);
+            vm.writeFile(path, json);
+            console2.log("Deployment record written to:", path);
         } else {
             console2.log("Deployment record (NOT persisted; set PERSIST_DEPLOYMENTS=1 to write):");
             console2.log(json);

@@ -20,14 +20,18 @@ PERSIST_DEPLOYMENTS=1 BRIDGE_V2_FUND=<fund> forge script script/deploy/06_Deploy
 
 - Deploys, through the canonical CREATE2 deployer (0x4e59b44847b379578588920cA78FbF26c0B4956C), one escrow
   (`BridgeEscrowV2`), one CCIP adapter (`CcipBridgeAdapterV2`) and one Stargate adapter
-  (`StargateBridgeAdapterV2`), each with salt `keccak256(abi.encode(name, version, fund))` (see `DeploySalts`).
+  (`StargateBridgeAdapterV2`), each with salt `keccak256(abi.encode(name, version, fund, block.chainid))` (see
+  `DeploySalts`).
 - Asserts, for every contract, that the deployed address equals the prediction and that the live bindings match
   the config: `escrow.fund()/governance()/epochLength()`, and each adapter's `adapterId()/escrow()/fund()/
   governance()`.
-- **Idempotent**: re-running with the same config deploys nothing and re-asserts. A config change that would move
-  a predicted address is caught because the assert reads the LIVE contract, not the config.
-- Writes `script/config/deployments/bridge-v2/<chainId>.json` only with `PERSIST_DEPLOYMENTS=1` (repo
-  convention); the wiring script reads that record.
+- **Idempotent**: re-running with the same config deploys nothing and re-asserts. A config change (router,
+  selectors, delays, pools, governance, fund or epochLength) is NOT caught — it feeds the initcode, so every
+  predicted address MOVES and the run deploys a NEW set; the old set is orphaned and the new one must be wired
+  from scratch (the write-once escrow/adapter registrations start empty on the new contracts).
+- Writes `script/config/deployments/bridge-v2/<fund>/<chainId>.json` only with `PERSIST_DEPLOYMENTS=1` (repo
+  convention, one record per fund so several funds can share a chain; the directory is created, so a fresh
+  checkout needs no setup); the wiring script reads that record.
 
 Run this on **every** chain of the fund before wiring.
 
@@ -38,7 +42,11 @@ BRIDGE_V2_FUND=<fund> BRIDGE_V2_PHASE=destination \
   forge script script/manage/WireBridgeV2.s.sol --rpc-url <chain rpc>
 ```
 
-Run per chain (every chain of the fund — a chain is usually both a destination and a source). Emits
+Run per chain (every chain of the fund — a chain is usually both a destination and a source). Remote chains are
+read through forks; their RPCs resolve from `script/config/chains/<chainId>.json` (the `$ALCHEMY` entries need
+`ALCHEMY_API_KEY` in the environment). **Home chain Base (or another OP-stack chain): add `--network ethereum`**
+— Foundry refuses cross-family forks from a `base` EVM, while an `ethereum` EVM forks Base fine, and every Base
+route reads an Ethereum or Arbitrum end. Emits
 `safe-transactions/<chainId>-<fund>-bridge-v2-destination.json`, a Safe batch signed by the fund's governance
 Safe, containing, per route ending on that chain (write-once steps only; already-executed steps are skipped):
 
@@ -62,7 +70,8 @@ BRIDGE_V2_FUND=<fund> BRIDGE_V2_PHASE=dispatch \
 ```
 
 Emits `safe-transactions/<chainId>-<fund>-bridge-v2-dispatch.json` per chain, containing, per route starting on
-that chain:
+that chain (the step-2 notes apply: the batch forks the destination chain, so on Base add `--network ethereum`
+and keep `ALCHEMY_API_KEY` set):
 
 1. `adapter.setTrustedSibling(dstChainId, destination adapter)` — the source's send target;
 2. `escrow.registerRoute(src, dst, adapterId, asset, source token)`;

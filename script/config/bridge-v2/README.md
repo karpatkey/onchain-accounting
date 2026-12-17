@@ -11,7 +11,7 @@ config layout.
 |---|---|---|
 | `<chainId>.json` | 06_DeployBridgeV2 (constructor arguments) | CCIP router + chain selector/finality-delay lanes, LayerZero endpoint, Stargate endpoint/eid/delay lanes and local token → pool map |
 | `funds/<name>.json` | both scripts | fund, governance, epochLength, enabled chains, routes as (srcChainId, dstChainId, adapter, asset, srcToken, dstToken) |
-| `script/config/deployments/bridge-v2/<chainId>.json` | WireBridgeV2 | deployed escrow + adapter addresses per fund chain, written by 06 with `PERSIST_DEPLOYMENTS=1` |
+| `script/config/deployments/bridge-v2/<fund>/<chainId>.json` | WireBridgeV2 | deployed escrow + adapter addresses for one fund on one chain, written by 06 with `PERSIST_DEPLOYMENTS=1` (one record per fund, so several funds can share a chain) |
 
 ## Values and their sources (all verified 2026-12-17)
 

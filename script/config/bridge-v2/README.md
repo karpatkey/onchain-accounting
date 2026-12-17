@@ -42,12 +42,12 @@ endpoint-id table, verified on-chain via `endpoint.eid()`: Ethereum `30101`, Arb
 | Chain | Local token | Pool |
 |---|---|---|
 | 1 | USDC `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | `0xc026395860Db2d07ee33e05fE50ed7bD583189C7` |
-| 42161 | USDC.e `0xaf88d065e77c8cc2239327c5edb3a432268e5831` | `0xe8CDF27AcD73a434D661C84887215F7598e7d0d3` |
+| 42161 | USDC `0xaf88d065e77c8cc2239327c5edb3a432268e5831` | `0xe8CDF27AcD73a434D661C84887215F7598e7d0d3` |
 | 8453 | USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | `0x27a16dc786820B16E5c9028b75B99F6f604b5d26` |
 
-The Arbitrum pool holds the **bridged USDC.e**, not Circle's native USDC (`0xaf88d066e615a0b3B0560815042921cf05A91A43`),
-which is what the CCIP token pool uses — so the fund config keys different local tokens for the same economic
-asset per adapter. The counters key the ASSET in canonical scale (R1/R8), so that difference is by design.
+All three pools hold Circle's native USDC (on Arbitrum `0xaf88d065e77c8cC2239327C5EDb3A432268e5831`, symbol `USDC`,
+read on-chain from the pool's `token()` 2026-12-17; bridged USDC.e is a different token, `0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8`),
+the same token CCIP delivers, so both adapters register the same local token for the USDC asset on each chain.
 
 **Finality delays** (seconds, per SOURCE chain — R7; a delivery parks until `dispatchedAt + delay[source]`):
 

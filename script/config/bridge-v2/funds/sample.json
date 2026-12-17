@@ -1,5 +1,5 @@
 {
-	"$comment": "SAMPLE fund (rehearsal) for bridge v2. The fund/governance addresses are placeholders (0xF00D / 0xbEEF); a real fund replaces them with its Safe addresses — the same fund account on every chain (spec §9 prerequisite) and the fund's governance Safe or timelock, which signs every wiring batch. Routes are (srcChainId, dstChainId, adapter, asset, srcToken, dstToken): both ends register the same (route, asset) with each chain's local token (R8). Note the Stargate routes use the tokens the Stargate pools actually hold: bridged USDC.e on Arbitrum (0xaf88d065...) while CCIP uses Circle's native USDC (0xaf88d066...); the counters key the ASSET in canonical scale, so the per-adapter token difference is by design. Sources for the tokens: Circle USDC contract addresses (mainnet 0xA0b8..., Arbitrum native 0xaf88d066..., Base 0x8335...) and the per-chain pools in script/config/bridge-v2/<chainId>.json.",
+	"$comment": "SAMPLE fund (rehearsal) for bridge v2. The fund/governance addresses are placeholders (0xF00D / 0xbEEF); a real fund replaces them with its Safe addresses — the same fund account on every chain (spec §9 prerequisite) and the fund's governance Safe or timelock, which signs every wiring batch. Routes are (srcChainId, dstChainId, adapter, asset, srcToken, dstToken): both ends register the same (route, asset) with each chain's local token (R8). Both adapters use Circle's native USDC on every chain (on Arbitrum 0xaf88d065e77c8cC2239327C5EDb3A432268e5831, the Stargate pool's token() and the token CCIP delivers). Sources for the tokens: Circle USDC contract addresses (mainnet 0xA0b8..., Arbitrum native 0xaf88d065..., Base 0x8335...) and the per-chain pools in script/config/bridge-v2/<chainId>.json.",
 	"name": "sample",
 	"fund": "0x000000000000000000000000000000000000F00D",
 	"governance": "0x000000000000000000000000000000000000bEEF",
@@ -12,14 +12,14 @@
 			"adapter": "CCIP",
 			"asset": "USDC",
 			"srcToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-			"dstToken": "0xaf88d066e615a0b3B0560815042921cf05A91A43"
+			"dstToken": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
 		},
 		{
 			"srcChainId": 42161,
 			"dstChainId": 1,
 			"adapter": "CCIP",
 			"asset": "USDC",
-			"srcToken": "0xaf88d066e615a0b3B0560815042921cf05A91A43",
+			"srcToken": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
 			"dstToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
 		},
 		{

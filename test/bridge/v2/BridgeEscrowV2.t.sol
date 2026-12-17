@@ -35,6 +35,17 @@ contract MockBridgeAdapter is IBridgeAdapterV2 {
         fee = fee_;
     }
 
+    /// The mock trusts any sibling unless a test clears it, so routes can be enabled without wiring.
+    bool public siblingUnset;
+
+    function setSiblingUnset(bool unset) external {
+        siblingUnset = unset;
+    }
+
+    function trustedSibling(uint64) external view override returns (bytes32) {
+        return siblingUnset ? bytes32(0) : bytes32(uint256(1));
+    }
+
     function quoteCredit(uint64, address token, uint256 amount) external view override returns (uint256 credit) {
         uint256 net = amount > fee ? amount - fee : 0;
         return InvoiceV2Lib.toCanonical(net, IERC20Metadata(token).decimals());
@@ -253,6 +264,29 @@ contract BridgeEscrowV2Test is Test {
         source.setDispatchEligible(_routeId(), false);
     }
 
+    /// Siblings are write-once, so a route enabled before its sibling would accept no source, ever.
+    function test_enableReleaseRequiresTheAdapterSibling() public {
+        vm.chainId(DESTINATION_CHAIN_ID);
+        destination.registerRoute(OTHER_SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, ASSET, address(usdc));
+        bytes32 routeId = InvoiceV2Lib.routeId(OTHER_SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID);
+        destinationAdapter.setSiblingUnset(true);
+
+        vm.expectPartialRevert(BridgeEscrowV2.SiblingNotSet.selector);
+        destination.enableRelease(routeId);
+        assertFalse(destination.isReleaseEnabled(routeId));
+
+        destinationAdapter.setSiblingUnset(false);
+        destination.enableRelease(routeId);
+        assertTrue(destination.isReleaseEnabled(routeId));
+    }
+
+    /// Write-once: a token address without code could never be corrected.
+    function test_registerRouteRejectsATokenWithoutCode() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.expectPartialRevert(BridgeEscrowV2.TokenNotContract.selector);
+        source.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, FEE_ASSET, OUTSIDER);
+    }
+
     function test_releaseBooksPayloadEpochAndForwardsExactlyDelivered() public {
         (bytes memory payload, bytes32 invoiceHash, uint256 credit) = _dispatch(10_000_000, 5);
         uint256 delivered = 7_654_321;
@@ -342,7 +376,10 @@ contract BridgeEscrowV2Test is Test {
         assertEq(destination.wrongAssetDeliveries(_routeId()), 1);
     }
 
-    function test_feeOnTransferDispatchQuotesMeasuredEscrowReceipt() public {
+    /// A token that charges on the escrow→adapter hop would leave the adapter short of what the invoice credits, and
+    /// the adapter's balance check could be met by other deliveries' parked funds. The escrow measures the hop and
+    /// rejects the dispatch, leaving no counter or nonce behind.
+    function test_feeOnTransferDispatchIsRejectedAtTheAdapterHop() public {
         FeeOnTransferToken feeToken = new FeeOnTransferToken(6, 1_000);
         vm.chainId(SOURCE_CHAIN_ID);
         source.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, FEE_ASSET, address(feeToken));
@@ -351,13 +388,14 @@ contract BridgeEscrowV2Test is Test {
         feeToken.mint(address(this), amount);
         feeToken.approve(address(source), amount);
 
+        uint256 escrowReceipt = amount - (amount * 1_000 / 10_000);
+        uint256 adapterReceipt = escrowReceipt - (escrowReceipt * 1_000 / 10_000);
+        vm.expectRevert(
+            abi.encodeWithSelector(BridgeEscrowV2.AdapterReceiptMismatch.selector, escrowReceipt, adapterReceipt)
+        );
         source.dispatch(ADAPTER_ID, DESTINATION_CHAIN_ID, FEE_ASSET, amount);
-        InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.decode(sourceAdapter.lastPayload());
-
-        uint256 measuredReceipt = amount - (amount * 1_000 / 10_000);
-        assertEq(sourceAdapter.lastAmount(), measuredReceipt);
-        assertEq(invoice.credit, measuredReceipt * 1e12);
-        assertNotEq(invoice.credit, amount * 1e12);
+        assertEq(source.nonce(), 0);
+        assertEq(source.sentTotal(_routeId(), FEE_ASSET), 0);
     }
 
     function test_dispatchRejectsZeroCreditWithoutAdvancingCounters() public {

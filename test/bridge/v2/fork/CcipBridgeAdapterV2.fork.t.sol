@@ -6,6 +6,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 import {BridgeEscrowV2} from "src/bridge/v2/BridgeEscrowV2.sol";
+import {BridgeAdapterV2} from "src/bridge/v2/BridgeAdapterV2.sol";
 import {CcipBridgeAdapterV2} from "src/bridge/v2/adapters/CcipBridgeAdapterV2.sol";
 import {InvoiceV2Lib} from "src/bridge/v2/InvoiceV2Lib.sol";
 import {Client} from "@chainlink/src/v0.8/ccip/libraries/Client.sol";
@@ -157,7 +158,9 @@ contract CcipBridgeAdapterV2ForkTest is TestEnvConfigurator {
         vm.prank(CCIP_ROUTER_MAINNET);
         vm.expectRevert(
             abi.encodeWithSelector(
-                CcipBridgeAdapterV2.UntrustedSource.selector, ETHEREUM_CHAIN_ID, address(destinationAdapter)
+                BridgeAdapterV2.UntrustedSource.selector,
+                ETHEREUM_CHAIN_ID,
+                bytes32(uint256(uint160(address(destinationAdapter))))
             )
         );
         destinationAdapter.ccipReceive(message);

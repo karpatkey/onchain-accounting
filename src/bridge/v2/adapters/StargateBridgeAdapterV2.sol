@@ -5,7 +5,6 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {BridgeAdapterV2} from "src/bridge/v2/BridgeAdapterV2.sol";
-import {IBridgeEscrowV2} from "src/bridge/v2/interfaces/IBridgeEscrowV2.sol";
 import {InvoiceV2Lib} from "src/bridge/v2/InvoiceV2Lib.sol";
 import {
     ILayerZeroComposer,
@@ -67,17 +66,11 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
     error UnknownChain(uint64 chainId);
     error UntrustedSibling(uint64 dstChainId);
     error InsufficientNativeFee(uint256 supplied, uint256 required);
-    error FeeRefundFailed(address fund, uint256 amount);
     error OnlyEndpoint(address caller);
     error InvalidComposeMessage();
     error UnregisteredPool(address pool);
     error UnknownSourceEid(uint32 eid);
-    error UntrustedComposeFrom(uint64 srcChainId, bytes32 supplied, bytes32 expected);
-    error SourceChainMismatch(uint64 expected, uint64 actual);
-    error AdapterIdMismatch(bytes32 expected, bytes32 actual);
-    error DestinationChainMismatch(uint256 expected, uint64 actual);
     error QuotedCreditMismatch(uint256 expected, uint256 actual);
-    error InsufficientDeliveredBalance(address token, uint256 delivered, uint256 balance);
 
     constructor(
         address escrow_,
@@ -135,6 +128,9 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
     }
 
     /// @inheritdoc ILayerZeroComposer
+    /// @dev Authenticates the endpoint, the pool and the source eid; the base then checks the LayerZero-authenticated
+    ///      `composeFrom` against the trusted sibling and the payload against that source, this adapter, this chain
+    ///      and this fund, before it releases or parks.
     function lzCompose(address from, bytes32, bytes calldata message, address, bytes calldata)
         external
         payable
@@ -150,37 +146,27 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
         uint64 srcChainId = chainIdForEid[srcEid];
         if (srcChainId == 0) revert UnknownSourceEid(srcEid);
 
-        bytes32 composeFrom = message.composeFrom();
-        bytes32 expectedSibling = this.trustedSibling(srcChainId);
-        if (expectedSibling == bytes32(0) || composeFrom != expectedSibling) {
-            revert UntrustedComposeFrom(srcChainId, composeFrom, expectedSibling);
-        }
-
-        bytes memory payload = message.composeMsg();
-        InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.decode(payload);
-        if (invoice.sourceChainId != srcChainId) revert SourceChainMismatch(srcChainId, invoice.sourceChainId);
-        if (invoice.adapterId != adapterId) revert AdapterIdMismatch(adapterId, invoice.adapterId);
-        if (invoice.destinationChainId != block.chainid) {
-            revert DestinationChainMismatch(block.chainid, invoice.destinationChainId);
-        }
-
         uint256 delivered = message.amountLD();
-        uint256 balance = IERC20(token).balanceOf(address(this));
-        if (balance < delivered) revert InsufficientDeliveredBalance(token, delivered, balance);
-
-        uint64 releasableAt = invoice.dispatchedAt + finalityDelayForChainId[srcChainId];
-        _deliver(payload, token, delivered, releasableAt);
+        _deliver(
+            srcChainId,
+            message.composeFrom(),
+            message.composeMsg(),
+            token,
+            delivered,
+            finalityDelayForChainId[srcChainId]
+        );
     }
 
-    /// @notice Accepts protocol refunds of unused native messaging fees.
+    /// @notice Accepts LayerZero's refund of unused native fee during `sendToken`; the base forwards it to the fund
+    ///         before `send` returns.
     receive() external payable {}
 
     function _send(InvoiceV2Lib.Invoice memory invoice, bytes calldata payload, address token, uint256 amount)
         internal
         override
     {
-        uint256 nativeBalanceBefore = address(this).balance - msg.value;
-
+        // Native fee: paid from `msg.value`; the endpoint refunds any excess to this adapter and the base forwards
+        // everything left to the fund.
         SendParam memory sendParam = _buildSendParam(invoice.destinationChainId, token, amount, payload);
         if (sendParam.to == bytes32(0)) revert UntrustedSibling(invoice.destinationChainId);
 
@@ -197,13 +183,6 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
         IERC20(token).forceApprove(pool, amount);
         stargate.sendToken{value: fee.nativeFee}(sendParam, fee, address(this));
         IERC20(token).forceApprove(pool, 0);
-
-        uint256 refund = address(this).balance - nativeBalanceBefore;
-        if (refund != 0) {
-            address fund_ = IBridgeEscrowV2(escrow).fund();
-            (bool success,) = payable(fund_).call{value: refund}("");
-            if (!success) revert FeeRefundFailed(fund_, refund);
-        }
     }
 
     function _buildSendParam(uint64 dstChainId, address token, uint256 amount, bytes memory payload)
@@ -217,7 +196,7 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
 
         sendParam = SendParam({
             dstEid: dstEid,
-            to: this.trustedSibling(dstChainId),
+            to: trustedSibling(dstChainId),
             amountLD: amount,
             minAmountLD: 0,
             extraOptions: _composeOptions(),

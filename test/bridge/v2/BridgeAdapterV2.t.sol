@@ -9,9 +9,8 @@ import {BridgeEscrowV2} from "src/bridge/v2/BridgeEscrowV2.sol";
 import {InvoiceV2Lib} from "src/bridge/v2/InvoiceV2Lib.sol";
 
 /// @dev Stands in for a concrete protocol adapter: `_send` records the payload the escrow handed over, and
-///      `deliverFromProtocol` stands in for an authenticated protocol callback. In production an adapter calls
-///      `_deliver` only after verifying the protocol message and the source sibling (R4); the unit tests call it
-///      directly to exercise the base's booking, parking and release logic.
+///      `deliverFromProtocol` / `deliverAs` stand in for a protocol callback that authenticated its source chain and
+///      sender. The base checks that source against the trusted sibling and the payload.
 contract TestProtocolAdapterV2 is BridgeAdapterV2 {
     bytes public lastPayload;
     address public lastToken;
@@ -32,8 +31,18 @@ contract TestProtocolAdapterV2 is BridgeAdapterV2 {
         lastAmount = amount;
     }
 
-    function deliverFromProtocol(bytes memory payload, address token, uint256 delivered, uint64 releasableAt) external {
-        _deliver(payload, token, delivered, releasableAt);
+    /// A callback whose protocol authenticated the payload's own source chain and that chain's trusted sibling.
+    function deliverFromProtocol(bytes memory payload, address token, uint256 delivered, uint64 finalityDelay)
+        external
+    {
+        uint64 srcChainId = InvoiceV2Lib.decode(payload).sourceChainId;
+        _deliver(srcChainId, trustedSibling(srcChainId), payload, token, delivered, finalityDelay);
+    }
+
+    function deliverAs(uint64 srcChainId, bytes32 srcSender, bytes memory payload, address token, uint256 delivered)
+        external
+    {
+        _deliver(srcChainId, srcSender, payload, token, delivered, 0);
     }
 }
 
@@ -103,17 +112,16 @@ contract BridgeAdapterV2Test is Test {
         destinationAdapter.setTrustedSibling(THIRD_SOURCE_CHAIN_ID, SIBLING_C);
         assertEq(destinationAdapter.trustedSibling(THIRD_SOURCE_CHAIN_ID), SIBLING_C);
 
-        // Enabling release on the route from `OTHER_SOURCE_CHAIN_ID` closes that route's sibling window before
-        // it was ever used.
+        // The escrow refuses to enable a route whose sibling is unset, so the sibling is fixed before the route can
+        // release, and cannot change afterwards.
         destination.registerRoute(OTHER_SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, ASSET, address(usdc));
-        destination.enableRelease(InvoiceV2Lib.routeId(OTHER_SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID));
-        vm.expectPartialRevert(BridgeAdapterV2.SiblingSetAfterEnable.selector);
+        bytes32 otherRoute = InvoiceV2Lib.routeId(OTHER_SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID);
+        vm.expectPartialRevert(BridgeEscrowV2.SiblingNotSet.selector);
+        destination.enableRelease(otherRoute);
         destinationAdapter.setTrustedSibling(OTHER_SOURCE_CHAIN_ID, SIBLING_B);
-
-        // ...while an unregistered source can still be wired after another route was enabled: the guard is per
-        // route, not per adapter.
-        destinationAdapter.setTrustedSibling(FOURTH_SOURCE_CHAIN_ID, SIBLING_D);
-        assertEq(destinationAdapter.trustedSibling(FOURTH_SOURCE_CHAIN_ID), SIBLING_D);
+        destination.enableRelease(otherRoute);
+        vm.expectPartialRevert(BridgeAdapterV2.SiblingAlreadySet.selector);
+        destinationAdapter.setTrustedSibling(OTHER_SOURCE_CHAIN_ID, SIBLING_D);
     }
 
     function test_sendIsEscrowOnlyBalanceCheckedAndReachesSendFromRealDispatch() public {
@@ -157,7 +165,7 @@ contract BridgeAdapterV2Test is Test {
         usdc.mint(address(destinationAdapter), delivered);
         uint256 fundBefore = usdc.balanceOf(address(this));
 
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, uint64(5 * HOUR + 17));
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, 0);
 
         assertTrue(destination.released(hash));
         assertEq(destination.receivedTotal(_routeId(), ASSET), credit);
@@ -166,7 +174,6 @@ contract BridgeAdapterV2Test is Test {
         assertEq(usdc.balanceOf(address(destinationAdapter)), 0);
         assertEq(usdc.allowance(address(destinationAdapter), address(destination)), 0);
         assertEq(destinationAdapter.parkedOf(hash).token, address(0));
-        assertEq(destinationAdapter.parkedPayload(hash).length, 0);
     }
 
     /// Spec §3: a short delivery is booked at the payload's credit and forwards what arrived — including nothing. A
@@ -180,7 +187,7 @@ contract BridgeAdapterV2Test is Test {
         _wireDestination();
         uint256 fundBefore = usdc.balanceOf(address(this));
 
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), 0, uint64(6 * HOUR + 17));
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), 0, 0);
 
         assertTrue(destination.released(hash));
         assertEq(destination.receivedAt(_routeId(), ASSET, 6), credit, "booked at credit");
@@ -198,12 +205,11 @@ contract BridgeAdapterV2Test is Test {
         _wireDestination();
         usdc.mint(address(destinationAdapter), delivered);
 
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, releasableAt);
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, PARK_DELAY);
         BridgeAdapterV2.Parked memory record = destinationAdapter.parkedOf(hash);
         assertEq(record.token, address(usdc));
         assertEq(record.amount, delivered);
         assertEq(record.releasableAt, releasableAt);
-        assertEq(destinationAdapter.parkedPayload(hash), payload);
         assertEq(destination.receivedTotal(_routeId(), ASSET), 0);
         assertFalse(destination.released(hash));
 
@@ -222,7 +228,6 @@ contract BridgeAdapterV2Test is Test {
         assertEq(usdc.balanceOf(address(destinationAdapter)), 0);
         assertEq(usdc.allowance(address(destinationAdapter), address(destination)), 0);
         assertEq(destinationAdapter.parkedOf(hash).token, address(0));
-        assertEq(destinationAdapter.parkedPayload(hash).length, 0);
 
         vm.expectPartialRevert(BridgeAdapterV2.NotParked.selector);
         vm.prank(OUTSIDER);
@@ -236,19 +241,18 @@ contract BridgeAdapterV2Test is Test {
         bytes32 hash = keccak256(payload);
 
         usdc.mint(address(destinationAdapter), delivered);
-        // route registered, release NOT enabled: the immediate release reverts inside the escrow
-        vm.chainId(DESTINATION_CHAIN_ID);
+        // sibling set, release NOT enabled: the immediate release reverts inside the escrow
+        _setSibling();
 
         bytes memory reason = abi.encodeWithSelector(BridgeEscrowV2.ReleaseNotEnabled.selector, _routeId());
         vm.expectEmit(true, false, false, true, address(destinationAdapter));
-        emit BridgeAdapterV2.DeliveryParkedOnRevert(hash, address(usdc), delivered, 4 * HOUR + 17, reason);
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, uint64(4 * HOUR + 17));
+        emit BridgeAdapterV2.DeliveryParkedOnRevert(hash, address(usdc), delivered, 4 * HOUR + 17, payload, reason);
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, 0);
 
         BridgeAdapterV2.Parked memory record = destinationAdapter.parkedOf(hash);
         assertEq(record.token, address(usdc));
         assertEq(record.amount, delivered);
         assertEq(record.releasableAt, 4 * HOUR + 17);
-        assertEq(destinationAdapter.parkedPayload(hash), payload);
         assertEq(destination.receivedTotal(_routeId(), ASSET), 0);
         assertFalse(destination.released(hash));
         assertEq(usdc.balanceOf(address(destinationAdapter)), delivered);
@@ -273,8 +277,8 @@ contract BridgeAdapterV2Test is Test {
         uint64 releasableAt = 6 * HOUR + 17 + PARK_DELAY;
 
         usdc.mint(address(destinationAdapter), delivered);
-        vm.chainId(DESTINATION_CHAIN_ID);
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, releasableAt);
+        _setSibling();
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, PARK_DELAY);
         vm.warp(uint256(releasableAt) + 1);
 
         // release still not enabled: the releaseParked call reverts and must leave the record untouched
@@ -286,7 +290,6 @@ contract BridgeAdapterV2Test is Test {
         assertEq(record.token, address(usdc));
         assertEq(record.amount, delivered);
         assertEq(record.releasableAt, releasableAt);
-        assertEq(destinationAdapter.parkedPayload(hash), payload);
         assertFalse(destination.released(hash));
         assertEq(usdc.balanceOf(address(destinationAdapter)), delivered);
 
@@ -305,15 +308,14 @@ contract BridgeAdapterV2Test is Test {
         uint256 delivered = 3_000_000;
         bytes memory payload = _dispatch(amount, 7);
         bytes32 hash = keccak256(payload);
-        uint64 releasableAt = 7 * HOUR + 17 + PARK_DELAY;
 
         _wireDestination();
         usdc.mint(address(destinationAdapter), 2 * delivered);
 
         // replay of a parked delivery
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, releasableAt);
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, PARK_DELAY);
         vm.expectPartialRevert(BridgeAdapterV2.AlreadyDelivered.selector);
-        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, releasableAt);
+        destinationAdapter.deliverFromProtocol(payload, address(usdc), delivered, PARK_DELAY);
         assertEq(destinationAdapter.parkedOf(hash).amount, delivered);
 
         // replay of an already-released delivery: the adapter guard refuses it before the escrow does, so it
@@ -321,10 +323,10 @@ contract BridgeAdapterV2Test is Test {
         bytes memory payload2 = _dispatch(amount, 8);
         bytes32 hash2 = keccak256(payload2);
         vm.chainId(DESTINATION_CHAIN_ID);
-        destinationAdapter.deliverFromProtocol(payload2, address(usdc), delivered, uint64(8 * HOUR + 17));
+        destinationAdapter.deliverFromProtocol(payload2, address(usdc), delivered, 0);
         assertTrue(destination.released(hash2));
         vm.expectPartialRevert(BridgeAdapterV2.AlreadyDelivered.selector);
-        destinationAdapter.deliverFromProtocol(payload2, address(usdc), delivered, uint64(8 * HOUR + 17));
+        destinationAdapter.deliverFromProtocol(payload2, address(usdc), delivered, 0);
         assertEq(destinationAdapter.parkedOf(hash2).token, address(0));
     }
 
@@ -347,6 +349,101 @@ contract BridgeAdapterV2Test is Test {
         // the calls changed nothing: the tokens are still on the adapter
         assertEq(usdc.balanceOf(address(destinationAdapter)), 1_000);
         assertEq(usdc.balanceOf(OUTSIDER), 0);
+    }
+
+    /// R4: the base, not each concrete adapter, rejects an untrusted sender and any payload that does not match the
+    /// authenticated source, this adapter, this chain or this fund — before anything can park into a release the
+    /// escrow would refuse forever.
+    function test_deliveryRejectsUntrustedSenderAndMismatchedPayload() public {
+        bytes memory payload = _dispatch(1_000_000, 9);
+        _wireDestination();
+        destinationAdapter.setTrustedSibling(OTHER_SOURCE_CHAIN_ID, SIBLING_B);
+        usdc.mint(address(destinationAdapter), 1_000_000);
+
+        vm.expectPartialRevert(BridgeAdapterV2.UntrustedSource.selector);
+        destinationAdapter.deliverAs(SOURCE_CHAIN_ID, SIBLING_B, payload, address(usdc), 1_000_000);
+        vm.expectPartialRevert(BridgeAdapterV2.UntrustedSource.selector);
+        destinationAdapter.deliverAs(FOURTH_SOURCE_CHAIN_ID, bytes32(0), payload, address(usdc), 1_000_000);
+
+        // trusted sender of another chain relaying this chain's payload
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadSourceChainMismatch.selector);
+        destinationAdapter.deliverAs(OTHER_SOURCE_CHAIN_ID, SIBLING_B, payload, address(usdc), 1_000_000);
+
+        InvoiceV2Lib.Invoice memory wrongAdapter = InvoiceV2Lib.decode(payload);
+        wrongAdapter.adapterId = keccak256("OTHER/v2");
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadAdapterIdMismatch.selector);
+        destinationAdapter.deliverAs(
+            SOURCE_CHAIN_ID, SIBLING, InvoiceV2Lib.encode(wrongAdapter), address(usdc), 1_000_000
+        );
+
+        InvoiceV2Lib.Invoice memory wrongFund = InvoiceV2Lib.decode(payload);
+        wrongFund.fund = OUTSIDER;
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadFundMismatch.selector);
+        destinationAdapter.deliverAs(SOURCE_CHAIN_ID, SIBLING, InvoiceV2Lib.encode(wrongFund), address(usdc), 1_000_000);
+
+        vm.chainId(THIRD_SOURCE_CHAIN_ID);
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadDestinationChainMismatch.selector);
+        destinationAdapter.deliverAs(SOURCE_CHAIN_ID, SIBLING, payload, address(usdc), 1_000_000);
+
+        // none of the rejected deliveries left a trace, and the genuine one still releases
+        vm.chainId(DESTINATION_CHAIN_ID);
+        assertEq(destinationAdapter.parkedOf(keccak256(payload)).token, address(0));
+        assertEq(destinationAdapter.parkedTotal(address(usdc)), 0);
+        destinationAdapter.deliverAs(SOURCE_CHAIN_ID, SIBLING, payload, address(usdc), 1_000_000);
+        assertTrue(destination.released(keccak256(payload)));
+    }
+
+    /// Parked funds back their records: neither a delivery that over-reports its amount nor a send can spend
+    /// another delivery's parked tokens, which would make that delivery's `releaseParked` revert.
+    function test_parkedFundsCannotBeSpentByAnotherDeliveryOrSend() public {
+        uint256 parkedAmount = 2_000_000;
+        bytes memory parked = _dispatch(parkedAmount, 10);
+        bytes memory overReported = _dispatch(1_000_000, 11);
+        _wireDestination();
+        usdc.mint(address(destinationAdapter), parkedAmount);
+        destinationAdapter.deliverFromProtocol(parked, address(usdc), parkedAmount, 2 * HOUR);
+        assertEq(destinationAdapter.parkedTotal(address(usdc)), parkedAmount);
+
+        // claims 1,000,000 that never arrived: the escrow would pull it out of the parked funds
+        vm.expectPartialRevert(BridgeAdapterV2.UnbackedParkedFunds.selector);
+        destinationAdapter.deliverFromProtocol(overReported, address(usdc), 1_000_000, 0);
+
+        // a send the escrow did not fund cannot be met by parked funds either
+        vm.expectPartialRevert(BridgeAdapterV2.InsufficientBalance.selector);
+        vm.prank(address(destination));
+        destinationAdapter.send(overReported, address(usdc), 1);
+
+        vm.warp(10 * HOUR + 17 + 2 * HOUR);
+        destinationAdapter.releaseParked(parked);
+        assertTrue(destination.released(keccak256(parked)));
+        assertEq(destinationAdapter.parkedTotal(address(usdc)), 0);
+        assertEq(usdc.balanceOf(address(destinationAdapter)), 0);
+    }
+
+    /// Native fee value the concrete send did not spend goes back to the fund within the dispatch; nothing stays on
+    /// the adapter.
+    function test_sendRefundsUnspentNativeValueToTheFund() public {
+        uint256 amount = 1_000_000;
+        uint256 value = 0.02 ether;
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.warp(12 * HOUR + 17);
+        usdc.mint(address(this), amount);
+        usdc.approve(address(source), amount);
+        vm.deal(address(this), value);
+
+        source.dispatch{value: value}(ADAPTER_ID, DESTINATION_CHAIN_ID, ASSET, amount);
+
+        assertEq(address(this).balance, value, "all unspent value refunded");
+        assertEq(address(sourceAdapter).balance, 0);
+        assertEq(address(source).balance, 0);
+    }
+
+    /// The test contract is the fund; it receives fee refunds.
+    receive() external payable {}
+
+    function _setSibling() internal {
+        vm.chainId(DESTINATION_CHAIN_ID);
+        destinationAdapter.setTrustedSibling(SOURCE_CHAIN_ID, SIBLING);
     }
 
     function _wireDestination() internal {

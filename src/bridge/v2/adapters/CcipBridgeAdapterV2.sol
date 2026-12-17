@@ -7,7 +7,6 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {BridgeAdapterV2} from "../BridgeAdapterV2.sol";
 import {IBridgeAdapterV2} from "../interfaces/IBridgeAdapterV2.sol";
-import {IBridgeEscrowV2} from "../interfaces/IBridgeEscrowV2.sol";
 import {InvoiceV2Lib} from "../InvoiceV2Lib.sol";
 import {IRouterClient} from "@chainlink/src/v0.8/ccip/interfaces/IRouterClient.sol";
 import {IAny2EVMMessageReceiver} from "@chainlink/src/v0.8/ccip/interfaces/IAny2EVMMessageReceiver.sol";
@@ -36,8 +35,8 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     bytes32 public constant ADAPTER_ID = keccak256("CCIP/v2");
 
     /// @notice Gas limit the message requests for `ccipReceive` execution on the destination chain. Measured in
-    ///         `test/bridge/v2/CcipBridgeAdapterV2.t.sol` (parked delivery, 387,597 gas including call overhead)
-    ///         and `test/bridge/v2/fork/CcipBridgeAdapterV2.fork.t.sol` (immediate release through the real escrow)
+    ///         `test/bridge/v2/CcipBridgeAdapterV2.t.sol` (parked delivery, 146,511 gas including call overhead)
+    ///         and `test/bridge/v2/fork/CcipBridgeAdapterV2.fork.t.sol` (immediate release through the real escrow, 242,116 gas)
     ///         with a margin on top; see CCIP_FINALITY.md.
     uint256 public constant CCIP_DELIVERY_GAS_LIMIT = 500_000;
 
@@ -63,14 +62,8 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     error UnknownChainSelector(uint64 selector);
     error SiblingNotSet(uint64 destinationChainId);
     error CallerNotRouter(address caller);
-    error UntrustedSource(uint64 srcChainId, address sender);
     error WrongTokenAmountCount(uint256 count);
     error InsufficientFee(uint256 provided, uint256 required);
-    error ExcessRefundFailed(uint256 amount);
-    error PayloadSourceChainMismatch(uint64 authenticatedChainId, uint64 payloadSourceChainId);
-    error PayloadAdapterIdMismatch(bytes32 payloadAdapterId);
-    error PayloadDestinationChainMismatch(uint64 payloadDestinationChainId, uint256 currentChainId);
-    error PayloadFundMismatch(address payloadFund, address escrowFund);
 
     event CcipMessageSent(
         bytes32 indexed messageId, uint64 indexed destinationChainSelector, bytes32 indexed payloadHash
@@ -120,18 +113,14 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     /// @dev Builds the CCIP message with the destination adapter (the write-once `trustedSibling` of the
     ///      destination chain — a remote address, unknowable at this deployment) as the receiver, the payload
     ///      bytes as the data, and exactly one token amount. Fees are paid in native gas from the `msg.value` the
-    ///      escrow forwarded: the router is queried for the fee, the token is approved for exactly the amount,
-    ///      the message is sent, and the approval is reset and any value above the fee is refunded to the fund
-    ///      (never to an arbitrary caller). Nothing else is left in the adapter: no token balance (the router
-    ///      pulled the transfer), no ETH, no standing approval.
+    ///      escrow forwarded: the router is queried for the fee, the token is approved for exactly the amount, the
+    ///      message is sent and the approval reset. The base refunds the value above the fee to the fund.
     function _send(InvoiceV2Lib.Invoice memory invoice, bytes calldata payload, address token, uint256 amount)
         internal
         override
     {
         uint64 destinationChainId = invoice.destinationChainId;
-        // The base exposes the write-once sibling map only through an external getter; `address(this)` staticcalls
-        // itself (view) to read it.
-        bytes32 sibling = BridgeAdapterV2(address(this)).trustedSibling(destinationChainId);
+        bytes32 sibling = trustedSibling(destinationChainId);
         if (sibling == bytes32(0)) revert SiblingNotSet(destinationChainId);
         uint64 destinationChainSelector = chainIdToSelector[destinationChainId];
         if (destinationChainSelector == 0) revert UnknownChainId(destinationChainId);
@@ -157,12 +146,6 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
         bytes32 messageId = router.ccipSend{value: fee}(destinationChainSelector, message);
         IERC20(token).forceApprove(address(router), 0);
 
-        uint256 excess = msg.value - fee;
-        if (excess != 0) {
-            (bool refunded,) = IBridgeEscrowV2(escrow).fund().call{value: excess}("");
-            if (!refunded) revert ExcessRefundFailed(excess);
-        }
-
         emit CcipMessageSent(messageId, destinationChainSelector, keccak256(payload));
     }
 
@@ -171,45 +154,27 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     //
 
     /// @inheritdoc IAny2EVMMessageReceiver
-    /// @dev Authenticates the router, the source chain (via the constructor-frozen selector map) and the source
-    ///      sender (against the write-once `trustedSibling`), requires exactly one delivered token amount, then
-    ///      books the delivery through the base with `releasableAt = dispatchedAt + finalityDelay[srcChainId]`
-    ///      (R7). The delivered amount is in the destination token's decimals; the escrow books the payload's
-    ///      canonical credit and forwards exactly what arrived (R2), so nothing is converted here.
-    /// @dev The payload itself is checked against what the authentication proved, before the base's
-    ///      park-on-revert path can store it: a delivery the escrow would refuse *forever* must revert here
-    ///      (a CCIP failure is retriable), not park into a `releaseParked` that reverts on every call. The
-    ///      escrow re-checks all of this, but a parked record is already a strand. The authenticated lane and
-    ///      the payload must agree on the source chain (a trusted-but-compromised sibling otherwise releases a
-    ///      payload into another enabled route's counters), the payload must be this adapter's and bound to this
-    ///      chain, and it must name this escrow's fund.
+    /// @dev Authenticates the router and the source chain (via the constructor-frozen selector map) and requires
+    ///      exactly one delivered token amount; the base then checks the CCIP-authenticated sender against the
+    ///      trusted sibling and the payload against that source, this adapter, this chain and this fund, before it
+    ///      releases or parks. Reverting is safe here: a failed CCIP message can be manually re-executed.
     function ccipReceive(Client.Any2EVMMessage calldata message) external {
         if (msg.sender != address(router)) revert CallerNotRouter(msg.sender);
 
         uint64 srcChainId = selectorToChainId[message.sourceChainSelector];
         if (srcChainId == 0) revert UnknownChainSelector(message.sourceChainSelector);
+        if (message.destTokenAmounts.length != 1) revert WrongTokenAmountCount(message.destTokenAmounts.length);
 
         address sourceSender = abi.decode(message.sender, (address));
-        if (bytes32(uint256(uint160(sourceSender))) != BridgeAdapterV2(address(this)).trustedSibling(srcChainId)) {
-            revert UntrustedSource(srcChainId, sourceSender);
-        }
-
-        if (message.destTokenAmounts.length != 1) revert WrongTokenAmountCount(message.destTokenAmounts.length);
         Client.EVMTokenAmount calldata delivered = message.destTokenAmounts[0];
-
-        InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.decode(message.data);
-        if (invoice.sourceChainId != srcChainId) {
-            revert PayloadSourceChainMismatch(srcChainId, invoice.sourceChainId);
-        }
-        if (invoice.adapterId != ADAPTER_ID) revert PayloadAdapterIdMismatch(invoice.adapterId);
-        if (invoice.destinationChainId != block.chainid) {
-            revert PayloadDestinationChainMismatch(invoice.destinationChainId, block.chainid);
-        }
-        address escrowFund = IBridgeEscrowV2(escrow).fund();
-        if (invoice.fund != escrowFund) revert PayloadFundMismatch(invoice.fund, escrowFund);
-
-        uint64 releasableAt = invoice.dispatchedAt + finalityDelayOf[srcChainId];
-        _deliver(message.data, delivered.token, delivered.amount, releasableAt);
+        _deliver(
+            srcChainId,
+            bytes32(uint256(uint160(sourceSender))),
+            message.data,
+            delivered.token,
+            delivered.amount,
+            finalityDelayOf[srcChainId]
+        );
     }
 
     //

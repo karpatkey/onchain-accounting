@@ -305,7 +305,9 @@ contract CcipBridgeAdapterV2Test is Test {
         vm.prank(address(destinationRouter));
         vm.expectRevert(
             abi.encodeWithSelector(
-                CcipBridgeAdapterV2.UntrustedSource.selector, SOURCE_CHAIN_ID, address(destinationAdapter)
+                BridgeAdapterV2.UntrustedSource.selector,
+                SOURCE_CHAIN_ID,
+                bytes32(uint256(uint160(address(destinationAdapter))))
             )
         );
         destinationAdapter.ccipReceive(
@@ -357,7 +359,7 @@ contract CcipBridgeAdapterV2Test is Test {
         vm.prank(address(destinationRouter));
         vm.expectRevert(
             abi.encodeWithSelector(
-                CcipBridgeAdapterV2.PayloadSourceChainMismatch.selector, SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID
+                BridgeAdapterV2.PayloadSourceChainMismatch.selector, SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID
             )
         );
         destinationAdapter.ccipReceive(_releaseMessage(payload, 2000e6));
@@ -368,9 +370,7 @@ contract CcipBridgeAdapterV2Test is Test {
         bytes memory payload = _mutatedPayload(6, 0, 0, keccak256("CCIP/v1"), address(0));
         vm.chainId(DESTINATION_CHAIN_ID);
         vm.prank(address(destinationRouter));
-        vm.expectRevert(
-            abi.encodeWithSelector(CcipBridgeAdapterV2.PayloadAdapterIdMismatch.selector, keccak256("CCIP/v1"))
-        );
+        vm.expectRevert(abi.encodeWithSelector(BridgeAdapterV2.PayloadAdapterIdMismatch.selector, keccak256("CCIP/v1")));
         destinationAdapter.ccipReceive(_releaseMessage(payload, 2000e6));
         assertEq(destination.receivedTotal(_routeId(), ASSET), 0);
     }
@@ -381,7 +381,7 @@ contract CcipBridgeAdapterV2Test is Test {
         vm.prank(address(destinationRouter));
         vm.expectRevert(
             abi.encodeWithSelector(
-                CcipBridgeAdapterV2.PayloadDestinationChainMismatch.selector, SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID
+                BridgeAdapterV2.PayloadDestinationChainMismatch.selector, SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID
             )
         );
         destinationAdapter.ccipReceive(_releaseMessage(payload, 2000e6));
@@ -392,9 +392,7 @@ contract CcipBridgeAdapterV2Test is Test {
         bytes memory payload = _mutatedPayload(6, 0, 0, bytes32(0), OUTSIDER);
         vm.chainId(DESTINATION_CHAIN_ID);
         vm.prank(address(destinationRouter));
-        vm.expectRevert(
-            abi.encodeWithSelector(CcipBridgeAdapterV2.PayloadFundMismatch.selector, OUTSIDER, address(this))
-        );
+        vm.expectRevert(abi.encodeWithSelector(BridgeAdapterV2.PayloadFundMismatch.selector, OUTSIDER, address(this)));
         destinationAdapter.ccipReceive(_releaseMessage(payload, 2000e6));
         assertEq(destination.receivedTotal(_routeId(), ASSET), 0);
     }
@@ -463,7 +461,6 @@ contract CcipBridgeAdapterV2Test is Test {
         assertEq(record.token, address(usdc));
         assertEq(record.amount, amount);
         assertEq(record.releasableAt, releasableAt);
-        assertEq(destinationDelayedAdapter.parkedPayload(hash), payload);
         assertFalse(destinationDelayed.released(hash));
         assertEq(destinationDelayed.receivedTotal(_routeId(), ASSET), 0);
 

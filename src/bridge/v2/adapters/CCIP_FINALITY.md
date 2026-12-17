@@ -81,13 +81,18 @@ documented as the default, the evidence above suffices and the deployment passes
 
 ## Delivery gas limit (`CCIP_DELIVERY_GAS_LIMIT`)
 
-Measured, both paths through the real escrow and adapter logic:
+Measured through the real escrow and adapter logic:
 
-- Parked delivery (finalityDelay > 0): **387,597 gas** including call overhead
-  (`test/bridge/v2/CcipBridgeAdapterV2.t.sol::test_ccipReceiveWithPositiveDelayParksUntilReleasable`).
-- Immediate release on the mainnet fork (real escrow, real token transfer to the fund): **243,135 gas**
+- Parked delivery (finalityDelay > 0): **146,511 gas** including call overhead
+  (`test/bridge/v2/CcipBridgeAdapterV2.t.sol::test_ccipReceiveWithPositiveDelayParksUntilReleasable`). The base
+  stores a two-slot record and emits the payload instead of storing it.
+- Parked after a failed immediate release (approve, reverting escrow call, park), base logic only: **182,603 gas**
+  (`test/bridge/v2/BridgeAdapterV2.t.sol::test_releaseRevertDuringDeliveryParksInsteadOfRevertingTheCallback`,
+  measured ad hoc; not asserted).
+- Immediate release on the mainnet fork (real escrow, real token transfer to the fund): **242,116 gas**
   (`test/bridge/v2/fork/CcipBridgeAdapterV2.fork.t.sol::testFork_ccip_dispatchThroughRealRouterAndReceiveOnSimulatedArbitrum`).
 
-`CCIP_DELIVERY_GAS_LIMIT = 500,000` = the larger measurement plus a ~29% margin (covers heavier escrow states,
-Safe recipients and storage growth). Both tests assert the measured gas fits the constant, so a regression that
-pushes a delivery path past the limit fails CI.
+`CCIP_DELIVERY_GAS_LIMIT = 500,000` is about twice the largest measurement: it covers heavier escrow states,
+Safe recipients and storage growth, and keeps the park-on-revert path (R5: a reverting escrow must park, not
+revert the callback) well inside the limit. The parked and immediate tests assert the measured gas fits the
+constant, so a regression that pushes either path past the limit fails CI.

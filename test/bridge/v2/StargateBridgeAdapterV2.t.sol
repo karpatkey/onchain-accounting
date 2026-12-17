@@ -301,7 +301,7 @@ contract StargateBridgeAdapterV2Test is Test {
         endpoint.deliver(address(destinationAdapter), address(pool6), unknownEid);
 
         bytes memory wrongSibling = _composeMessage(SOURCE_EID, delivered, keccak256("wrong sibling"), payload);
-        vm.expectPartialRevert(StargateBridgeAdapterV2.UntrustedComposeFrom.selector);
+        vm.expectPartialRevert(BridgeAdapterV2.UntrustedSource.selector);
         endpoint.deliver(address(destinationAdapter), address(pool6), wrongSibling);
     }
 
@@ -311,7 +311,7 @@ contract StargateBridgeAdapterV2Test is Test {
         invoice.sourceChainId = OTHER_SOURCE_CHAIN_ID;
 
         vm.chainId(DESTINATION_CHAIN_ID);
-        vm.expectPartialRevert(StargateBridgeAdapterV2.SourceChainMismatch.selector);
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadSourceChainMismatch.selector);
         endpoint.deliver(
             address(destinationAdapter),
             address(pool6),
@@ -325,7 +325,7 @@ contract StargateBridgeAdapterV2Test is Test {
         invoice.adapterId = keccak256("CCIP/v2");
 
         vm.chainId(DESTINATION_CHAIN_ID);
-        vm.expectPartialRevert(StargateBridgeAdapterV2.AdapterIdMismatch.selector);
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadAdapterIdMismatch.selector);
         endpoint.deliver(
             address(destinationAdapter),
             address(pool6),
@@ -339,7 +339,7 @@ contract StargateBridgeAdapterV2Test is Test {
         invoice.destinationChainId = OTHER_DESTINATION_CHAIN_ID;
 
         vm.chainId(DESTINATION_CHAIN_ID);
-        vm.expectPartialRevert(StargateBridgeAdapterV2.DestinationChainMismatch.selector);
+        vm.expectPartialRevert(BridgeAdapterV2.PayloadDestinationChainMismatch.selector);
         endpoint.deliver(
             address(destinationAdapter),
             address(pool6),
@@ -368,7 +368,6 @@ contract StargateBridgeAdapterV2Test is Test {
         assertEq(record.token, address(usdc));
         assertEq(record.amount, delivered);
         assertEq(record.releasableAt, releasableAt);
-        assertEq(destinationAdapter.parkedPayload(payloadHash), payload);
         assertEq(destination.receivedTotal(_routeId(ASSET_6), ASSET_6), 0);
         assertEq(usdc.balanceOf(address(this)), fundBefore);
 

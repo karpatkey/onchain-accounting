@@ -79,6 +79,9 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
     error DispatchNotEligible(bytes32 routeId);
     error ReleaseNotEnabled(bytes32 routeId);
     error ReleaseAlreadyEnabled(bytes32 routeId);
+    error SiblingNotSet(bytes32 routeId);
+    error TokenNotContract(address token);
+    error AdapterReceiptMismatch(uint256 sent, uint256 received);
     error WrongDestinationChain(uint64 destinationChainId, uint256 currentChainId);
     error WrongFund(address invoiceFund);
     error InvoiceAlreadyReleased(bytes32 invoiceHash);
@@ -130,6 +133,9 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         onlyGovernance
     {
         if (token == address(0)) revert ZeroAddress();
+        // Write-once (R8): an address without code would brick the route (every dispatch reverts) or classify every
+        // real delivery as a wrong-asset delivery, with no way to correct it.
+        if (token.code.length == 0) revert TokenNotContract(token);
         if (registeredAdapter[adapterId] == address(0)) revert AdapterNotRegistered(adapterId);
 
         uint256 currentChainId = block.chainid;
@@ -173,10 +179,16 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
     }
 
     /// @dev Once a destination accepts a route, it cannot disable release and strand an authenticated delivery (R9).
+    ///      The adapter's sibling for the route's source must be set first: siblings are write-once, so enabling an
+    ///      unwired route would leave it accepting no source at all, permanently.
     function enableRelease(bytes32 routeId) external override onlyGovernance {
         if (!_routeExists[routeId]) revert RouteNotRegistered(routeId);
-        if (!_routes[routeId].isDestination) revert RouteNotDestination(routeId);
+        Route storage route = _routes[routeId];
+        if (!route.isDestination) revert RouteNotDestination(routeId);
         if (isReleaseEnabled[routeId]) revert ReleaseAlreadyEnabled(routeId);
+        if (IBridgeAdapterV2(registeredAdapter[route.adapterId]).trustedSibling(route.srcChainId) == bytes32(0)) {
+            revert SiblingNotSet(routeId);
+        }
 
         isReleaseEnabled[routeId] = true;
         emit ReleaseEnabled(routeId);
@@ -244,7 +256,12 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         _sentAt[routeId][asset][epoch] += credit;
         sentTotal[routeId][asset] += credit;
 
+        // Measured, not assumed: a token that charges on this hop would leave the adapter short of `received`, and
+        // the adapter's balance check could then be met by other deliveries' parked funds.
+        uint256 adapterBefore = token.balanceOf(adapter);
         token.safeTransfer(adapter, received);
+        uint256 adapterReceived = token.balanceOf(adapter) - adapterBefore;
+        if (adapterReceived != received) revert AdapterReceiptMismatch(received, adapterReceived);
         IBridgeAdapterV2(adapter).send{value: msg.value}(payload, tokenAddress, received);
 
         emit InvoiceDispatched(invoiceHash, routeId, asset, epoch, invoiceNonce, credit, tokenAddress, received);

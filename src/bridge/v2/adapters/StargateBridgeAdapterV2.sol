@@ -15,6 +15,22 @@ import {
     SendParam
 } from "src/bridge/adapters/interfaces/IStargateInterfaces.sol";
 
+/// @dev The live Stargate V2 pool's own configuration views, cross-checked against the constructor arguments.
+///      Stargate pools are not LayerZero OApps: they expose their own `endpoint` and a per-remote-eid `paths`
+///      credit table instead of OAppCore's `peers` map.
+interface IStargatePoolConfig {
+    /// The LayerZero V2 endpoint the pool sends and receives through (StargateBase's immutable `endpoint`).
+    function endpoint() external view returns (address);
+
+    /// The pool's own LayerZero endpoint id; a configured eid equal to it is this pool's own chain, receive-only.
+    function localEid() external view returns (uint32);
+
+    /// Path credit toward `dstEid` in shared decimals: `type(uint64).max` for an OFT path, a replenished budget
+    /// for a taxi path, and 0 only for a path the pool has no usable route to (`sendToken` would revert
+    /// `Path_InsufficientCredit`).
+    function paths(uint32 dstEid) external view returns (uint64 credit);
+}
+
 /// @title StargateBridgeAdapterV2
 /// @notice Immutable Stargate V2/OFT adapter for escrow bridge v2.
 /// @dev Quotes and sends the same source-local Stargate minimum, carries the authenticated invoice unchanged, and
@@ -32,7 +48,9 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
     uint16 private constant _COMPOSE_INDEX = 0;
     uint16 private constant _COMPOSE_OPTION_DATA_LENGTH = 34;
 
-    /// @dev The parked mainnet-fork callback measured 387,250 gas; 500,000 leaves about 23% headroom.
+    /// @dev Measured in test/bridge/v2/StargateBridgeAdapterV2.t.sol (parked compose delivery, 153,145 gas
+    ///      including call overhead) and test/bridge/v2/fork/StargateBridgeAdapterV2.fork.t.sol (the same path
+    ///      through the real endpoint, 151,105 gas); 500,000 leaves about 3x headroom.
     uint128 public constant COMPOSE_GAS_LIMIT = 500_000;
 
     /// @notice LayerZero V2 endpoint allowed to call `lzCompose`.
@@ -48,13 +66,12 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
     /// @notice EVM chain id for each configured LayerZero endpoint id.
     mapping(uint32 eid => uint64 chainId) public chainIdForEid;
 
-    /// @notice Minimum source-dispatch finality delay for each source chain, in seconds.
-    mapping(uint64 chainId => uint64 seconds_) public finalityDelayForChainId;
-
     error ZeroEndpoint();
     error InvalidArrayLengths();
     error InvalidToken(address token);
     error InvalidPool(address pool);
+    error PoolEndpointMismatch(address pool, address expectedEndpoint, address actualEndpoint);
+    error PoolPathMissing(address pool, uint32 eid);
     error PoolTokenMismatch(address pool, address expectedToken, address actualToken);
     error DuplicateToken(address token);
     error DuplicatePool(address pool);
@@ -100,6 +117,10 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
 
             address actualToken = IStargate(pool).token();
             if (actualToken != token) revert PoolTokenMismatch(pool, token, actualToken);
+            // The pool must receive through the same endpoint this adapter composes on: a mismatch would make the
+            // real endpoint's `lzCompose` calls revert `OnlyEndpoint` forever, stranding every delivered transfer.
+            address poolEndpoint = IStargatePoolConfig(pool).endpoint();
+            if (poolEndpoint != endpoint_) revert PoolEndpointMismatch(pool, endpoint_, poolEndpoint);
 
             poolForToken[token] = pool;
             tokenForPool[pool] = token;
@@ -115,7 +136,20 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
 
             eidForChainId[chainId] = eid;
             chainIdForEid[eid] = chainId;
-            finalityDelayForChainId[chainId] = finalityDelays_[i];
+            _setFinalityDelay(chainId, finalityDelays_[i]);
+        }
+
+        // Every configured eid must be a remote the pool can actually send to: a typo'd eid has no path on the
+        // pool and would strand every outbound transfer (or send it to another chain's sibling). The pool's own
+        // chain has no path — it is receive-only here — so it is exempt. (OF-path credit is `type(uint64).max`
+        // and permanent; a taxi path's credit is Stargate-managed and can dip, which makes the check stricter
+        // than the configuration, never looser.)
+        for (uint256 i; i < pools_.length; ++i) {
+            uint32 poolLocalEid = IStargatePoolConfig(pools_[i]).localEid();
+            for (uint256 j; j < eids_.length; ++j) {
+                if (eids_[j] == poolLocalEid) continue;
+                if (IStargatePoolConfig(pools_[i]).paths(eids_[j]) == 0) revert PoolPathMissing(pools_[i], eids_[j]);
+            }
         }
     }
 
@@ -147,14 +181,7 @@ contract StargateBridgeAdapterV2 is BridgeAdapterV2, ILayerZeroComposer {
         if (srcChainId == 0) revert UnknownSourceEid(srcEid);
 
         uint256 delivered = message.amountLD();
-        _deliver(
-            srcChainId,
-            message.composeFrom(),
-            message.composeMsg(),
-            token,
-            delivered,
-            finalityDelayForChainId[srcChainId]
-        );
+        _deliver(srcChainId, message.composeFrom(), message.composeMsg(), token, delivered);
     }
 
     /// @notice Accepts LayerZero's refund of unused native fee during `sendToken`; the base forwards it to the fund

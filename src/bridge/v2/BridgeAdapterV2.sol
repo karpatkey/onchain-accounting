@@ -24,8 +24,8 @@ import {InvoiceV2Lib} from "./InvoiceV2Lib.sol";
 ///        exit for parked funds: no `recoverStuckAssets`, no `emergencyWithdraw`, no completion role. Parked
 ///        claims are backed: the adapter tracks the parked total per token and reverts any send or delivery that
 ///        would leave its balance below it, so one delivery can never spend another's parked funds.
-///      - R7 (finality): the concrete adapter passes its per-source finality delay; the base parks until
-///        `dispatchedAt + delay`.
+///      - R7 (finality): the concrete adapter's constructor writes each source's finality delay via
+///        `_setFinalityDelay`; the base parks until `dispatchedAt + finalityDelayOf[srcChainId]`.
 ///      The base carries no reentrancy guard on purpose: `send` runs inside the escrow's lock, and the delivery
 ///      state changes are keyed writes made before any external call, guarded by the replay check below.
 /// @author KPK
@@ -65,6 +65,10 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     /// @notice Sum of parked amounts per token: the part of the adapter's balance owed to parked deliveries.
     mapping(address token => uint256 amount) public parkedTotal;
 
+    /// @notice Minimum source-dispatch finality delay for each source chain, in seconds (R7). 0 for a lane final on
+    ///         arrival. Written once per chain by the concrete adapter's constructor, through `_setFinalityDelay`.
+    mapping(uint64 srcChainId => uint64 delaySeconds) public finalityDelayOf;
+
     /// @dev Replay guard (defence in depth; the escrow also guards): set on every delivery, immediate or parked,
     ///      so a second delivery of the same payload reverts at the adapter instead of parking funds whose
     ///      release the escrow would refuse forever.
@@ -73,9 +77,11 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     error ZeroEscrow();
     error UnauthorizedGovernance(address caller);
     error ZeroSibling();
+    error SiblingNotEvmAddress(bytes32 sibling);
     error SiblingAlreadySet(uint64 chainId, bytes32 sibling);
     error OnlyEscrow(address caller);
     error InsufficientBalance(address token, uint256 required, uint256 balance);
+    error SendOverspent(address token, uint256 amount, uint256 spent);
     error UnbackedParkedFunds(address token, uint256 parked, uint256 balance);
     error FeeRefundFailed(address fund, uint256 amount);
     error UntrustedSource(uint64 srcChainId, bytes32 sender);
@@ -89,6 +95,7 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     error NotReleasableYet(bytes32 payloadHash, uint64 releasableAt);
 
     event TrustedSiblingSet(uint64 indexed chainId, bytes32 sibling);
+    event SendRemainderReturned(address indexed token, uint256 amount);
     event DeliveryParked(
         bytes32 indexed payloadHash, address token, uint256 amount, uint64 releasableAt, bytes payload
     );
@@ -116,6 +123,9 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     function setTrustedSibling(uint64 chainId, bytes32 sibling) external {
         if (msg.sender != governance) revert UnauthorizedGovernance(msg.sender);
         if (sibling == bytes32(0)) revert ZeroSibling();
+        // Every adapter is an EVM contract, and CCIP truncates the outbound receiver to 20 bytes, so a wider
+        // sibling could never be reached — inbound it would also never match the 20-byte authenticated sender.
+        if (uint256(sibling) > uint256(type(uint160).max)) revert SiblingNotEvmAddress(sibling);
         bytes32 current = _trustedSibling[chainId];
         if (current != bytes32(0)) revert SiblingAlreadySet(chainId, current);
 
@@ -134,21 +144,34 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
 
     /// @inheritdoc IBridgeAdapterV2
     /// @dev R4: the escrow is the only caller; it measured that this adapter received `amount`. The balance must
-    ///      cover `amount` on top of the parked total, and still cover the parked total after `_send`, so a send
-    ///      can never draw on parked deliveries. Any native value the concrete send did not spend (an over-paid
-    ///      fee, a protocol refund to this adapter) goes back to the fund in the same call.
+    ///      cover `amount` on top of the parked total, the concrete `_send` may only draw on what this dispatch
+    ///      brought it (`spent <= amount`), and the balance must still cover the parked total afterwards, so a
+    ///      send can never consume other deliveries' funds. Whatever the send did not pull from `amount` (e.g.
+    ///      Stargate dust from `_ld2sd` rounding) returns to the fund with an event, and any native value the
+    ///      concrete send did not spend (an over-paid fee, a protocol refund to this adapter) follows in the same
+    ///      call.
     function send(bytes calldata payload, address token, uint256 amount) external payable override {
         if (msg.sender != escrow) revert OnlyEscrow(msg.sender);
         uint256 required = parkedTotal[token] + amount;
-        uint256 balance = IERC20(token).balanceOf(address(this));
-        if (balance < required) revert InsufficientBalance(token, required, balance);
+        uint256 balanceBefore = IERC20(token).balanceOf(address(this));
+        if (balanceBefore < required) revert InsufficientBalance(token, required, balanceBefore);
         // Underflow-free: `msg.value` is already part of the balance. A `_send` that spends more than `msg.value`
         // underflows below and reverts, so stray ETH on the adapter is never spent on a fee.
         uint256 nativeBefore = address(this).balance - msg.value;
 
         _send(InvoiceV2Lib.decode(payload), payload, token, amount);
 
+        // Measured, not assumed: the escrow credited this dispatch with exactly `amount`, so a bigger draw would
+        // come from parked or untracked funds. `spent <= amount` also re-establishes `balance >= parkedTotal`,
+        // which `_requireBacked` re-checks below.
+        uint256 spent = balanceBefore - IERC20(token).balanceOf(address(this));
+        if (spent > amount) revert SendOverspent(token, amount, spent);
         _requireBacked(token);
+        uint256 remainder = amount - spent;
+        if (remainder != 0) {
+            IERC20(token).safeTransfer(fund, remainder);
+            emit SendRemainderReturned(token, remainder);
+        }
         uint256 unspent = address(this).balance - nativeBefore;
         if (unspent != 0) {
             (bool ok,) = fund.call{value: unspent}("");
@@ -168,15 +191,9 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     ///      adapter, chain or fund) would otherwise park into a `releaseParked` that reverts forever.
     /// @param srcChainId Source chain the protocol authenticated (from its own source id).
     /// @param srcSender Source sender the protocol authenticated, left-padded to 32 bytes.
-    /// @param finalityDelay Seconds after `dispatchedAt` before release (R7); 0 for a lane final on arrival.
-    function _deliver(
-        uint64 srcChainId,
-        bytes32 srcSender,
-        bytes memory payload,
-        address token,
-        uint256 delivered,
-        uint64 finalityDelay
-    ) internal {
+    function _deliver(uint64 srcChainId, bytes32 srcSender, bytes memory payload, address token, uint256 delivered)
+        internal
+    {
         bytes32 sibling = _trustedSibling[srcChainId];
         if (sibling == bytes32(0) || srcSender != sibling) revert UntrustedSource(srcChainId, srcSender);
 
@@ -195,7 +212,7 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
         if (_delivered[hash]) revert AlreadyDelivered(hash);
         _delivered[hash] = true;
 
-        uint64 releasableAt = invoice.dispatchedAt + finalityDelay;
+        uint64 releasableAt = invoice.dispatchedAt + finalityDelayOf[srcChainId];
         if (releasableAt <= block.timestamp) {
             // Approve exactly `delivered`, let the escrow pull, reset the approval (R2's funded pass-through).
             IERC20(token).forceApprove(escrow, delivered);
@@ -254,6 +271,12 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
     function _send(InvoiceV2Lib.Invoice memory invoice, bytes calldata payload, address token, uint256 amount)
         internal
         virtual;
+
+    /// @dev Concrete constructors only: writes the per-source finality delay (R7) every delivery on `chainId`
+    ///      parks behind. The map has no setter, so a concrete adapter fixes its delays at construction.
+    function _setFinalityDelay(uint64 chainId, uint64 delaySeconds) internal {
+        finalityDelayOf[chainId] = delaySeconds;
+    }
 
     //
     // Internals

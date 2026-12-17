@@ -62,7 +62,8 @@ contract CcipBridgeAdapterV2ForkTest is TestEnvConfigurator {
         selectors[0] = ETHEREUM_SELECTOR;
         selectors[1] = ARBITRUM_SELECTOR;
         selectors[2] = BASE_SELECTOR;
-        // 0 everywhere: CCIP executes only after source finality on every lane in use (CCIP_FINALITY.md).
+        // 0 here so the fixtures exercise the immediate-release path; the deployment itself passes non-zero delays
+        // equal to Stargate's per-source delays (CCIP_FINALITY.md).
         uint64[] memory delays = new uint64[](3);
 
         sourceEscrow = new BridgeEscrowV2(fund, governance, HOUR);
@@ -71,11 +72,16 @@ contract CcipBridgeAdapterV2ForkTest is TestEnvConfigurator {
         sourceEscrow.registerRoute(ETHEREUM_CHAIN_ID, ARBITRUM_CHAIN_ID, CCIP_ID, ASSET, MAINNET_USDC);
         sourceEscrow.setDispatchEligible(InvoiceV2Lib.routeId(ETHEREUM_CHAIN_ID, ARBITRUM_CHAIN_ID, CCIP_ID), true);
 
-        // The destination (Arbitrum) simulated on the same fork: second escrow + adapter under vm.chainId.
+        // The destination (Arbitrum) simulated on the same fork: second escrow + adapter under vm.chainId. The
+        // simulated adapter reuses the Ethereum router (the only real one on this fork), and the constructor's
+        // live lane check exempts the router's own chain as receive-only — so build the adapter while the fork is
+        // on Ethereum, then wire the destination escrow under Arbitrum's chain id as before.
         vm.chainId(ARBITRUM_CHAIN_ID);
         destinationEscrow = new BridgeEscrowV2(fund, governance, HOUR);
+        vm.chainId(ETHEREUM_CHAIN_ID);
         destinationAdapter =
             new CcipBridgeAdapterV2(address(destinationEscrow), CCIP_ROUTER_MAINNET, chains, selectors, delays);
+        vm.chainId(ARBITRUM_CHAIN_ID);
         destinationEscrow.registerAdapter(CCIP_ID, address(destinationAdapter));
         destinationEscrow.registerRoute(ETHEREUM_CHAIN_ID, ARBITRUM_CHAIN_ID, CCIP_ID, ASSET, MAINNET_USDC);
         destinationAdapter.setTrustedSibling(ETHEREUM_CHAIN_ID, bytes32(uint256(uint160(address(sourceAdapter)))));

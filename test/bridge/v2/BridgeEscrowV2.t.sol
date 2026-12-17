@@ -101,6 +101,31 @@ contract FeeOnTransferToken is Mock_ERC20 {
     }
 }
 
+/// @dev An adapter that answers the identity probes but has no usable `trustedSibling` getter: registration must
+///      refuse it, or the write-once adapter id would be burned on an adapter no route can ever release for.
+contract LegacyAdapter is IBridgeAdapterV2 {
+    bytes32 public immutable override adapterId;
+    address public immutable override escrow;
+
+    constructor(address escrow_, bytes32 adapterId_) {
+        escrow = escrow_;
+        adapterId = adapterId_;
+    }
+
+    function quoteCredit(uint64, address, uint256) external pure override returns (uint256) {
+        return 1;
+    }
+
+    function send(bytes calldata, address, uint256) external payable override {}
+
+    /// The getter the escrow probes is broken, exactly like an adapter version without it.
+    error TrustedSiblingUnavailable();
+
+    function trustedSibling(uint64) external pure returns (bytes32) {
+        revert TrustedSiblingUnavailable();
+    }
+}
+
 contract BridgeEscrowV2Test is Test {
     uint64 internal constant SOURCE_CHAIN_ID = 11_111;
     uint64 internal constant DESTINATION_CHAIN_ID = 22_222;
@@ -262,6 +287,70 @@ contract BridgeEscrowV2Test is Test {
         vm.expectPartialRevert(BridgeEscrowV2.UnauthorizedGovernance.selector);
         vm.prank(OUTSIDER);
         source.setDispatchEligible(_routeId(), false);
+    }
+
+    /// R8/R9 are governance-only, write-once registrations: deleting `onlyGovernance` from any of them must fail
+    /// a test, not pass silently.
+    function test_governanceOnlySettersRejectOutsiders() public {
+        vm.startPrank(OUTSIDER);
+
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.expectPartialRevert(BridgeEscrowV2.UnauthorizedGovernance.selector);
+        source.registerAdapter(keccak256("OUTSIDER/v2"), address(sourceAdapter));
+
+        vm.expectPartialRevert(BridgeEscrowV2.UnauthorizedGovernance.selector);
+        source.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, SECOND_ASSET, address(weth));
+
+        vm.expectPartialRevert(BridgeEscrowV2.UnauthorizedGovernance.selector);
+        source.setCloser(OUTSIDER);
+
+        vm.chainId(DESTINATION_CHAIN_ID);
+        vm.expectPartialRevert(BridgeEscrowV2.UnauthorizedGovernance.selector);
+        destination.enableRelease(_routeId());
+
+        vm.stopPrank();
+        assertEq(source.registeredAdapter(keccak256("OUTSIDER/v2")), address(0), "nothing registered");
+        assertEq(source.routeCount(), 1, "no route registered");
+        assertEq(destination.isReleaseEnabled(_routeId()), true, "release state unchanged");
+    }
+
+    /// Release isolation per adapter: a payload naming adapter B may only release from adapter B itself.
+    function test_releaseRejectsAnAdapterCallingForAnotherAdaptersInvoice() public {
+        (bytes memory payload,,) = _dispatch(2_000_000, 2);
+        vm.chainId(DESTINATION_CHAIN_ID);
+        bytes32 otherAdapterId = keccak256("MOCK-B/v2");
+        MockBridgeAdapter adapterB = new MockBridgeAdapter(address(destination), otherAdapterId);
+        destination.registerAdapter(otherAdapterId, address(adapterB));
+
+        InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.decode(payload);
+        invoice.adapterId = otherAdapterId;
+        bytes memory payloadB = InvoiceV2Lib.encode(invoice);
+
+        usdc.mint(address(destinationAdapter), 1_000_000);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BridgeEscrowV2.UnauthorizedAdapter.selector, otherAdapterId, address(destinationAdapter)
+            )
+        );
+        destinationAdapter.releaseTo(payloadB, address(usdc), 1_000_000);
+        assertFalse(destination.released(keccak256(payloadB)));
+    }
+
+    /// An adapter without the `trustedSibling` getter could never release for a route (enableRelease refuses an
+    /// unset sibling forever), so registration refuses it instead of burning the write-once adapter id.
+    function test_registerAdapterRequiresTheTrustedSiblingGetter() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        bytes32 legacyId = keccak256("LEGACY/v2");
+        LegacyAdapter legacy = new LegacyAdapter(address(source), legacyId);
+
+        vm.expectPartialRevert(BridgeEscrowV2.AdapterConfigurationMismatch.selector);
+        source.registerAdapter(legacyId, address(legacy));
+        assertEq(source.registeredAdapter(legacyId), address(0), "write-once id not burned");
+
+        // a retry with a complete adapter still works
+        MockBridgeAdapter replacement = new MockBridgeAdapter(address(source), legacyId);
+        source.registerAdapter(legacyId, address(replacement));
+        assertEq(source.registeredAdapter(legacyId), address(replacement));
     }
 
     /// Siblings are write-once, so a route enabled before its sibling would accept no source, ever.

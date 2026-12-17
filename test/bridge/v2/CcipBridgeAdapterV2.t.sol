@@ -34,6 +34,17 @@ contract MockCcipRouter {
         fee = fee_;
     }
 
+    /// @dev Mirrors the real router's live lane check: only lanes the mock was told about count as supported.
+    mapping(uint64 => bool) internal _supported;
+
+    function isChainSupported(uint64 destinationChainSelector) external view returns (bool) {
+        return _supported[destinationChainSelector];
+    }
+
+    function setSupported(uint64 destinationChainSelector, bool on) external {
+        _supported[destinationChainSelector] = on;
+    }
+
     function getFee(uint64, Client.EVM2AnyMessage memory) external view returns (uint256) {
         return fee;
     }
@@ -94,6 +105,13 @@ contract CcipBridgeAdapterV2Test is Test {
         weth = new Mock_ERC20("WETH", 18);
         sourceRouter = new MockCcipRouter();
         destinationRouter = new MockCcipRouter();
+        // the constructor's live lane check reads `isChainSupported` for every configured remote chain
+        sourceRouter.setSupported(SOURCE_SELECTOR, true);
+        sourceRouter.setSupported(DESTINATION_SELECTOR, true);
+        sourceRouter.setSupported(OTHER_SELECTOR, true);
+        destinationRouter.setSupported(SOURCE_SELECTOR, true);
+        destinationRouter.setSupported(DESTINATION_SELECTOR, true);
+        destinationRouter.setSupported(OTHER_SELECTOR, true);
 
         vm.chainId(SOURCE_CHAIN_ID);
         source = new BridgeEscrowV2(address(this), address(this), HOUR);
@@ -133,6 +151,84 @@ contract CcipBridgeAdapterV2Test is Test {
         // Foundry does not reset `vm.chainId` between tests of a suite: every test and helper below sets the
         // chain id it needs explicitly, so setUp leaves a deterministic one behind.
         vm.chainId(SOURCE_CHAIN_ID);
+    }
+
+    //
+    // Constructor guards (R4: a mis-wired adapter is immutable and can never be repaired)
+    //
+
+    function test_constructorRejectsZeroRouter() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroRouter.selector);
+        new CcipBridgeAdapterV2(address(source), address(0), _chains(), _selectors(), _delays(0));
+    }
+
+    function test_constructorRejectsRouterWithoutCode() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.expectPartialRevert(CcipBridgeAdapterV2.RouterNotContract.selector);
+        new CcipBridgeAdapterV2(address(source), OUTSIDER, _chains(), _selectors(), _delays(0));
+    }
+
+    function test_constructorRejectsConfigLengthMismatch() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        uint64[] memory shortDelays = new uint64[](2);
+        vm.expectPartialRevert(CcipBridgeAdapterV2.ConfigLengthMismatch.selector);
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), _selectors(), shortDelays);
+    }
+
+    function test_constructorRejectsZeroChainId() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        uint64[] memory chains = _chains();
+        chains[0] = 0;
+        vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroChainId.selector);
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), chains, _selectors(), _delays(0));
+    }
+
+    function test_constructorRejectsZeroSelector() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        uint64[] memory selectors = _selectors();
+        selectors[0] = 0;
+        vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroSelector.selector);
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), selectors, _delays(0));
+    }
+
+    function test_constructorRejectsDuplicateChainId() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        uint64[] memory chains = _chains();
+        chains[1] = SOURCE_CHAIN_ID;
+        vm.expectPartialRevert(CcipBridgeAdapterV2.DuplicateChainId.selector);
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), chains, _selectors(), _delays(0));
+    }
+
+    function test_constructorRejectsDuplicateChainSelector() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        uint64[] memory selectors = _selectors();
+        selectors[1] = SOURCE_SELECTOR;
+        vm.expectPartialRevert(CcipBridgeAdapterV2.DuplicateChainSelector.selector);
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), selectors, _delays(0));
+    }
+
+    /// A selector the router has no onRamp for would strand every outbound transfer on `UnsupportedDestinationChain`.
+    function test_constructorRejectsUnsupportedChainSelector() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        uint64[] memory chains = new uint64[](2);
+        chains[0] = SOURCE_CHAIN_ID; // the local chain: receive-only, exempt from the live lane check
+        chains[1] = DESTINATION_CHAIN_ID;
+        uint64[] memory selectors = new uint64[](2);
+        selectors[0] = SOURCE_SELECTOR;
+        selectors[1] = DESTINATION_SELECTOR;
+        uint64[] memory delays = new uint64[](2);
+        MockCcipRouter emptyRouter = new MockCcipRouter();
+
+        vm.expectPartialRevert(CcipBridgeAdapterV2.UnsupportedChainSelector.selector);
+        new CcipBridgeAdapterV2(address(source), address(emptyRouter), chains, selectors, delays);
+
+        // a supported lane constructs
+        emptyRouter.setSupported(DESTINATION_SELECTOR, true);
+        CcipBridgeAdapterV2 adapter =
+            new CcipBridgeAdapterV2(address(source), address(emptyRouter), chains, selectors, delays);
+        assertEq(adapter.chainIdToSelector(DESTINATION_CHAIN_ID), DESTINATION_SELECTOR);
+        assertEq(adapter.finalityDelayOf(SOURCE_CHAIN_ID), 0);
     }
 
     //

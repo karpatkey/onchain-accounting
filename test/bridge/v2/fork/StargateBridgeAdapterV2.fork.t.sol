@@ -3,14 +3,19 @@ pragma solidity ^0.8;
 
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 import {BridgeEscrowV2} from "src/bridge/v2/BridgeEscrowV2.sol";
+import {BridgeAdapterV2} from "src/bridge/v2/BridgeAdapterV2.sol";
 import {InvoiceV2Lib} from "src/bridge/v2/InvoiceV2Lib.sol";
 import {StargateBridgeAdapterV2} from "src/bridge/v2/adapters/StargateBridgeAdapterV2.sol";
 import {IStargate, OFTReceipt, MessagingFee, SendParam} from "src/bridge/adapters/interfaces/IStargateInterfaces.sol";
 
 /// @notice Exercises the real Ethereum USDC Stargate pool's quote and send, then simulates its authenticated
 ///         destination compose callback on the same fork with a second escrow/adapter configured as Arbitrum.
-contract StargateBridgeAdapterV2ForkTest is Test {
+contract StargateBridgeAdapterV2ForkTest is TestEnvConfigurator {
+    // the test contract is the fund: the adapter refunds the unspent dispatch value to it
+    receive() external payable {}
+
     uint64 internal constant MAINNET_CHAIN_ID = 1;
     uint64 internal constant ARBITRUM_CHAIN_ID = 42_161;
     uint32 internal constant ETHEREUM_EID = 30_101;
@@ -33,8 +38,8 @@ contract StargateBridgeAdapterV2ForkTest is Test {
     StargateBridgeAdapterV2 internal destinationAdapter;
 
     function setUp() public {
-        uint256 forkId = vm.createSelectFork(vm.envString("ETH_RPC_URL"), MAINNET_FORK_BLOCK);
-        vm.selectFork(forkId);
+        // CI sets only ALCHEMY_API_KEY; TestEnvConfigurator resolves the URL for any developer too.
+        createSelectForkWithCadence(getAlchemyUrl("eth-mainnet"), MAINNET_FORK_BLOCK);
         vm.chainId(MAINNET_CHAIN_ID);
         vm.deal(address(this), 10 ether);
 
@@ -84,6 +89,22 @@ contract StargateBridgeAdapterV2ForkTest is Test {
             oftCmd: bytes("")
         });
         (,, OFTReceipt memory receipt) = IStargate(STARGATE_POOL_USDC_MAINNET).quoteOFT(sendParam);
+        // the 320-byte composeMsg must not change the quoted minimum: `quoteCredit` quotes with an empty one and
+        // the escrow's credit, and `_send`'s `QuotedCreditMismatch` re-quote with the payload, agree only if this
+        // holds
+        // NB: memory-struct assignment aliases in this toolchain, so the variant is built fresh
+        SendParam memory emptyCompose = SendParam({
+            dstEid: ARBITRUM_EID,
+            to: _sibling(address(destinationAdapter)),
+            amountLD: AMOUNT_USDC,
+            minAmountLD: 0,
+            extraOptions: _composeOptions(),
+            composeMsg: bytes(""),
+            oftCmd: bytes("")
+        });
+        (,, OFTReceipt memory emptyReceipt) = IStargate(STARGATE_POOL_USDC_MAINNET).quoteOFT(emptyCompose);
+        assertEq(receipt.amountReceivedLD, emptyReceipt.amountReceivedLD, "composeMsg does not move the quote");
+
         sendParam.minAmountLD = receipt.amountReceivedLD;
         MessagingFee memory fee = IStargate(STARGATE_POOL_USDC_MAINNET).quoteSend(sendParam, false);
 
@@ -101,8 +122,15 @@ contract StargateBridgeAdapterV2ForkTest is Test {
             _encodeComposeMessage(1, ETHEREUM_EID, receipt.amountReceivedLD, _sibling(address(sourceAdapter)), payload);
 
         vm.chainId(ARBITRUM_CHAIN_ID);
+        uint256 gasBefore = gasleft();
         vm.prank(LZ_ENDPOINT_MAINNET);
         destinationAdapter.lzCompose(STARGATE_POOL_USDC_MAINNET, bytes32(0), composeMessage, address(0), bytes(""));
+        uint256 parkGas = gasBefore - gasleft();
+
+        // the measured parking must fit the gas limit the compose options request; the real endpoint's overhead
+        // is included here
+        emit log_named_uint("lzCompose park gas (fork, real endpoint)", parkGas);
+        assertTrue(parkGas <= destinationAdapter.COMPOSE_GAS_LIMIT(), "parking must fit the message gas limit");
 
         uint64 releasableAt = dispatchedAt + FINALITY_DELAY;
         StargateBridgeAdapterV2.Parked memory parked = destinationAdapter.parkedOf(invoiceHash);
@@ -121,6 +149,143 @@ contract StargateBridgeAdapterV2ForkTest is Test {
         assertEq(IERC20(MAINNET_USDC).balanceOf(address(this)), fundBeforeRelease + receipt.amountReceivedLD);
         assertEq(IERC20(MAINNET_USDC).balanceOf(address(destinationAdapter)), 0);
         assertEq(IERC20(MAINNET_USDC).balanceOf(address(destination)), 0);
+    }
+
+    /// A compose callback from anyone but the real LayerZero endpoint reverts, tokens included.
+    function testFork_lzComposeRevertsWhenCallerIsNotTheEndpoint() public {
+        bytes memory payload = _dispatchedPayload(AMOUNT_USDC);
+        bytes memory composeMessage =
+            _encodeComposeMessage(1, ETHEREUM_EID, AMOUNT_USDC, _sibling(address(sourceAdapter)), payload);
+
+        vm.chainId(ARBITRUM_CHAIN_ID);
+        deal(MAINNET_USDC, address(destinationAdapter), AMOUNT_USDC);
+        vm.prank(STARGATE_POOL_USDC_MAINNET);
+        vm.expectPartialRevert(StargateBridgeAdapterV2.OnlyEndpoint.selector);
+        destinationAdapter.lzCompose(STARGATE_POOL_USDC_MAINNET, bytes32(0), composeMessage, address(0), bytes(""));
+
+        assertEq(destination.receivedTotal(_routeId(), ASSET), 0, "nothing booked");
+        assertEq(IERC20(MAINNET_USDC).balanceOf(address(destination)), 0, "nothing moved");
+    }
+
+    /// The compose callback's authenticated source sender must be the trusted sibling.
+    function testFork_lzComposeRevertsWhenComposeFromIsNotTheTrustedSibling() public {
+        bytes memory payload = _dispatchedPayload(AMOUNT_USDC);
+        bytes memory composeMessage =
+            _encodeComposeMessage(1, ETHEREUM_EID, AMOUNT_USDC, _sibling(address(destinationAdapter)), payload);
+
+        vm.chainId(ARBITRUM_CHAIN_ID);
+        deal(MAINNET_USDC, address(destinationAdapter), AMOUNT_USDC);
+        vm.prank(LZ_ENDPOINT_MAINNET);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                BridgeAdapterV2.UntrustedSource.selector, MAINNET_CHAIN_ID, _sibling(address(destinationAdapter))
+            )
+        );
+        destinationAdapter.lzCompose(STARGATE_POOL_USDC_MAINNET, bytes32(0), composeMessage, address(0), bytes(""));
+
+        assertEq(destinationAdapter.parkedOf(keccak256(payload)).token, address(0), "nothing parked");
+        assertEq(destination.receivedTotal(_routeId(), ASSET), 0, "nothing booked");
+    }
+
+    /// Spec §3: a short delivery is booked at the payload's credit and forwards what arrived.
+    function testFork_shortDeliveryIsBookedAtCreditAndForwardsWhatArrived() public {
+        uint256 sourceTimestamp = vm.getBlockTimestamp();
+        uint64 dispatchedAt = uint64(sourceTimestamp);
+        uint64 epoch = uint64(sourceTimestamp / EPOCH_LENGTH);
+        uint256 credit = sourceAdapter.quoteCredit(ARBITRUM_CHAIN_ID, MAINNET_USDC, AMOUNT_USDC);
+        uint256 shortDelivered = credit / 10; // 10% of the quoted credit arrives
+        InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.Invoice({
+            sourceChainId: MAINNET_CHAIN_ID,
+            destinationChainId: ARBITRUM_CHAIN_ID,
+            adapterId: ADAPTER_ID,
+            fund: address(this),
+            asset: ASSET,
+            nonce: 1,
+            epoch: epoch,
+            credit: credit,
+            dispatchedAt: dispatchedAt
+        });
+        bytes memory payload = InvoiceV2Lib.encode(invoice);
+
+        vm.chainId(ARBITRUM_CHAIN_ID);
+        deal(MAINNET_USDC, address(destinationAdapter), shortDelivered);
+        vm.prank(LZ_ENDPOINT_MAINNET);
+        destinationAdapter.lzCompose(
+            STARGATE_POOL_USDC_MAINNET,
+            bytes32(0),
+            _encodeComposeMessage(1, ETHEREUM_EID, shortDelivered, _sibling(address(sourceAdapter)), payload),
+            address(0),
+            bytes("")
+        );
+        BridgeAdapterV2.Parked memory parked = destinationAdapter.parkedOf(keccak256(payload));
+        assertEq(parked.amount, shortDelivered, "booked at what arrived");
+        assertEq(parked.releasableAt, dispatchedAt + FINALITY_DELAY);
+
+        vm.warp(uint256(parked.releasableAt) + 1);
+        uint256 fundBeforeRelease = IERC20(MAINNET_USDC).balanceOf(address(this));
+        destinationAdapter.releaseParked(payload);
+
+        assertTrue(destination.released(keccak256(payload)));
+        assertEq(destination.receivedAt(_routeId(), ASSET, epoch), credit, "counter moved by the credit");
+        assertEq(destination.receivedTotal(_routeId(), ASSET), credit);
+        assertEq(
+            IERC20(MAINNET_USDC).balanceOf(address(this)),
+            fundBeforeRelease + shortDelivered,
+            "fund received what arrived, not the credit"
+        );
+    }
+
+    /// `releaseParked` deletes the record before releasing: a second call reverts and nothing moves.
+    function testFork_doubleReleaseParkedReverts() public {
+        bytes memory payload = _parkedPayload();
+
+        vm.warp(uint256(destinationAdapter.parkedOf(keccak256(payload)).releasableAt) + 1);
+        destinationAdapter.releaseParked(payload);
+        assertTrue(destination.released(keccak256(payload)));
+
+        deal(MAINNET_USDC, address(destinationAdapter), AMOUNT_USDC);
+        uint256 fundBefore = IERC20(MAINNET_USDC).balanceOf(address(this));
+        vm.expectPartialRevert(BridgeAdapterV2.NotParked.selector);
+        destinationAdapter.releaseParked(payload);
+        assertEq(IERC20(MAINNET_USDC).balanceOf(address(this)), fundBefore, "the second release moved nothing");
+    }
+
+    /// @dev Dispatches AMOUNT_USDC through the real source escrow and returns the authenticated payload, rebuilt
+    ///      from the escrow's state and cross-checked against the emitted invoice hash.
+    function _dispatchedPayload(uint256 amount) internal returns (bytes memory payload) {
+        uint256 dispatchedAt = block.timestamp;
+        deal(MAINNET_USDC, address(this), amount);
+        IERC20(MAINNET_USDC).approve(address(source), amount);
+        bytes32 invoiceHash = source.dispatch{value: 1 ether}(ADAPTER_ID, ARBITRUM_CHAIN_ID, ASSET, amount);
+
+        InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.Invoice({
+            sourceChainId: MAINNET_CHAIN_ID,
+            destinationChainId: ARBITRUM_CHAIN_ID,
+            adapterId: ADAPTER_ID,
+            fund: address(this),
+            asset: ASSET,
+            nonce: source.nonce(),
+            epoch: InvoiceV2Lib.epochOf(uint64(dispatchedAt), EPOCH_LENGTH),
+            credit: sourceAdapter.quoteCredit(ARBITRUM_CHAIN_ID, MAINNET_USDC, amount),
+            dispatchedAt: uint64(dispatchedAt)
+        });
+        payload = InvoiceV2Lib.encode(invoice);
+        assertEq(invoiceHash, keccak256(payload), "rebuilt payload matches the escrow's invoice hash");
+    }
+
+    /// @dev Parks a freshly dispatched payload on the destination adapter (real pool delivery simulated).
+    function _parkedPayload() internal returns (bytes memory payload) {
+        payload = _dispatchedPayload(AMOUNT_USDC);
+        vm.chainId(ARBITRUM_CHAIN_ID);
+        deal(MAINNET_USDC, address(destinationAdapter), AMOUNT_USDC);
+        vm.prank(LZ_ENDPOINT_MAINNET);
+        destinationAdapter.lzCompose(
+            STARGATE_POOL_USDC_MAINNET,
+            bytes32(0),
+            _encodeComposeMessage(1, ETHEREUM_EID, AMOUNT_USDC, _sibling(address(sourceAdapter)), payload),
+            address(0),
+            bytes("")
+        );
     }
 
     function _deployAdapter(address escrow_, uint64 remoteChainId, uint32 remoteEid)

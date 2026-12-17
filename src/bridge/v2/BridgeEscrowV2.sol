@@ -72,7 +72,6 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
     error RouteNotRegistered(bytes32 routeId);
     error RouteAssetNotRegistered(bytes32 routeId, bytes32 asset);
     error RouteAssetAlreadyRegistered(bytes32 routeId, bytes32 asset);
-    error RouteIdCollision(bytes32 routeId);
     error InvalidRoute(uint64 srcChainId, uint64 dstChainId, uint256 currentChainId);
     error RouteNotSource(bytes32 routeId);
     error RouteNotDestination(bytes32 routeId);
@@ -121,6 +120,12 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         if (reportedAdapterId != adapterId || reportedEscrow != address(this)) {
             revert AdapterConfigurationMismatch(adapterId, adapter, reportedAdapterId, reportedEscrow);
         }
+        // The adapter must also expose the base's `trustedSibling` getter: `enableRelease` refuses a route whose
+        // adapter sibling is unset, so an adapter without the getter could never release for a route — and would
+        // have burned this write-once adapter id here.
+        (bool probeOk,) =
+            adapter.staticcall(abi.encodeWithSelector(IBridgeAdapterV2.trustedSibling.selector, uint64(0)));
+        if (!probeOk) revert AdapterConfigurationMismatch(adapterId, adapter, reportedAdapterId, reportedEscrow);
 
         registeredAdapter[adapterId] = adapter;
         emit AdapterRegistered(adapterId, adapter);
@@ -142,21 +147,19 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         if (currentChainId > type(uint64).max) revert ChainIdTooLarge(currentChainId);
         bool isSource = srcChainId == currentChainId;
         bool isDestination = dstChainId == currentChainId;
-        if (srcChainId == dstChainId || isSource == isDestination) {
+        if (isSource == isDestination) {
+            // Covers srcChainId == dstChainId too: equal ids are both this chain or both remote.
             revert InvalidRoute(srcChainId, dstChainId, currentChainId);
         }
 
         bytes32 routeId = InvoiceV2Lib.routeId(srcChainId, dstChainId, adapterId);
         if (registeredToken[routeId][asset] != address(0)) revert RouteAssetAlreadyRegistered(routeId, asset);
 
-        Route storage route = _routes[routeId];
-        if (_routeExists[routeId]) {
-            if (
-                route.srcChainId != srcChainId || route.dstChainId != dstChainId || route.adapterId != adapterId
-                    || route.isSource != isSource || route.isDestination != isDestination
-            ) revert RouteIdCollision(routeId);
-        } else {
+        // The route id hashes (src, dst, adapter), so the same id always means the same route and flags: the
+        // record is written once and every later call only registers another asset on it.
+        if (!_routeExists[routeId]) {
             _routeExists[routeId] = true;
+            Route storage route = _routes[routeId];
             route.srcChainId = srcChainId;
             route.dstChainId = dstChainId;
             route.adapterId = adapterId;
@@ -212,13 +215,10 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         returns (bytes32 invoiceHash)
     {
         uint64 srcChainId = _toUint64(block.chainid);
-        if (srcChainId == dstChainId) revert InvalidRoute(srcChainId, dstChainId, block.chainid);
 
         bytes32 routeId = InvoiceV2Lib.routeId(srcChainId, dstChainId, adapterId);
-        Route storage route = _routes[routeId];
         address tokenAddress = registeredToken[routeId][asset];
         if (!_routeExists[routeId] || tokenAddress == address(0)) revert RouteAssetNotRegistered(routeId, asset);
-        if (!route.isSource) revert RouteNotSource(routeId);
         if (!isDispatchEligible[routeId]) revert DispatchNotEligible(routeId);
         if (amount == 0) revert ZeroAmount();
 
@@ -250,7 +250,8 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         });
         bytes memory payload = InvoiceV2Lib.encode(invoice);
         invoiceHash = keccak256(payload);
-        if (invoiceStatus[invoiceHash] != InvoiceStatus.None) revert InvoiceNotDispatched(invoiceHash);
+
+        // No duplicate-hash check: the per-escrow nonce makes every payload unique.
 
         invoiceStatus[invoiceHash] = InvoiceStatus.Dispatched;
         _sentAt[routeId][asset][epoch] += credit;
@@ -278,12 +279,12 @@ contract BridgeEscrowV2 is IBridgeEscrowV2, ReentrancyGuard {
         if (invoice.fund != fund) revert WrongFund(invoice.fund);
 
         bytes32 routeId = InvoiceV2Lib.routeIdOf(invoice);
-        Route storage route = _routes[routeId];
         address expectedToken = registeredToken[routeId][invoice.asset];
         if (!_routeExists[routeId] || expectedToken == address(0)) {
             revert RouteAssetNotRegistered(routeId, invoice.asset);
         }
-        if (!route.isDestination) revert RouteNotDestination(routeId);
+        // No `route.isDestination` check: `invoice.destinationChainId == block.chainid` was just checked and the
+        // registered route under this id was registered with that destination.
         if (!isReleaseEnabled[routeId]) revert ReleaseNotEnabled(routeId);
 
         bytes32 invoiceHash = keccak256(payload);

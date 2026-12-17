@@ -23,6 +23,8 @@ contract BridgeEscrowV2Handler is Test {
     uint256 public expectedSentTotal;
     uint256 public expectedReceivedTotal;
     bool public retired;
+    bool public replaySucceeded;
+    bool public nonAdapterReleaseSucceeded;
 
     mapping(uint64 epoch => uint256 amount) public expectedSentAt;
     mapping(uint64 epoch => uint256 amount) public expectedReceivedAt;
@@ -54,6 +56,8 @@ contract BridgeEscrowV2Handler is Test {
         vm.chainId(originalChainId);
         token.mint(address(this), 1e30);
         token.approve(address(source), type(uint256).max);
+        // so `tryReleaseFromNonAdapter` would actually succeed if the adapter check were missing
+        token.approve(address(destination), type(uint256).max);
     }
 
     function dispatch(uint256 amountSeed, uint256 timeSeed) external {
@@ -94,6 +98,39 @@ contract BridgeEscrowV2Handler is Test {
         _released[index] = true;
         expectedReceivedAt[invoice.epoch] += invoice.credit;
         expectedReceivedTotal += invoice.credit;
+    }
+
+    /// The escrow's replay guard must make a second release of the same payload impossible even with fresh tokens
+    /// on the releasing adapter: a success is recorded and fails the invariant.
+    function tryReplayRelease(uint256 invoiceSeed) external {
+        if (_payloads.length == 0) return;
+        uint256 index = bound(invoiceSeed, 0, _payloads.length - 1);
+        if (!_released[index]) return;
+
+        bytes memory payload = _payloads[index];
+        uint256 originalChainId = vm.getChainId();
+        vm.chainId(DESTINATION_CHAIN_ID);
+        sourceAdapter.moveTo(address(token), address(destinationAdapter), _amounts[index]);
+        try destinationAdapter.releaseTo(payload, address(token), _amounts[index]) {
+            replaySucceeded = true;
+        } catch {}
+        vm.chainId(originalChainId);
+    }
+
+    /// `release` must answer only to the registered adapter: a caller with allowance is still refused, so a
+    /// success is recorded and fails the invariant.
+    function tryReleaseFromNonAdapter(uint256 invoiceSeed) external {
+        if (_payloads.length == 0) return;
+        uint256 index = bound(invoiceSeed, 0, _payloads.length - 1);
+        if (_released[index]) return;
+
+        bytes memory payload = _payloads[index];
+        uint256 originalChainId = vm.getChainId();
+        vm.chainId(DESTINATION_CHAIN_ID);
+        try destination.release(payload, address(token), _amounts[index]) {
+            nonAdapterReleaseSucceeded = true;
+        } catch {}
+        vm.chainId(originalChainId);
     }
 
     function retire() external {
@@ -173,6 +210,10 @@ contract BridgeEscrowV2InvariantTest is Test {
         }
         assertEq(dispatchedCredit, source.sentTotal(routeId, asset));
         assertEq(releasedCredit, destination.receivedTotal(routeId, asset));
+
+        // the replay and non-adapter actions never succeed
+        assertFalse(handler.replaySucceeded(), "a released invoice was released again");
+        assertFalse(handler.nonAdapterReleaseSucceeded(), "a non-adapter released an invoice");
 
         uint256 epochCount = handler.trackedEpochCount();
         for (uint256 i; i < epochCount; ++i) {

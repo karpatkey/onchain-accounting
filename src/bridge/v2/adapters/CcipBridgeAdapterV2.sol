@@ -23,10 +23,12 @@ import {Client} from "@chainlink/src/v0.8/ccip/libraries/Client.sol";
 ///        trusted sibling per source is the base's write-once map and is both the outbound receiver and the only
 ///        accepted inbound source sender. There is no `initialize`; fees are paid in native gas only
 ///        (`feeToken = address(0)`), from the `msg.value` the escrow forwards in `dispatch`.
-///      - R7: CCIP's default is full source-chain finality before destination execution (evidence in
-///        `CCIP_FINALITY.md`), so the deployment passes `finalityDelays` of 0 for the lanes in use; a lane
-///        without that evidence gets a delay ≥ its source's finality time instead. `ccipReceive` always derives
-///        `releasableAt` from `dispatchedAt + finalityDelay`, so the base parks until then either way.
+///      - R7: the finality-gating evidence in `CCIP_FINALITY.md` is documentation-only, so the deployment passes
+///        non-zero `finalityDelays` equal to the Stargate adapter's per-source delays, and the base parks every
+///        delivery until `dispatchedAt + finalityDelayOf[srcChainId]` exactly as Stargate's does. If CCIP is
+///        finality-gated as documented, a message usually arrives after that time and releases immediately; no
+///        finality override is set in `extraArgs`, so the message itself waits for full source-chain finality
+///        besides the delay.
 /// @author KPK
 contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     using SafeERC20 for IERC20;
@@ -47,13 +49,10 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     mapping(uint64 chainId => uint64 selector) public chainIdToSelector;
     mapping(uint64 selector => uint64 chainId) public selectorToChainId;
 
-    /// @notice Seconds between a source dispatch and the earliest release of it, per source chain (R7). 0 when the
-    ///         lane is documented to execute only after source finality (`CCIP_FINALITY.md`).
-    mapping(uint64 srcChainId => uint64 delaySeconds) public finalityDelayOf;
-
     error ConfigLengthMismatch(uint256 chainIds, uint256 selectors, uint256 finalityDelays);
     error ZeroChainId();
     error ZeroSelector();
+    error UnsupportedChainSelector(uint64 selector);
     error DuplicateChainId(uint64 chainId);
     error DuplicateChainSelector(uint64 selector);
     error ZeroRouter();
@@ -91,9 +90,16 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
             if (selectors_[i] == 0) revert ZeroSelector();
             if (chainIdToSelector[chainIds_[i]] != 0) revert DuplicateChainId(chainIds_[i]);
             if (selectorToChainId[selectors_[i]] != 0) revert DuplicateChainSelector(selectors_[i]);
+            // Cross-check the lane against the live router: a selector the router cannot send to would strand
+            // every outbound transfer, and a wrong router (no real onRamps at all) fails every configured remote
+            // lane here. The router never sends to its own chain, so the deployment chain's selector — the
+            // receive-only entry this adapter authenticates inbound sources with — is exempt.
+            if (chainIds_[i] != block.chainid && !router.isChainSupported(selectors_[i])) {
+                revert UnsupportedChainSelector(selectors_[i]);
+            }
             chainIdToSelector[chainIds_[i]] = selectors_[i];
             selectorToChainId[selectors_[i]] = chainIds_[i];
-            finalityDelayOf[chainIds_[i]] = finalityDelays_[i];
+            _setFinalityDelay(chainIds_[i], finalityDelays_[i]);
         }
     }
 
@@ -167,14 +173,7 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
 
         address sourceSender = abi.decode(message.sender, (address));
         Client.EVMTokenAmount calldata delivered = message.destTokenAmounts[0];
-        _deliver(
-            srcChainId,
-            bytes32(uint256(uint160(sourceSender))),
-            message.data,
-            delivered.token,
-            delivered.amount,
-            finalityDelayOf[srcChainId]
-        );
+        _deliver(srcChainId, bytes32(uint256(uint160(sourceSender))), message.data, delivered.token, delivered.amount);
     }
 
     //

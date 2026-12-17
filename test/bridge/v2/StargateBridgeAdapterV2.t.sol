@@ -25,6 +25,7 @@ contract MockStargatePoolV2 is IStargate {
     using SafeERC20 for IERC20;
 
     address public immutable override token;
+    address public immutable endpoint;
     uint16 public immutable feeBps;
     uint256 public immutable nativeFee;
     uint64 public sendNonce;
@@ -33,11 +34,23 @@ contract MockStargatePoolV2 is IStargate {
     address public lastRefundAddress;
     uint256 public lastNativeValue;
     uint256 public nativeRefund;
+    mapping(uint32 eid => uint64 credit) public paths;
 
-    constructor(address token_, uint16 feeBps_, uint256 nativeFee_) {
+    constructor(address token_, address endpoint_, uint16 feeBps_, uint256 nativeFee_) {
         token = token_;
+        endpoint = endpoint_;
         feeBps = feeBps_;
         nativeFee = nativeFee_;
+    }
+
+    /// Stargate pools are not LayerZero OApps: the constructor guard reads the pool's own `endpoint` and path
+    /// table. A zero `localEid` means no configured eid is exempt, so setUp must set a path for every eid.
+    function localEid() external pure returns (uint32) {
+        return 0;
+    }
+
+    function setPath(uint32 eid, uint64 credit) external {
+        paths[eid] = credit;
     }
 
     function setNativeRefund(uint256 amount) external {
@@ -138,9 +151,14 @@ contract StargateBridgeAdapterV2Test is Test {
     function setUp() public {
         usdc = new Mock_ERC20("USDC", 6);
         token18 = new Mock_ERC20("WETH", 18);
-        pool6 = new MockStargatePoolV2(address(usdc), 1_000, NATIVE_FEE);
-        pool18 = new MockStargatePoolV2(address(token18), 1_000, NATIVE_FEE);
         endpoint = new MockLayerZeroEndpointV2();
+        pool6 = new MockStargatePoolV2(address(usdc), address(endpoint), 1_000, NATIVE_FEE);
+        pool18 = new MockStargatePoolV2(address(token18), address(endpoint), 1_000, NATIVE_FEE);
+        // both pools must be able to send to every configured eid (the constructor guard reads the path table)
+        pool6.setPath(SOURCE_EID, type(uint64).max);
+        pool6.setPath(DESTINATION_EID, type(uint64).max);
+        pool18.setPath(SOURCE_EID, type(uint64).max);
+        pool18.setPath(DESTINATION_EID, type(uint64).max);
         vm.deal(address(this), 100 ether);
 
         uint256 originalChainId = vm.getChainId();
@@ -358,12 +376,17 @@ contract StargateBridgeAdapterV2Test is Test {
         vm.chainId(DESTINATION_CHAIN_ID);
         usdc.mint(address(destinationAdapter), delivered);
         uint256 fundBefore = usdc.balanceOf(address(this));
+        uint256 gasBefore = gasleft();
         endpoint.deliver(
             address(destinationAdapter),
             address(pool6),
             _composeMessage(SOURCE_EID, delivered, _sibling(address(sourceAdapter)), payload)
         );
+        uint256 parkGas = gasBefore - gasleft();
 
+        // the measured parking must fit the gas limit the compose options request
+        emit log_named_uint("lzCompose park gas (unit, includes call overhead)", parkGas);
+        assertTrue(parkGas <= destinationAdapter.COMPOSE_GAS_LIMIT(), "parking must fit the message gas limit");
         BridgeAdapterV2.Parked memory record = destinationAdapter.parkedOf(payloadHash);
         assertEq(record.token, address(usdc));
         assertEq(record.amount, delivered);
@@ -476,6 +499,222 @@ contract StargateBridgeAdapterV2Test is Test {
         );
         _assertUnknownSelector(
             abi.encodeWithSignature("setFinalityDelayForChainId(uint64,uint64)", SOURCE_CHAIN_ID, FINALITY_DELAY)
+        );
+    }
+
+    /// @dev Raw constructor for the guard tests below; `_deployAdapter` adds its single-eid defaults on top.
+    function _deploy(
+        address escrow_,
+        address endpoint_,
+        address[] memory tokens_,
+        address[] memory pools_,
+        uint64[] memory chainIds_,
+        uint32[] memory eids_,
+        uint64[] memory delays_
+    ) internal returns (StargateBridgeAdapterV2) {
+        return new StargateBridgeAdapterV2(escrow_, endpoint_, tokens_, pools_, chainIds_, eids_, delays_);
+    }
+
+    function _chainIds(uint64 chainId) internal pure returns (uint64[] memory ids) {
+        ids = new uint64[](1);
+        ids[0] = chainId;
+    }
+
+    function _eids(uint32 eid) internal pure returns (uint32[] memory values) {
+        values = new uint32[](1);
+        values[0] = eid;
+    }
+
+    function _delays(uint64 delay) internal pure returns (uint64[] memory values) {
+        values = new uint64[](1);
+        values[0] = delay;
+    }
+
+    function _twoDelays(uint64 delay) internal pure returns (uint64[] memory values) {
+        values = new uint64[](2);
+        values[0] = delay;
+        values[1] = delay;
+    }
+
+    function _twoIds(uint64 a, uint64 b) internal pure returns (uint64[] memory values) {
+        values = new uint64[](2);
+        values[0] = a;
+        values[1] = b;
+    }
+
+    function _twoEids(uint32 a, uint32 b) internal pure returns (uint32[] memory values) {
+        values = new uint32[](2);
+        values[0] = a;
+        values[1] = b;
+    }
+
+    function test_constructorRejectsZeroEndpoint() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.ZeroEndpoint.selector);
+        _deploy(
+            address(source),
+            address(0),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsInvalidArrayLengths() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.InvalidArrayLengths.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _twoIds(DESTINATION_CHAIN_ID, SOURCE_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsInvalidToken() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.InvalidToken.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(0)),
+            _addresses(address(pool6)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsInvalidPool() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.InvalidPool.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(OUTSIDER),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    /// The pool must receive through the same endpoint the adapter composes on, read live from the pool.
+    function test_constructorRejectsPoolForADifferentEndpoint() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.PoolEndpointMismatch.selector);
+        _deploy(
+            address(source),
+            OUTSIDER,
+            _addresses(address(token18)),
+            _addresses(address(pool18)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+
+        StargateBridgeAdapterV2 adapter = _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+        assertEq(address(adapter.endpoint()), address(endpoint));
+    }
+
+    /// A typo'd eid has no path on the pool: every outbound send on it would revert `Path_InsufficientCredit`.
+    function test_constructorRejectsPoolWithoutAPathToTheEid() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.PoolPathMissing.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(SOURCE_EID + 7),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsInvalidChainConfiguration() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.InvalidChainConfiguration.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _chainIds(0),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    /// Stargate keeps its non-zero rule: a lane with no delay would release a pre-finality delivery.
+    function test_constructorRejectsZeroFinalityDelay() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.ZeroFinalityDelay.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(0)
+        );
+    }
+
+    function test_constructorRejectsDuplicateChainId() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.DuplicateChainId.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _twoIds(DESTINATION_CHAIN_ID, DESTINATION_CHAIN_ID),
+            _twoEids(DESTINATION_EID, DESTINATION_EID + 1),
+            _twoDelays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsDuplicateEid() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.DuplicateEid.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc)),
+            _addresses(address(pool6)),
+            _twoIds(DESTINATION_CHAIN_ID, DESTINATION_CHAIN_ID + 1),
+            _twoEids(DESTINATION_EID, DESTINATION_EID),
+            _twoDelays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsDuplicateToken() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.DuplicateToken.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc), address(usdc)),
+            _addresses(address(pool6), address(pool18)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
+        );
+    }
+
+    function test_constructorRejectsDuplicatePool() public {
+        vm.expectPartialRevert(StargateBridgeAdapterV2.DuplicatePool.selector);
+        _deploy(
+            address(source),
+            address(endpoint),
+            _addresses(address(usdc), address(token18)),
+            _addresses(address(pool6), address(pool6)),
+            _chainIds(DESTINATION_CHAIN_ID),
+            _eids(DESTINATION_EID),
+            _delays(FINALITY_DELAY)
         );
     }
 

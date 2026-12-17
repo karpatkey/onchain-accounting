@@ -165,16 +165,17 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
         _send(InvoiceV2Lib.decode(payload), payload, token, amount);
 
         // Measured, not assumed: the escrow credited this dispatch with exactly `amount`, so a bigger draw would
-        // come from parked or untracked funds. `spent <= amount` also re-establishes `balance >= parkedTotal`,
-        // which `_requireBacked` re-checks below.
+        // come from parked or untracked funds.
         uint256 spent = balanceBefore - IERC20(token).balanceOf(address(this));
         if (spent > amount) revert SendOverspent(token, amount, spent);
-        _requireBacked(token);
         uint256 remainder = amount - spent;
         if (remainder != 0) {
             IERC20(token).safeTransfer(fund, remainder);
             emit SendRemainderReturned(token, remainder);
         }
+        // Checked after the last token debit: a token that charges the sender an extra fee on transfer (a fee
+        // switch turned on later) would otherwise let the refund eat other deliveries' parked balances.
+        _requireBacked(token);
         uint256 unspent = address(this).balance - nativeBefore;
         if (unspent != 0) {
             (bool ok,) = fund.call{value: unspent}("");
@@ -258,6 +259,9 @@ abstract contract BridgeAdapterV2 is IBridgeAdapterV2 {
         IERC20(record.token).forceApprove(escrow, record.amount);
         IBridgeEscrowV2(escrow).release(payload, record.token, record.amount);
         IERC20(record.token).forceApprove(escrow, 0);
+        // A release that debits more than its record (a sender-side transfer fee) must not draw down the other
+        // parked claims: roll it back instead, leaving this delivery parked and retryable.
+        _requireBacked(record.token);
     }
 
     /// @notice The parked record for `hash`, zeroed if the hash is not parked.

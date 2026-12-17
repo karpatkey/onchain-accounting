@@ -35,6 +35,7 @@ contract TestProtocolAdapterV2 is BridgeAdapterV2 {
         lastToken = token;
         lastAmount = amount;
         if (sendSpent != 0) IERC20(token).safeTransfer(OUTSIDER, sendSpent);
+        if (armedFee != 0) SenderFeeToken(token).setFee(armedFee);
     }
 
     /// A callback whose protocol authenticated the payload's own source chain and that chain's trusted sibling.
@@ -60,10 +61,58 @@ contract TestProtocolAdapterV2 is BridgeAdapterV2 {
     function setSendSpent(uint256 spent) external {
         sendSpent = spent;
     }
+
+    /// Test-only: a sender-side fee `_send` switches on mid-dispatch, after the escrow's transfer in and before the
+    /// base refunds the remainder (0: never).
+    uint256 public armedFee;
+
+    function armFee(uint256 fee) external {
+        armedFee = fee;
+    }
 }
 
 /// A fund that cannot receive ETH: the adapter's fee refund to it fails and reverts the whole dispatch.
 contract NoEthFund {}
+
+/// While its fee is on, every transfer debits the SENDER `amount + fee` and credits the recipient `amount`: the
+/// shape of a fee switch (USDT's `basisPointsRate`) turned on after the token was registered on a route.
+contract SenderFeeToken {
+    string public constant name = "Sender fee token";
+    string public constant symbol = "SFT";
+    uint8 public constant decimals = 6;
+    uint256 public fee;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function setFee(uint256 fee_) external {
+        fee = fee_;
+    }
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        _move(msg.sender, to, amount);
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        _move(from, to, amount);
+        return true;
+    }
+
+    function _move(address from, address to, uint256 amount) private {
+        balanceOf[from] -= amount + fee;
+        balanceOf[to] += amount;
+    }
+}
 
 contract BridgeAdapterV2Test is Test {
     uint64 internal constant SOURCE_CHAIN_ID = 11_111;
@@ -581,6 +630,75 @@ contract BridgeAdapterV2Test is Test {
         assertFalse(destination.released(keccak256(payload)));
     }
 
+    /// A fee switch turned on after registration makes the escrow's pull from the adapter debit `amount + fee`:
+    /// releasing one parked claim must roll back rather than leave the other claim unbacked.
+    function test_releaseParkedRollsBackWhenATransferFeeWouldUnbackTheOtherClaim() public {
+        SenderFeeToken token = _registerFeeToken();
+        uint256 amount = 1_000_000;
+        bytes memory first = _dispatchToken(token, amount, 30);
+        bytes memory second = _dispatchToken(token, amount, 31);
+        _wireDestination();
+        destinationAdapter.setFinalityDelay(SOURCE_CHAIN_ID, 2 * HOUR);
+        token.mint(address(destinationAdapter), 2 * amount);
+        destinationAdapter.deliverFromProtocol(first, address(token), amount);
+        destinationAdapter.deliverFromProtocol(second, address(token), amount);
+        assertEq(destinationAdapter.parkedTotal(address(token)), 2 * amount);
+
+        vm.warp(31 * HOUR + 17 + 2 * HOUR + 1);
+        token.setFee(100_000);
+        vm.expectPartialRevert(BridgeAdapterV2.UnbackedParkedFunds.selector);
+        destinationAdapter.releaseParked(first);
+        // rolled back: both claims stay parked and fully backed
+        assertEq(destinationAdapter.parkedOf(keccak256(first)).amount, amount);
+        assertEq(destinationAdapter.parkedTotal(address(token)), 2 * amount);
+        assertEq(token.balanceOf(address(destinationAdapter)), 2 * amount);
+
+        // once the fee is off again the same delivery releases
+        token.setFee(0);
+        destinationAdapter.releaseParked(first);
+        assertTrue(destination.released(keccak256(first)));
+    }
+
+    /// The same fee switch on the dispatch side: refunding the unpulled remainder debits `remainder + fee`, which
+    /// must not come out of a delivery parked on this adapter.
+    function test_sendRemainderRefundRevertsWhenATransferFeeWouldUnbackParkedFunds() public {
+        SenderFeeToken token = _registerFeeToken();
+        // park a delivery of the fee token on the source adapter: its release reverts (no route back is
+        // registered), so it parks
+        bytes memory parkedPayload = InvoiceV2Lib.encode(
+            InvoiceV2Lib.Invoice({
+                sourceChainId: OTHER_SOURCE_CHAIN_ID,
+                destinationChainId: SOURCE_CHAIN_ID,
+                adapterId: ADAPTER_ID,
+                fund: address(this),
+                asset: FEE_ASSET,
+                nonce: 998,
+                epoch: 0,
+                credit: 1,
+                dispatchedAt: 1
+            })
+        );
+        vm.chainId(SOURCE_CHAIN_ID);
+        sourceAdapter.setTrustedSibling(OTHER_SOURCE_CHAIN_ID, SIBLING_B);
+        uint256 parkedAmount = 2_000_000;
+        token.mint(address(sourceAdapter), parkedAmount);
+        sourceAdapter.deliverFromProtocol(parkedPayload, address(token), parkedAmount);
+        assertEq(sourceAdapter.parkedTotal(address(token)), parkedAmount);
+
+        // the protocol pulls 900,000 of 1,000,000, then the fee switches on before the 100,000 refund
+        uint256 amount = 1_000_000;
+        sourceAdapter.setSendSpent(900_000);
+        sourceAdapter.armFee(150_000);
+        vm.warp(40 * HOUR + 17);
+        token.mint(address(this), amount);
+        token.approve(address(source), amount);
+        vm.expectPartialRevert(BridgeAdapterV2.UnbackedParkedFunds.selector);
+        source.dispatch(ADAPTER_ID, DESTINATION_CHAIN_ID, FEE_ASSET, amount);
+
+        assertEq(sourceAdapter.parkedTotal(address(token)), parkedAmount);
+        assertEq(token.balanceOf(address(sourceAdapter)), parkedAmount);
+    }
+
     /// The test contract is the fund; it receives fee refunds.
     receive() external payable {}
 
@@ -608,5 +726,28 @@ contract BridgeAdapterV2Test is Test {
 
     function _routeId() internal pure returns (bytes32) {
         return InvoiceV2Lib.routeId(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID);
+    }
+
+    bytes32 internal constant FEE_ASSET = keccak256("SFT");
+
+    /// @dev Registers a fresh fee-switch token on the test route under its own asset key, at both ends.
+    function _registerFeeToken() internal returns (SenderFeeToken token) {
+        token = new SenderFeeToken();
+        uint256 originalChainId = vm.getChainId();
+        vm.chainId(SOURCE_CHAIN_ID);
+        source.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, FEE_ASSET, address(token));
+        vm.chainId(DESTINATION_CHAIN_ID);
+        destination.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, FEE_ASSET, address(token));
+        vm.chainId(originalChainId);
+    }
+
+    /// @dev `_dispatch` for the fee-switch token (fee off during the dispatch itself).
+    function _dispatchToken(SenderFeeToken token, uint256 amount, uint64 epoch) internal returns (bytes memory) {
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.warp(uint256(epoch) * HOUR + 17);
+        token.mint(address(this), amount);
+        token.approve(address(source), amount);
+        source.dispatch(ADAPTER_ID, DESTINATION_CHAIN_ID, FEE_ASSET, amount);
+        return sourceAdapter.lastPayload();
     }
 }

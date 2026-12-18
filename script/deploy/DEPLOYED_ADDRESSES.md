@@ -117,15 +117,15 @@ could not give them a shared address. Read those per-chain from the deployment r
 
 ## Chains (25)
 
-| Chain | Chain ID | Scope | Custom price feeds | Balance adapters (excl. ERC20Default) |
+| Chain | Chain ID | Scope | Custom price feeds | Balance adapters (excl. ERC20Default, incl. † not registered) |
 | --- | --- | --- | --- | --- |
-| Ethereum | 1 | full | 34 | 42 |
-| Optimism | 10 | full | 0 | 3 |
-| Arbitrum | 42161 | full | 8 | 12 |
-| Base | 8453 | full | 4 | 9 |
-| Gnosis | 100 | full | 3 | 6 |
-| BSC | 56 | full | 0 | 0 |
-| Polygon | 137 | full | 0 | 1 |
+| Ethereum | 1 | full | 32 | 50 |
+| Optimism | 10 | full | 0 | 5 |
+| Arbitrum | 42161 | full | 5 | 13 |
+| Base | 8453 | full | 4 | 10 |
+| Gnosis | 100 | full | 3 | 8 |
+| BSC | 56 | full | 0 | 2 |
+| Polygon | 137 | full | 0 | 3 |
 | Berachain | 80094 | impl + proxy | — | — |
 | Ink | 57073 | impl + proxy | — | — |
 | Linea | 59144 | impl + proxy | — | — |
@@ -292,10 +292,12 @@ position manager is at a different address entirely.
 | LidoStakedEthWalletMeta ★ | `0x7ED4F12798ea3f26AE02a6521eE84702CE5f8f90` |
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` |
 | SkySavingsWalletMeta ★ | `0xb967b206445ca58445d09b6CE9878add5Bb14dd4` |
-| StakeWiseV3ExitQueueAssisted | `0x6E23b1f1447c95E50e06c0F40C64F3f7ff717Eea` |
+| StakeWiseV3ExitQueueAssisted † | `0x6E23b1f1447c95E50e06c0F40C64F3f7ff717Eea` |
 | StakeWiseV3OsTokenWalletMeta ★ | `0x818dD183121641B09752891bB7E971b0FE29e101` |
 | StakeWiseV3VaultsMeta | `0x04f7a5Faaa9da0a163814e8C30ED7435F159A8eC` |
 | UniswapV3PoolsMeta ☆ | `0xaC47D9Cbe8B3EDc9c9d1a6c8092054299bBC1adE` |
+
+† `StakeWiseV3ExitQueueAssisted` replaces `0xE1e163663961237C0955b665188864f0fD281020`, which stays registered on the Gnosis NAV until the pending swap goes through the NAV timelock.
 
 ### Polygon (137)
 

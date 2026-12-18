@@ -218,4 +218,22 @@ library DeploySalts {
     uint256 internal constant GNOSIS_ADAPTER = 1;
     uint256 internal constant CCTP_ADAPTER = 1;
     uint256 internal constant SUPERCHAIN_ADAPTER = 1;
+
+    //
+    // Bridge v2 (spec §9 / plan task 7): one escrow + adapter set per fund per chain
+    //
+    // 06_DeployBridgeV2 deploys each v2 contract through the canonical CREATE2 deployer with
+    //   salt = keccak256(abi.encode(name, version, fund, block.chainid))
+    // — the FUND is part of the preimage, so two funds never share an address (per-fund topology, spec §2
+    // decision 10), and the CHAIN is part of it so one fund's legs are distinct contracts even when rehearsed
+    // on a single fork (the escrow takes no chain-specific constructor argument). The preimage encoding also
+    // differs from the legacy scheme above (abi.encodePacked(name, version): a 160-byte quadruple vs a
+    // name+version concat), so a v2 salt can never collide with a legacy one. Unlike the legacy adapters, v2
+    // contracts carry their constructor args in the creation code, so the address is a pure function of
+    // (salt, initcode) and is asserted after each deploy.
+    //
+    // Version 1: first generation. The CCTP adapter (task 6) gets its own constant here when it lands.
+    uint256 internal constant BRIDGE_V2_ESCROW = 1;
+    uint256 internal constant BRIDGE_V2_CCIP_ADAPTER = 1;
+    uint256 internal constant BRIDGE_V2_STARGATE_ADAPTER = 1;
 }

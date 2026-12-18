@@ -2,7 +2,7 @@
 
 Canonical deployed-address reference for the Onchain Accounting System (NAV). The machine source of truth is `script/config/deployments/<chainId>.json` per chain (written by the deploy scripts); this file mirrors those records. The one exception is `UUPSPlaceholder` — a transient CREATE2 address used only during the atomic proxy deploy, identical everywhere and not persisted in the per-chain JSON; it is listed here for completeness.
 
-Deployed across **25 chains**: 8 fully configured (custom price feeds + balance adapters) + 17 with the NAV implementation + proxy only.
+Deployed across **25 chains**: 8 fully configured (custom price feeds + balance adapters) + 17 with the NAV implementation + proxy only (Avalanche also has 3 balance adapters deployed, not registered yet).
 
 - **Roles (current, re-read 2026-12-15; PR #338 timelock handoff completed 2026-10-09):** `DEFAULT_ADMIN_ROLE` + `MANAGER` on the NAV are held by the `TimelockController` `0xAB92EA75D07792915eB1f29259354866B880dFC2` (`minDelay` 259200, 72 h); the security-council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (5-of-8 on every chain) is the timelock's proposer and canceller and holds no NAV role directly (read onchain 2026-12-15 on chains 1, 143, 196, 204, 5042, 16661, 43111 and 43114); `AssetKindRegistry` holds `MANAGER` only, by design. The deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` holds no role. The Merkl rewards adapter `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is administered by the security-council Safe only. The PR #338 step list and per-transaction log were removed after the migration completed (last present at commit `40ab9caf`).
 - **Bridge:** deployed-but-dormant — only the `BridgeEscrow` implementation is deployed (no proxy, adapters, or wiring).
@@ -71,8 +71,8 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 
 | Adapter | Address | Chains |
 | --- | --- | --- |
-| `AaveV3InstancesMeta` | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` | 1, 10, 100, 8453, 42161; 43114 pending |
-| `AaveV4SpokesMeta` | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` | 1; 43114 pending |
+| `AaveV3InstancesMeta` | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` | 1, 10, 100, 8453, 42161; 43114 deployed, not registered yet |
+| `AaveV4SpokesMeta` | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` | 1; 43114 deployed, not registered yet |
 | `AaveV3SafetyModule` | `0xa356717027B5d4010a7449904545E5aFb355Bdc9` | 1 |
 | `BalancerV3PoolsMeta` | `0x8AE70624CB7729B0408C8f0ce8ffdac9974FE33A` | 1, 8453, 42161 |
 | `CurvePoolsMeta` | `0x4c25B00401d28d5F6FC65a7Af8386b239FA5e735` | 1 |
@@ -101,7 +101,7 @@ CREATE2-identical fleet-wide, so each has the same init-code hash everywhere and
 | `StaderStakedEthWalletMeta` | `0x30c6A35827E3dC294f410073C305C8b3f91f1a4a` | 1 |
 | `StakeWiseV3OsTokenWalletMeta` | `0x818dD183121641B09752891bB7E971b0FE29e101` | 1, 100 |
 
-Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2; the assisted `OriginARMWithdrawalQueueAssisted`, which is plain CREATE, is likewise unregistered). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. On Avalanche (43114), `AaveV3InstancesMeta` and `AaveV4SpokesMeta` are marked pending: not deployed yet, see the Avalanche section below. The address is a pure function
+Each is registered at this address on every chain listed, with two exceptions on chain 1, deployed but **not yet registered** on the NAV Calculator: `OriginARMsMeta` and `YieldBasisMarketsMeta` (deployed 2026-12-15 for ETH Alpha v2; the assisted `OriginARMWithdrawalQueueAssisted`, which is plain CREATE, is likewise unregistered). Their registration is pending a Security Council batch through the NAV timelock; until then they are marked † in the Ethereum table below. On Avalanche (43114), `AaveV3InstancesMeta` and `AaveV4SpokesMeta` (and `MerklRewards`, listed further down) are deployed (2026-12-18) but not registered yet, see the Avalanche section below. The address is a pure function
 of (creation code, NAV proxy, salt version), so it can be re-derived rather than trusted — see
 `test/nav/Create2FleetWideAddresses.t.sol`, which pins the original ten and asserts they do not vary by chain. The 17
 wallet-yield adapters (added 2026-09-29 by PR #338; Renzo's has since been removed from the NAV and is no longer listed) are NAV-only too, and are confirmed identical across every chain
@@ -135,7 +135,7 @@ could not give them a shared address. Read those per-chain from the deployment r
 | Scroll | 534352 | impl + proxy | — | — |
 | X Layer | 196 | impl + proxy | — | — |
 | Celo | 42220 | impl + proxy | — | — |
-| Avalanche | 43114 | impl + proxy; AVAX feed, USDt, USAT, Merkl-wrapped USAT + 3 adapters pending | — | 0 (3 pending) |
+| Avalanche | 43114 | impl + proxy; 3 adapters deployed 2026-12-18, not registered yet; AVAX feed, USDt, USAT, Merkl-wrapped USAT pending | — | 3 (not registered) |
 | Mantle | 5000 | impl + proxy | — | — |
 | World Chain | 480 | impl + proxy | — | — |
 | Monad | 143 | impl + proxy | — | — |
@@ -145,7 +145,7 @@ could not give them a shared address. Read those per-chain from the deployment r
 | HyperEVM | 999 | impl + proxy | — | — |
 | Arc | 5042 | impl + proxy + assets | 1 | 1 |
 
-The 17 impl+proxy chains run the canonical layer only; custom price feeds and balance adapters are registered as assets land on each.
+The 17 impl+proxy chains run the canonical layer only (Avalanche also has 3 adapters deployed, not registered yet); custom price feeds and balance adapters are registered as assets land on each.
 
 ---
 
@@ -180,7 +180,7 @@ positions there.
 | MorphoMarketsMeta ☆ | `0xCFf47e28B51a7f4599150f73c348E1a155A93437` | 42161 | — | Arbitrum's Morpho is a separate deployment at `0x6c247b1F…8F5e` |
 | OriginARMWithdrawalQueueAssisted ☆ | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` | 1 | — | its constructor takes the Origin WETH ARM `0x68025A4615407993A680102b08a23A61D11C657C`, WETH and the admin (the Security Council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537`) alongside the NAV; that ARM exists on Ethereum only |
 | FluidVaultsMeta ☆ | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` | 1 | 56, 137, 8453, 9745, 42161 | Fluid deploys its VaultResolver deterministically at `0xA5C3E165…95cC` on all six |
-| MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161**; 43114 pending | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all seven, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
+| MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161**; 43114 deployed, not registered yet | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all eight, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
 
 Membership of the Uniswap V3 list is decided by **calling** `name()`/`factory()` on the candidate chain, never
 by checking that the address has code: several chains carry unrelated code at `0xC36442…FE88`, and Base's real
@@ -322,22 +322,26 @@ position manager is at a different address entirely.
 
 ### Avalanche (43114)
 
-**Pending, not deployed yet** (no table until they are, so the published-addresses guard stays a record check):
-`AaveV3InstancesMeta` ★ `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` and `AaveV4SpokesMeta` ★
-`0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3`. `04_DeployBalanceAdapters` deploys both at these CREATE2 addresses and
-writes them to `deployments/43114.json`; this note then becomes the table. Any EOA can run `04`: the address does
-not depend on the sender. Registration, with USDt, USAT, the Chainlink AVAX/USD feed and classification for native AVAX
-(pre-registered by `initialize()` with no feed), and the instances in `nav-config/meta-balance-adapters/43114.json`
-(the Aave V3 data provider and the V4 Main and Forex spokes), is a Security Council `scheduleBatch` through the NAV
-timelock, which can only execute once both are deployed.
+| Adapter | Address |
+| --- | --- |
+| AaveV3InstancesMeta ★ † | `0xa1b3c695A768A6Ce571fF699F463224CB32260C1` |
+| AaveV4SpokesMeta ★ † | `0xAd5b905ad5BB13909aE658a1910bC4cdFcD81dE3` |
+| MerklRewards ☆ † | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` |
 
-`MerklRewards` ☆ `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` is pending too, at the same address as on the seven
-chains above. Unlike the Aave adapters its address depends on `DEPLOYER_EOA` (the constructor admin), so `04` must run
-with `DEPLOYER_EOA=0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72`. That EOA holds its `DEFAULT_ADMIN_ROLE` until it
-grants `SUBMITTER_ROLE` to the keeper and hands the admin to the security-council Safe (`grantRole`, then
-`renounceRole`), as on mainnet. The same timelock batch registers it with `addBalanceAdapters` and registers Merkl's
-"Tether America USD (wrapped)" `0x2CD993C00326778fE7613c76917cb623FE58533C` (`USAT_MerklWrapped`, priced like
-USAT), the token the Avalanche Merkl campaigns pay in, which the adapter would otherwise skip.
+Deployed 2026-12-18 by `04_DeployBalanceAdapters` from the deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72`
+(txs `0xc68055a9e55e12fcc936809f048506596137fe96cee3c40fa36dc3b9aca5e5e8`,
+`0x07b4a7a2a412f586ea5cb910628193016ef088b9970c452b5d2c4581b4052bc3`,
+`0x08f7d2723a19e7f495d4dc791149618928b3a0b75f789dd7ac280eb1213f01fd`); the runtime code of each is identical to chain 1.
+**None is registered on the NAV yet.** Registration, with USDt, USAT, the Chainlink AVAX/USD feed and classification for
+native AVAX (pre-registered by `initialize()` with no feed), the instances in `nav-config/meta-balance-adapters/43114.json`
+(the Aave V3 data provider and the V4 Main and Forex spokes) and Merkl's "Tether America USD (wrapped)"
+`0x2CD993C00326778fE7613c76917cb623FE58533C` (`USAT_MerklWrapped`, priced like USAT, the token the Avalanche Merkl
+campaigns pay in), is a Security Council `scheduleBatch` through the NAV timelock.
+
+`MerklRewards` admin: the deployer granted `DEFAULT_ADMIN_ROLE` to the security-council Safe
+`0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537` (tx `0x0824734440fc6154b5dbb4a50944fd25941549b711682cf774976779c918b553`)
+and renounced its own (tx `0x303dc7efdd328482c8a1464ecbd65de58ae9ebc7ba4c3239a5afeb55d4e5e435`). No `SUBMITTER_ROLE`
+holder yet; the Security Council grants it directly (no timelock).
 
 ## Assisted-adapter assistants (per chain, plain CREATE)
 

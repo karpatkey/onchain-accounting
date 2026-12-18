@@ -1042,6 +1042,7 @@ schemas are in the next section and in the per-adapter table above.)
 | `yo-vaults` | `YO_VAULTS` | `YoVaultsMetaBalanceAdapter` — YO Protocol vaults (`YoVault`): held shares + pending escrowed redeem |
 | `origin-arms` | `ORIGIN_ARMS` | `OriginARMsMetaBalanceAdapter`: Origin ARM LP shares (held leg only) |
 | `yield-basis-markets` | `YIELD_BASIS_MARKETS` | `YieldBasisMarketsMetaBalanceAdapter`: Yield Basis LTs: wallet + gauge-staked legs |
+| `flex-troves` | `FLEX_TROVES` | `FlexTroveManagersMetaBalanceAdapter`: Flex troves (owner-index 0..31): collateral + debt-after-interest legs per trove |
 | `gearbox-v3-markets` | `GEARBOX_V3_MARKETS` | `GearboxV3MarketsMetaBalanceAdapter` — Gearbox V3 passive-pool deposit |
 | `gearbox-v3-credit-accounts` | `GEARBOX_V3_CREDIT_ACCOUNTS` | `GearboxV3CreditAccountsMetaBalanceAdapter` — Gearbox V3 credit-account collateral/debt |
 | `compound-v3-comets` | `COMPOUND_V3_COMETS` | `CompoundV3CometsMetaBalanceAdapter` — Compound V3 Comet base/collateral/rewards |
@@ -1098,6 +1099,7 @@ rather than overloading an existing one.
 | `yo-vaults` | `(address vault)` — static; up to two legs (held `isLocked=false` + pending `isLocked=true`) sharing it |
 | `origin-arms` | `(address arm)`: static; one held leg |
 | `yield-basis-markets` | `(address lt)`: static; up to two legs (wallet `Supplied` + gauge `Staking`) sharing it, told apart by `positionKind` |
+| `flex-troves` | `(address troveManager)`: static; two legs per owned trove (`Collateral` + `Borrowed`), troves told apart by `positionInstanceId = bytes32(troveId)` |
 | `gearbox-v3-markets` | `(address market)` |
 | `gearbox-v3-credit-accounts` | `(address creditAccount)` |
 | `compound-v3-comets` | `(address comet)` |
@@ -1266,6 +1268,7 @@ decodes use `AbiCoder.defaultAbiCoder()` from ethers.js. Protocol ID constants c
 | `YoVaultsMeta` | `yo-vaults` | `Supplied` (held, unlocked) + `Supplied` (pending redeem, `isLocked`) |
 | `OriginARMsMeta` | `origin-arms` | `Supplied` (held, unlocked) |
 | `YieldBasisMarketsMeta` | `yield-basis-markets` | `Supplied` (wallet) + `Staking` (gauge) |
+| `FlexTroveManagersMeta` | `flex-troves` | `Collateral` + `Borrowed` (per trove) |
 | `GearboxV3MarketsMeta` | `gearbox-v3-markets` | `Supplied` |
 | `FluidFTokensMeta` | `fluid-ftokens` | `Supplied` |
 | `FluidVaultsMeta` | `fluid-vaults` | `Collateral`, `Borrowed` |
@@ -1678,6 +1681,7 @@ the same on every chain. Default `positionId` = base `_instancePositionId` (inst
 | `YoVaultsMetaBalanceAdapter` | `yo-vaults` | `"YO"` | `["Vault", <vault.name()>]` (derived) | `abi.encode(address vault)` | `Supplied` ×2 (held + pending, told apart by `isLocked`) | `["YO","Vault","yoUSD Edge"]` |
 | `OriginARMsMetaBalanceAdapter` | `origin-arms` | `"Origin"` | `["ARM", <arm.symbol()>]` (derived) | `abi.encode(address arm)` | `Supplied` (held) | `["Origin","ARM","ARM-WETH"]` |
 | `YieldBasisMarketsMetaBalanceAdapter` | `yield-basis-markets` | `"Yield Basis"` | `["Market", <lt.symbol()>]` (derived) | `abi.encode(address lt)` | `Supplied` (wallet) + `Staking` (gauge) | `["Yield Basis","Market","yb-WETH"]` |
+| `FlexTroveManagersMetaBalanceAdapter` | `flex-troves` | `"Flex"` | `["Market", "<collateral>/<borrow>"]` (derived) | `abi.encode(address troveManager)` | `Collateral` / `Borrowed` (per trove) | `["Flex","Market","wstETH/WETH"]` |
 | `FluidFTokensMetaBalanceAdapter` | `fluid-ftokens` | `"Fluid"` | `["Lending", <fToken.symbol()>]` (derived) | `abi.encode(address fToken)` | Supplied | `["Fluid","Lending","fUSDC"]` |
 | `FluidVaultsMetaBalanceAdapter` | `fluid-vaults` | `"Fluid"` | `["Vault", "<collateral>/<debt> #<vaultId>"]` (derived) | `abi.encode(address vault)` | Collateral / Borrowed | `["Fluid","Vault","wstETH/USDC #4"]` |
 | `GearboxV3MarketsMetaBalanceAdapter` | `gearbox-v3-markets` | `"Gearbox"` | `["Market", <market.name()>]` (derived) | `abi.encode(address market)` | Supplied | `["Gearbox","Market","dDAI"]` |

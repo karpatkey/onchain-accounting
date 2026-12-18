@@ -42,6 +42,8 @@ Identity is the tuple `(chainId, protocolSubId, positionId, balanceAsset.asset, 
 | YoVaultsMeta | `yo-vaults` | `abi.encode(address vault)` (static) | held shares (`previewRedeem`, `isLocked=false`) + pending escrowed redeem (`min(net reservation, previewRedeem)`, `isLocked=true`) | `Supplied` | false | `vault.asset()` |
 | OriginARMsMeta | `origin-arms` | `abi.encode(address arm)` (static) | held shares (`previewRedeem == convertToAssets`, `isLocked=false`); escrowed redeem shares are not held, so not reported here | `Supplied` | false | `arm.asset()` (liquidity asset) |
 | YieldBasisMarketsMeta | `yield-basis-markets` | `abi.encode(address lt)` (static) | wallet LT (`Supplied`) + gauge-staked LT (`Staking`, gauge `previewRedeem` to LT), both at the LT's `pricePerShare` | `Supplied` / `Staking` | false | `lt.ASSET_TOKEN()` |
+| FlexTroveManagersMeta | `flex-troves` | `abi.encode(address troveManager)` (static; `positionInstanceId = bytes32(troveId)`) | trove collateral (`troves(id).collateral`) per trove the account opened at owner-index 0..31 and still owns (ACTIVE or ZOMBIE) | `Collateral` | false | `tm.collateral_token()` |
+| | | | trove debt incl. accrued interest (`get_trove_debt_after_interest(id)`) | `Borrowed` | true | `tm.borrow_token()` |
 | Cap | `cap` | `abi.encode(address cUSD)` | held cUSD (Stablecoin) | `Supplied` | false | USDC |
 | | | `abi.encode(address stcUSD)` | staked stcUSD (Savings) | `Staking` | false | USDC |
 | AaveV3SafetyModule | `aave-v3-safety-module` | `abi.encode(address stakeToken)` | locked staked principal (active stake + cooling/expired cooldown) — `isLocked=true` | `Staking` | false | staked token (AAVE/GHO/ABPT…) |

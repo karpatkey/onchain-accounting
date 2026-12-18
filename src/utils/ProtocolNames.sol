@@ -115,6 +115,8 @@ library ProtocolNames {
     string internal constant ORIGIN = "Origin";
     /// @dev `ProtocolIds.YIELD_BASIS`: the Yield Basis markets meta-adapter.
     string internal constant YIELD_BASIS = "Yield Basis";
+    /// @dev `ProtocolIds.FLEX`: the Flex trove-managers meta-adapter.
+    string internal constant FLEX = "Flex";
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
     // Other
@@ -182,6 +184,7 @@ library ProtocolNames {
         if (protocolId == ProtocolIds.YO) return YO;
         if (protocolId == ProtocolIds.ORIGIN) return ORIGIN;
         if (protocolId == ProtocolIds.YIELD_BASIS) return YIELD_BASIS;
+        if (protocolId == ProtocolIds.FLEX) return FLEX;
 
         // Wallet-held yield-bearing token protocols. A MISSING branch here is not cosmetic: `forProtocolId`
         // reverts UnknownProtocolId, so a new adapter whose PROTOCOL ID is absent would have no display name.

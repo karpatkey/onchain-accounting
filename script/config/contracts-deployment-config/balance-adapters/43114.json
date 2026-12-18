@@ -1,7 +1,7 @@
 {
   "MerklRewards": {
     "enabled": true,
-    "$comment": "Merkl rewards adapter (attested family, ADR 0022), as on 1, 10, 56, 100, 137, 8453 and 42161. The Distributor is at the same address on Avalanche (getMerkleRoot non-zero, read on-chain 2026-12-16), so with DEPLOYER_EOA=0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72 04 lands it at the fleet-wide 0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF. The admin starts as that EOA and is handed to the securityCouncil with grantRole then renounceRole, never by changing DEPLOYER_EOA (that would move the address).",
+    "$comment": "Merkl rewards adapter (attested family, ADR 0022), as on 1, 10, 56, 100, 137, 8453 and 42161. The Distributor is at the same address on Avalanche (getMerkleRoot non-zero, read on-chain 2026-12-16), so with DEPLOYER_EOA=0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72 04 lands it at the fleet-wide 0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF. The admin starts as that EOA and is handed to the securityCouncil with grantRole then renounceRole, never by changing DEPLOYER_EOA (that would move the address). Deployed 2026-12-18 at this address; admin handed to the securityCouncil (grantRole, then the deployer's renounceRole); not registered on the NAV until the Security Council timelock batch executes.",
     "constructor": {
       "distributor": "0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae"
     }

@@ -47,11 +47,19 @@ interface ICctpBridgeAdapter is IBridgeAdapter {
     /// @notice Thrown when bridge data is invalid
     error InvalidBridgeData();
 
+    /// @notice Thrown when the CCTP message header recipient is not the local TokenMessengerV2
+    error InvalidMessageRecipient();
+
     /// @notice Thrown when the CCTP message body's mintRecipient is not this adapter
     error InvalidMintRecipient();
 
-    /// @notice Thrown when the CCTP message body's burnToken does not match the invoice asset
-    error BurnTokenMismatch();
+    /// @notice Thrown when the CCTP message body's messageSender is not the trusted sibling adapter of the
+    ///         invoice's source chain (or none is configured)
+    error UntrustedMessageSender();
+
+    /// @notice Thrown when the completion did not mint exactly the invoice amount of the invoice's asset to this
+    ///         adapter (CCTP mints the local token mapped from the source burnToken)
+    error MintedAmountMismatch(uint256 expected, uint256 minted);
 
     /// @notice Thrown when the CCTP message body's amount does not match the invoice amount
     error AmountMismatch();

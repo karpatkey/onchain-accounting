@@ -31,8 +31,11 @@ import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.so
 ///          balance. Fees the vault already collected sit in the idle balance and cannot be told apart from
 ///          principal, so they are counted here.
 ///        - `Fees`: its share of both NFTs' uncollected fees (recorded plus accrued since the last touch).
-///      Every term rounds down, and `floor(idle) + floor(fees) <= floor(idle + fees)`, so the two legs together never
-///      exceed what the redeem pays at the same price. The vault charges no management or performance fee.
+///      Every term rounds down, and `floor(idle) + floor(fees) <= floor(idle + fees)`, so per token the two legs come
+///      to at most the payout `redeem` computes at the same price, and at most 1 wei under it. The vault charges no
+///      management or performance fee.
+///      pinned: test/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.t.sol::test_legsNeverExceedRedeemPayout
+///      pinned: test/balances/MetaBalanceAdapters/fork/UniswapV3PositionVaultsMetaBalanceAdapter.fork.t.sol::test_fork_liveHolder_legsMatchTheRedeemPayout
 ///
 ///      **Legs are `isLocked` when the account is not an investor** (ADR 0016: locked = not withdrawable). The vault
 ///      refuses both `redeem` and transfers out for an account without INVESTOR, which is where a holder lands when
@@ -40,7 +43,7 @@ import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.so
 ///
 ///      **The vault is UUPS-upgradeable, so its answers are checked against Uniswap's own state.** The pool must be
 ///      the factory's pool for its `(token0, token1, fee)`, each NFT must be owned by the vault on the pinned
-///      position manager and be in that pool, the two NFT ids must differ, and the account's shares cannot exceed
+///      position manager and be in that pool, the two NFT ids must differ, and the account's shares must not exceed
 ///      the supply. A failed check reverts the instance, which the base's per-instance isolation records as no
 ///      legs. Prices, ticks, liquidity, fees and idle balances therefore come from the canonical pool, position
 ///      manager and tokens. The vault still answers `balanceOf` and `totalSupply`, so a vault upgraded to lie can

@@ -62,9 +62,13 @@ contract CcipBridgeAdapterV2ForkTest is TestEnvConfigurator {
         selectors[0] = ETHEREUM_SELECTOR;
         selectors[1] = ARBITRUM_SELECTOR;
         selectors[2] = BASE_SELECTOR;
-        // 0 here so the fixtures exercise the immediate-release path; the deployment itself passes non-zero delays
-        // equal to Stargate's per-source delays (CCIP_FINALITY.md).
+        // 1s here so the fixtures exercise the release path right after the delay; the deployment itself passes
+        // non-zero delays equal to Stargate's per-source delays (CCIP_FINALITY.md). Zero is refused by the
+        // constructor (the same R7 floor Stargate enforces), so a tiny positive delay stands in for "final".
         uint64[] memory delays = new uint64[](3);
+        delays[0] = 1;
+        delays[1] = 1;
+        delays[2] = 1;
 
         sourceEscrow = new BridgeEscrowV2(fund, governance, HOUR);
         sourceAdapter = new CcipBridgeAdapterV2(address(sourceEscrow), CCIP_ROUTER_MAINNET, chains, selectors, delays);
@@ -119,6 +123,7 @@ contract CcipBridgeAdapterV2ForkTest is TestEnvConfigurator {
         // ---- destination leg, simulated on the same fork ----
         vm.chainId(ARBITRUM_CHAIN_ID);
         deal(MAINNET_USDC, address(destinationAdapter), AMOUNT); // CCIP delivered to the receiver before ccipReceive
+        vm.warp(uint256(InvoiceV2Lib.decode(payload).dispatchedAt) + 1); // the setUp's 1s delay has just elapsed
         uint256 gasBefore = gasleft();
         vm.prank(CCIP_ROUTER_MAINNET);
         destinationAdapter.ccipReceive(_inboundMessage(payload, AMOUNT));
@@ -126,7 +131,7 @@ contract CcipBridgeAdapterV2ForkTest is TestEnvConfigurator {
         // the measured delivery must fit the gas limit the message requests; the fork measurement feeds the
         // constant's margin (CCIP_FINALITY.md)
         assertTrue(deliveryGas <= destinationAdapter.CCIP_DELIVERY_GAS_LIMIT(), "delivery gas within the limit");
-        emit log_named_uint("ccipReceive delivery gas (fork, immediate release)", deliveryGas);
+        emit log_named_uint("ccipReceive delivery gas (fork, release after the delay)", deliveryGas);
 
         assertEq(IERC20(MAINNET_USDC).balanceOf(fund), AMOUNT, "fund received the bridged USDC");
         assertEq(IERC20(MAINNET_USDC).balanceOf(address(destinationAdapter)), 0);

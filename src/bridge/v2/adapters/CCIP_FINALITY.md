@@ -52,7 +52,8 @@ against the challenge window is handled at confirmation (spec §6), not by this 
   listed by the mainnet Router `getOffRamps()`, 2026-12-17), not the CCIP 1.6 contracts vendored here.
 - In CCIP 2.0 the finality knobs (token pool, CCV, executor and receiver `allowedFinalityConfig`) are on-chain and
   default to full finality (source 1); FTF requires every participant to opt in. They were **not read** per lane;
-  the non-zero delays above make the adapter independent of them. Reading them is required before ever passing 0.
+  the non-zero delays above make the adapter independent of them, and the constructor now rejects a zero delay
+  outright (the same `ZeroFinalityDelay` floor the Stargate adapter enforces), so 0 can no longer be passed at all.
 - Per source 1, the OffRamp treats a receiver that does not declare a finality config (a legacy
   `IAny2EVMMessageReceiver`, as this adapter is) as accepting full finality only.
 - For USDC, Chainlink states finality is governed by the CCTP verifier's thresholds.

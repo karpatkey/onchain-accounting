@@ -52,6 +52,7 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
     error ConfigLengthMismatch(uint256 chainIds, uint256 selectors, uint256 finalityDelays);
     error ZeroChainId();
     error ZeroSelector();
+    error ZeroFinalityDelay(uint64 chainId);
     error UnsupportedChainSelector(uint64 selector);
     error DuplicateChainId(uint64 chainId);
     error DuplicateChainSelector(uint64 selector);
@@ -97,6 +98,10 @@ contract CcipBridgeAdapterV2 is BridgeAdapterV2, IAny2EVMMessageReceiver {
             if (chainIds_[i] != block.chainid && !router.isChainSupported(selectors_[i])) {
                 revert UnsupportedChainSelector(selectors_[i]);
             }
+            // The same R7 floor the Stargate constructor enforces: a zero delay would release every inbound
+            // delivery the moment it arrives (the base parks until `dispatchedAt + delay`), and the map has no
+            // setter — an immutable adapter can never be repaired, so the deployment itself must refuse it.
+            if (finalityDelays_[i] == 0) revert ZeroFinalityDelay(chainIds_[i]);
             chainIdToSelector[chainIds_[i]] = selectors_[i];
             selectorToChainId[selectors_[i]] = chainIds_[i];
             _setFinalityDelay(chainIds_[i], finalityDelays_[i]);

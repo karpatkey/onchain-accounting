@@ -116,7 +116,7 @@ contract CcipBridgeAdapterV2Test is Test {
         vm.chainId(SOURCE_CHAIN_ID);
         source = new BridgeEscrowV2(address(this), address(this), HOUR);
         sourceAdapter =
-            new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), _selectors(), _delays(0));
+            new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), _selectors(), _delays(1));
         source.registerAdapter(ADAPTER_ID, address(sourceAdapter));
         source.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, ASSET, address(usdc));
         source.registerRoute(SOURCE_CHAIN_ID, OTHER_CHAIN_ID, ADAPTER_ID, ASSET, address(usdc));
@@ -128,7 +128,7 @@ contract CcipBridgeAdapterV2Test is Test {
         vm.chainId(DESTINATION_CHAIN_ID);
         destination = new BridgeEscrowV2(address(this), address(this), HOUR);
         destinationAdapter = new CcipBridgeAdapterV2(
-            address(destination), address(destinationRouter), _chains(), _selectors(), _delays(0)
+            address(destination), address(destinationRouter), _chains(), _selectors(), _delays(1)
         );
         destination.registerAdapter(ADAPTER_ID, address(destinationAdapter));
         destination.registerRoute(SOURCE_CHAIN_ID, DESTINATION_CHAIN_ID, ADAPTER_ID, ASSET, address(usdc));
@@ -160,13 +160,13 @@ contract CcipBridgeAdapterV2Test is Test {
     function test_constructorRejectsZeroRouter() public {
         vm.chainId(SOURCE_CHAIN_ID);
         vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroRouter.selector);
-        new CcipBridgeAdapterV2(address(source), address(0), _chains(), _selectors(), _delays(0));
+        new CcipBridgeAdapterV2(address(source), address(0), _chains(), _selectors(), _delays(1));
     }
 
     function test_constructorRejectsRouterWithoutCode() public {
         vm.chainId(SOURCE_CHAIN_ID);
         vm.expectPartialRevert(CcipBridgeAdapterV2.RouterNotContract.selector);
-        new CcipBridgeAdapterV2(address(source), OUTSIDER, _chains(), _selectors(), _delays(0));
+        new CcipBridgeAdapterV2(address(source), OUTSIDER, _chains(), _selectors(), _delays(1));
     }
 
     function test_constructorRejectsConfigLengthMismatch() public {
@@ -181,7 +181,7 @@ contract CcipBridgeAdapterV2Test is Test {
         uint64[] memory chains = _chains();
         chains[0] = 0;
         vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroChainId.selector);
-        new CcipBridgeAdapterV2(address(source), address(sourceRouter), chains, _selectors(), _delays(0));
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), chains, _selectors(), _delays(1));
     }
 
     function test_constructorRejectsZeroSelector() public {
@@ -189,7 +189,7 @@ contract CcipBridgeAdapterV2Test is Test {
         uint64[] memory selectors = _selectors();
         selectors[0] = 0;
         vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroSelector.selector);
-        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), selectors, _delays(0));
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), selectors, _delays(1));
     }
 
     function test_constructorRejectsDuplicateChainId() public {
@@ -197,7 +197,7 @@ contract CcipBridgeAdapterV2Test is Test {
         uint64[] memory chains = _chains();
         chains[1] = SOURCE_CHAIN_ID;
         vm.expectPartialRevert(CcipBridgeAdapterV2.DuplicateChainId.selector);
-        new CcipBridgeAdapterV2(address(source), address(sourceRouter), chains, _selectors(), _delays(0));
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), chains, _selectors(), _delays(1));
     }
 
     function test_constructorRejectsDuplicateChainSelector() public {
@@ -205,7 +205,7 @@ contract CcipBridgeAdapterV2Test is Test {
         uint64[] memory selectors = _selectors();
         selectors[1] = SOURCE_SELECTOR;
         vm.expectPartialRevert(CcipBridgeAdapterV2.DuplicateChainSelector.selector);
-        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), selectors, _delays(0));
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), selectors, _delays(1));
     }
 
     /// A selector the router has no onRamp for would strand every outbound transfer on `UnsupportedDestinationChain`.
@@ -218,6 +218,8 @@ contract CcipBridgeAdapterV2Test is Test {
         selectors[0] = SOURCE_SELECTOR;
         selectors[1] = DESTINATION_SELECTOR;
         uint64[] memory delays = new uint64[](2);
+        delays[0] = 1;
+        delays[1] = 1;
         MockCcipRouter emptyRouter = new MockCcipRouter();
 
         vm.expectPartialRevert(CcipBridgeAdapterV2.UnsupportedChainSelector.selector);
@@ -228,7 +230,15 @@ contract CcipBridgeAdapterV2Test is Test {
         CcipBridgeAdapterV2 adapter =
             new CcipBridgeAdapterV2(address(source), address(emptyRouter), chains, selectors, delays);
         assertEq(adapter.chainIdToSelector(DESTINATION_CHAIN_ID), DESTINATION_SELECTOR);
-        assertEq(adapter.finalityDelayOf(SOURCE_CHAIN_ID), 0);
+        assertEq(adapter.finalityDelayOf(SOURCE_CHAIN_ID), 1);
+    }
+
+    /// The same R7 floor the Stargate constructor enforces: a zero delay would release every inbound delivery
+    /// the moment it arrives, and the immutable map could never be repaired afterwards.
+    function test_constructorRejectsZeroFinalityDelay() public {
+        vm.chainId(SOURCE_CHAIN_ID);
+        vm.expectPartialRevert(CcipBridgeAdapterV2.ZeroFinalityDelay.selector);
+        new CcipBridgeAdapterV2(address(source), address(sourceRouter), _chains(), _selectors(), _delays(0));
     }
 
     //
@@ -494,16 +504,18 @@ contract CcipBridgeAdapterV2Test is Test {
     }
 
     //
-    // Delivery: immediate (finalityDelay 0) and parked (finalityDelay > 0)
+    // Delivery: immediate (after the finality delay elapsed) and parked (before it)
     //
 
-    function test_ccipReceiveWithZeroDelayReleasesThroughTheDestinationEscrow() public {
+    function test_ccipReceiveOnceTheDelayElapsedReleasesThroughTheDestinationEscrow() public {
         uint256 amount = 2000e6;
         bytes memory payload = _dispatchPayload(amount, 6);
+        uint64 releasableAt = InvoiceV2Lib.decode(payload).dispatchedAt + 1; // setUp sets a 1s delay for SOURCE
         vm.chainId(DESTINATION_CHAIN_ID);
         usdc.mint(address(destinationAdapter), amount); // CCIP delivered before calling ccipReceive
         uint256 fundBefore = usdc.balanceOf(address(this));
 
+        vm.warp(releasableAt); // the release path: the delay has just elapsed
         vm.prank(address(destinationRouter));
         destinationAdapter.ccipReceive(_releaseMessage(payload, amount));
 
@@ -522,9 +534,11 @@ contract CcipBridgeAdapterV2Test is Test {
     function test_ccipReceiveReplayReverts() public {
         uint256 amount = 2000e6;
         bytes memory payload = _dispatchPayload(amount, 6);
+        uint64 releasableAt = InvoiceV2Lib.decode(payload).dispatchedAt + 1; // setUp sets a 1s delay for SOURCE
         vm.chainId(DESTINATION_CHAIN_ID);
         usdc.mint(address(destinationAdapter), amount);
 
+        vm.warp(releasableAt);
         vm.prank(address(destinationRouter));
         destinationAdapter.ccipReceive(_releaseMessage(payload, amount));
 
@@ -599,7 +613,7 @@ contract CcipBridgeAdapterV2Test is Test {
                     address(this),
                     _chains(),
                     _selectors(),
-                    _delays(0)
+                    _delays(1)
                 )
             );
         assertFalse(ok, "initialize must not exist");
@@ -608,7 +622,7 @@ contract CcipBridgeAdapterV2Test is Test {
         assertEq(address(sourceAdapter.router()), address(sourceRouter));
         assertEq(sourceAdapter.chainIdToSelector(SOURCE_CHAIN_ID), SOURCE_SELECTOR);
         assertEq(sourceAdapter.selectorToChainId(SOURCE_SELECTOR), SOURCE_CHAIN_ID);
-        assertEq(sourceAdapter.finalityDelayOf(SOURCE_CHAIN_ID), 0);
+        assertEq(sourceAdapter.finalityDelayOf(SOURCE_CHAIN_ID), 1);
         assertEq(usdc.allowance(address(sourceAdapter), address(sourceRouter)), 0);
     }
 
@@ -639,8 +653,8 @@ contract CcipBridgeAdapterV2Test is Test {
     function _delays(uint64 sourceDelay) internal pure returns (uint64[] memory delays) {
         delays = new uint64[](3);
         delays[0] = sourceDelay; // per SOURCE_CHAIN_ID
-        delays[1] = 0;
-        delays[2] = 0;
+        delays[1] = 1;
+        delays[2] = 1;
     }
 
     /// @dev Dispatches through the real source escrow (fee 0) and returns the authenticated payload, rebuilt from

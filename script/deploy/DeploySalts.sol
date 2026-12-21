@@ -222,7 +222,7 @@ library DeploySalts {
     //
     // Bridge v2 (spec §9 / plan task 7): one escrow + adapter set per fund per chain
     //
-    // 06_DeployBridgeV2 deploys each v2 contract through the canonical CREATE2 deployer with
+    // 12_DeployBridgeV2 deploys each v2 contract through the canonical CREATE2 deployer with
     //   salt = keccak256(abi.encode(name, version, fund, block.chainid))
     // — the FUND is part of the preimage, so two funds never share an address (per-fund topology, spec §2
     // decision 10), and the CHAIN is part of it so one fund's legs are distinct contracts even when rehearsed

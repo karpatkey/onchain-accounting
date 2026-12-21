@@ -8,13 +8,17 @@ every protocol constant. Every command below runs from the repo root with the fu
 Who does what, in one line: **the deployer EOA deploys** (permissionless, `--broadcast`); **the fund's governance
 Safe signs and executes every wiring batch** (the escrow and adapters are constructor-immutable, so there is no
 handover step). Governance must be the FINAL governance (the fund's Safe or timelock) in the fund config.
+`WireBridgeV2` output is Safe-only — it refuses to generate batches for any governance that does not answer a
+Safe's `getThreshold()`: a timelock cannot sign a Safe batch, and its executor's direct calls would be refused by
+`onlyGovernance` (which checks the timelock itself, not the Safe). A timelock governance must schedule the wiring
+calls through its own proposal flow instead.
 
 ## Step 1 — Deploy per chain
 
 ```sh
-BRIDGE_V2_FUND=<fund> forge script script/deploy/06_DeployBridgeV2.s.sol \
+BRIDGE_V2_FUND=<fund> forge script script/deploy/12_DeployBridgeV2.s.sol \
   --rpc-url <chain rpc> --broadcast --account <deployer account>
-PERSIST_DEPLOYMENTS=1 BRIDGE_V2_FUND=<fund> forge script script/deploy/06_DeployBridgeV2.s.sol \
+PERSIST_DEPLOYMENTS=1 BRIDGE_V2_FUND=<fund> forge script script/deploy/12_DeployBridgeV2.s.sol \
   --rpc-url <chain rpc> --broadcast --account <deployer account>   # the run that WRITES the deployment record
 ```
 
@@ -25,10 +29,16 @@ PERSIST_DEPLOYMENTS=1 BRIDGE_V2_FUND=<fund> forge script script/deploy/06_Deploy
 - Asserts, for every contract, that the deployed address equals the prediction and that the live bindings match
   the config: `escrow.fund()/governance()/epochLength()`, and each adapter's `adapterId()/escrow()/fund()/
   governance()`.
-- **Idempotent**: re-running with the same config deploys nothing and re-asserts. A config change (router,
-  selectors, delays, pools, governance, fund or epochLength) is NOT caught — it feeds the initcode, so every
-  predicted address MOVES and the run deploys a NEW set; the old set is orphaned and the new one must be wired
-  from scratch (the write-once escrow/adapter registrations start empty on the new contracts).
+- **Idempotent**: re-running with the same config deploys nothing and re-asserts. A config change feeds the
+  initcode, so the affected predicted addresses MOVE and the run deploys a NEW set — which set moves depends on
+  what changed: a `fund`/`governance`/`epochLength` change also moves the ESCROW (its constructor arguments), while
+  a router, selector, delay, pool or adapter-code change moves ONLY the adapters. The adapters always bind to the
+  escrow from the same run, and the escrow's `registerAdapter` is write-once per id — so adapters deployed after an
+  adapter-config change could never be registered on the still-standing escrow. The deploy script refuses that
+  state before spending the gas (it checks each adapter id's write-once slot against the freshly predicted
+  address); to actually change an adapter's configuration, bump `DeploySalts.BRIDGE_V2_ESCROW` and re-run the
+  deploy on EVERY chain, so the fund gets a fresh escrow set whose registrations start empty (the old set is
+  orphaned).
 - Writes `script/config/deployments/bridge-v2/<fund>/<chainId>.json` only with `PERSIST_DEPLOYMENTS=1` (repo
   convention, one record per fund so several funds can share a chain; the directory is created, so a fresh
   checkout needs no setup); the wiring script reads that record.

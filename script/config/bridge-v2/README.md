@@ -1,7 +1,7 @@
 # Bridge v2 configuration (`script/config/bridge-v2/`)
 
 Per-chain protocol constants and per-fund topology for the bridge v2 deploy and wiring scripts
-(`script/deploy/06_DeployBridgeV2.s.sol`, `script/manage/WireBridgeV2.s.sol`). See
+(`script/deploy/12_DeployBridgeV2.s.sol`, `script/manage/WireBridgeV2.s.sol`). See
 `script/deploy/BRIDGE_V2_RUNBOOK.md` for the operator flow and `script/config/README.md` for the rest of the
 config layout.
 
@@ -9,7 +9,7 @@ config layout.
 
 | File | Read by | Contents |
 |---|---|---|
-| `<chainId>.json` | 06_DeployBridgeV2 (constructor arguments) | CCIP router + chain selector/finality-delay lanes, LayerZero endpoint, Stargate endpoint/eid/delay lanes and local token → pool map |
+| `<chainId>.json` | 12_DeployBridgeV2 (constructor arguments) | CCIP router + chain selector/finality-delay lanes, LayerZero endpoint, Stargate endpoint/eid/delay lanes and local token → pool map |
 | `funds/<name>.json` | both scripts | fund, governance, epochLength, enabled chains, routes as (srcChainId, dstChainId, adapter, asset, srcToken, dstToken) |
 | `script/config/deployments/bridge-v2/<fund>/<chainId>.json` | WireBridgeV2 | deployed escrow + adapter addresses for one fund on one chain, written by 06 with `PERSIST_DEPLOYMENTS=1` (one record per fund, so several funds can share a chain) |
 

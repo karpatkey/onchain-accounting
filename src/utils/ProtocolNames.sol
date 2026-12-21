@@ -92,6 +92,9 @@ library ProtocolNames {
     string internal constant PANCAKESWAP_V2 = "PancakeSwap V2";
     /// @dev `ProtocolIds.PANCAKESWAP_V3`.
     string internal constant PANCAKESWAP_V3 = "PancakeSwap V3";
+    /// @dev `ProtocolIds.KPK_AMM_VAULTS`: the UniswapV3PositionVault meta-adapter. Lowercase "kpk" is the brand's own
+    ///      styling.
+    string internal constant KPK_AMM_VAULTS = "kpk AMM Vaults";
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
     // Staking / LSTs / withdrawal queues
@@ -170,6 +173,7 @@ library ProtocolNames {
         if (protocolId == ProtocolIds.UNISWAP_V3) return UNISWAP_V3;
         if (protocolId == ProtocolIds.PANCAKESWAP_V2) return PANCAKESWAP_V2;
         if (protocolId == ProtocolIds.PANCAKESWAP_V3) return PANCAKESWAP_V3;
+        if (protocolId == ProtocolIds.KPK_AMM_VAULTS) return KPK_AMM_VAULTS;
 
         if (protocolId == ProtocolIds.STAKEWISE_V3) return STAKEWISE_V3;
         if (protocolId == ProtocolIds.POLYGON) return POLYGON;

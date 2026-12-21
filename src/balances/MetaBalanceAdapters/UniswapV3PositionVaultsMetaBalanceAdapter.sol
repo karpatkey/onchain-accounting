@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+pragma solidity ^0.8;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
+import {MetaBalanceAdapter} from "src/balances/MetaBalanceAdapter.sol";
+import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {AddressCheckLib} from "src/utils/AddressCheckLib.sol";
+import {PositionKind} from "src/utils/PositionKind.sol";
+import {ProtocolIds} from "src/utils/ProtocolIds.sol";
+import {
+    INonfungiblePositionManager,
+    IUniswapV3Pool,
+    UniswapV3PoolLib
+} from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolLib.sol";
+import {LiquidityAmounts} from "src/balances/MetaBalanceAdapters/uniswap/lib/LiquidityAmounts.sol";
+import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
+
+/// @title UniswapV3 Position Vaults Meta Balance Adapter
+/// @author KPK
+/// @notice One immutable adapter for kpk's `UniswapV3PositionVault` shares (karpatkey/amm-vaults). A vault is an
+///         ERC-20 share token over one Uniswap V3 pool: one main position NFT, at most one ranged-order NFT, and idle
+///         balances of the pool's two tokens. The instance coordinate is the vault (proxy) address; the vault set is
+///         governed on NAVCalculator. The NonfungiblePositionManager is the chain's, pinned in the constructor, and
+///         its factory is read once there.
+/// @dev **What is reported: what `redeem(balanceOf(account))` would pay now, at spot (ADR 0017).** Redeem collects
+///      both NFTs' fees into the idle balance, withdraws `floor(liquidity × shares / supply)` of each NFT's
+///      liquidity, and pays `floor(idle × shares / supply)` of each token. Per token, the account gets:
+///        - `Supplied`: its slice of each NFT's principal, from that floored liquidity, plus its share of the idle
+///          balance. Fees the vault already collected sit in the idle balance and cannot be told apart from
+///          principal, so they are counted here.
+///        - `Fees`: its share of both NFTs' uncollected fees (recorded plus accrued since the last touch).
+///      Every term rounds down, and `floor(idle) + floor(fees) <= floor(idle + fees)`, so the two legs together never
+///      exceed what the redeem pays at the same price. The vault charges no management or performance fee.
+///
+///      **Legs are `isLocked` when the account is not an investor** (ADR 0016: locked = not withdrawable). The vault
+///      refuses both `redeem` and transfers out for an account without INVESTOR, which is where a holder lands when
+///      the admin revokes its role or closes an open vault. The value is still reported: a re-grant releases it.
+///
+///      **The vault is UUPS-upgradeable, so its answers are checked against Uniswap's own state.** The pool must be
+///      the factory's pool for its `(token0, token1, fee)`, each NFT must be owned by the vault on the pinned
+///      position manager and be in that pool, the two NFT ids must differ, and the account's shares cannot exceed
+///      the supply. A failed check reverts the instance, which the base's per-instance isolation records as no
+///      legs. Prices, ticks, liquidity, fees and idle balances therefore come from the canonical pool, position
+///      manager and tokens. The vault still answers `balanceOf` and `totalSupply`, so a vault upgraded to lie can
+///      still report each account it is asked about as holding all of it.
+///
+///      **This adapter re-derives `redeem`'s payout rather than asking the vault for it**, so an upgrade that changes
+///      what `redeem` pays (an exit fee, a reserved balance, another slicing rule) is not detected and would be
+///      over-reported. Re-check the adapter against the new implementation whenever a configured vault emits
+///      `Upgraded`.
+///
+///      **Both pool tokens must be registered** or the instance reports nothing, as for Uniswap V3 pools: a share is
+///      a claim on both, and a half-priced share would understate it. `assetFilter` only picks which legs are emitted.
+///
+///      Licensing: links the GPL-2.0-or-later Uniswap math through `UniswapV3PoolLib`, so this adapter is
+///      GPL-2.0-or-later (docs/decisions/0008-uniswap-v3-math-libs-gpl-license.md).
+contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
+    /// @notice The vault's pool is not the factory's pool for the tokens and fee it reports.
+    error NonCanonicalPool(address vault, address pool);
+
+    /// @notice An NFT the vault names is not owned by it on the pinned position manager, is in another pool, or is
+    ///         named as both the position and the ranged order.
+    error UnverifiedVaultPosition(address vault, uint256 tokenId);
+
+    /// @notice The vault reports more shares for the account than its total supply.
+    error SharesExceedSupply(address vault, uint256 shares, uint256 supply);
+
+    /// @notice The Uniswap V3 NonfungiblePositionManager every configured vault must hold its NFTs on.
+    address public immutable POSITION_MANAGER;
+
+    /// @notice The Uniswap V3 factory behind `POSITION_MANAGER`, which a vault's pool must belong to.
+    address public immutable FACTORY;
+
+    /// @dev One instance read: the vault, its verified pool, the spot price, and the account's share.
+    struct VaultRead {
+        address vault;
+        address pool;
+        address token0;
+        address token1;
+        uint24 fee;
+        uint160 sqrtPriceX96;
+        int24 tick;
+        uint256 shares;
+        uint256 supply;
+    }
+
+    /// @param positionManager_ The chain's Uniswap V3 NonfungiblePositionManager. Must be a contract.
+    /// @param navCalculator_   The NAVCalculator contract for asset-registry access. Must be a contract.
+    constructor(address positionManager_, address navCalculator_) MetaBalanceAdapter(navCalculator_) {
+        AddressCheckLib.requireContract(positionManager_, "PositionManager");
+        address factory = INonfungiblePositionManager(positionManager_).factory();
+        AddressCheckLib.requireContract(factory, "Factory");
+        POSITION_MANAGER = positionManager_;
+        FACTORY = factory;
+    }
+
+    //
+    // Identity hooks
+    //
+
+    /// @inheritdoc MetaBalanceAdapter
+    function _protocolBrand() internal pure override returns (bytes32) {
+        return ProtocolIds.KPK;
+    }
+
+    /// @inheritdoc MetaBalanceAdapter
+    function _protocolId() internal pure override returns (bytes32) {
+        return ProtocolIds.KPK_AMM_VAULTS;
+    }
+
+    /// @inheritdoc MetaBalanceAdapter
+    function _protocolSubId() internal pure override returns (bytes32) {
+        return ProtocolIds.KPK_UNISWAP_V3_POSITION_VAULTS;
+    }
+
+    //
+    // Meta hooks
+    //
+
+    /// @inheritdoc MetaBalanceAdapter
+    /// @dev `instance` is the vault. Up to four legs under `abi.encode(vault)`: `Supplied` and `Fees` in token0 and
+    ///      token1, zeros dropped, all locked when the account is not an investor. The share balance is read first
+    ///      because most accounts hold none.
+    function _instancePositions(address account, bytes32 instance, address assetFilter)
+        internal
+        view
+        override
+        returns (INAVCalculator.PositionBalance[] memory positions)
+    {
+        VaultRead memory r;
+        r.vault = _toAddress(instance);
+        r.shares = IUniswapV3PositionVault(r.vault).balanceOf(account);
+        if (r.shares == 0) return positions;
+        r.supply = IUniswapV3PositionVault(r.vault).totalSupply();
+        // Load-bearing beyond the cap it states: it keeps every `liquidity × shares / supply` below at most the NFT's
+        // liquidity, which is what makes the uint128 cast in {_nftClaim} exact.
+        if (r.shares > r.supply) revert SharesExceedSupply(r.vault, r.shares, r.supply);
+
+        (r.pool, r.token0, r.token1, r.fee) = _canonicalPool(r.vault);
+        bool want0 = assetFilter == address(0) || assetFilter == r.token0;
+        bool want1 = assetFilter == address(0) || assetFilter == r.token1;
+        if (!want0 && !want1) return positions;
+        (INAVCalculator.Asset memory asset0, bool registered0) = _getAssetInfo(r.token0);
+        (INAVCalculator.Asset memory asset1, bool registered1) = _getAssetInfo(r.token1);
+        if (!registered0 || !registered1) return positions;
+
+        (r.sqrtPriceX96, r.tick,,,,,) = IUniswapV3Pool(r.pool).slot0();
+
+        uint256 positionTokenId = IUniswapV3PositionVault(r.vault).activeTokenId();
+        (uint256 orderTokenId,) = IUniswapV3PositionVault(r.vault).rangedOrderId();
+        if (orderTokenId != 0 && orderTokenId == positionTokenId) {
+            revert UnverifiedVaultPosition(r.vault, orderTokenId);
+        }
+
+        (uint256 supplied0, uint256 supplied1, uint256 owed0, uint256 owed1) = _nftClaim(r, positionTokenId);
+        (uint256 orderSupplied0, uint256 orderSupplied1, uint256 orderOwed0, uint256 orderOwed1) =
+            _nftClaim(r, orderTokenId);
+        supplied0 += orderSupplied0 + Math.mulDiv(IERC20(r.token0).balanceOf(r.vault), r.shares, r.supply);
+        supplied1 += orderSupplied1 + Math.mulDiv(IERC20(r.token1).balanceOf(r.vault), r.shares, r.supply);
+        uint256 fees0 = Math.mulDiv(owed0 + orderOwed0, r.shares, r.supply);
+        uint256 fees1 = Math.mulDiv(owed1 + orderOwed1, r.shares, r.supply);
+
+        bool locked = !IUniswapV3PositionVault(r.vault).isInvestor(account);
+        bytes memory positionId = _instancePositionId(instance);
+        INAVCalculator.PositionBalance[] memory legs = new INAVCalculator.PositionBalance[](4);
+        uint256 count;
+        if (want0 && supplied0 != 0) legs[count++] = _leg(asset0, supplied0, false, positionId, PositionKind.Supplied);
+        if (want1 && supplied1 != 0) legs[count++] = _leg(asset1, supplied1, false, positionId, PositionKind.Supplied);
+        if (want0 && fees0 != 0) legs[count++] = _leg(asset0, fees0, false, positionId, PositionKind.Fees);
+        if (want1 && fees1 != 0) legs[count++] = _leg(asset1, fees1, false, positionId, PositionKind.Fees);
+
+        positions = new INAVCalculator.PositionBalance[](count);
+        for (uint256 i; i < count; ++i) {
+            positions[i] = legs[i];
+            positions[i].isLocked = locked;
+        }
+    }
+
+    /// @inheritdoc MetaBalanceAdapter
+    /// @dev The verified pool's two tokens, so this agrees with what {_instancePositions} can emit.
+    function _instanceAssets(bytes32 instance) internal view override returns (address[] memory assets) {
+        (, address token0, address token1,) = _canonicalPool(_toAddress(instance));
+        assets = new address[](2);
+        assets[0] = token0;
+        assets[1] = token1;
+    }
+
+    //
+    // Display
+    //
+
+    /// @inheritdoc MetaBalanceAdapter
+    /// @dev `["Vault", <vault name>]`, e.g. `["Vault", "KPK WETH/USDG 0.01% Position Vault"]`; an unreadable name
+    ///      collapses to `["Vault"]`.
+    function positionLabels(bytes calldata pid) external view override returns (string[] memory) {
+        return _addressLabels(pid, "Vault", false);
+    }
+
+    //
+    // Internal reads
+    //
+
+    /// @dev The vault's pool and its `(token0, token1, fee)`, read from the pool itself and accepted only when the
+    ///      factory maps them back to the same pool. A contract imitating a pool's getters fails here, because the
+    ///      factory returns the real pool for those tokens and fee.
+    function _canonicalPool(address vault)
+        private
+        view
+        returns (address pool, address token0, address token1, uint24 fee)
+    {
+        pool = IUniswapV3PositionVault(vault).pool();
+        token0 = IUniswapV3Pool(pool).token0();
+        token1 = IUniswapV3Pool(pool).token1();
+        fee = IUniswapV3Pool(pool).fee();
+        if (IUniswapV3Factory(FACTORY).getPool(token0, token1, fee) != pool) revert NonCanonicalPool(vault, pool);
+    }
+
+    /// @dev The account's claim on one vault NFT, or zeros for `tokenId == 0`.
+    /// @return principal0 Token0 from the account's slice of the NFT's liquidity, floored as redeem floors it.
+    /// @return principal1 Token1 from that slice.
+    /// @return owed0      The NFT's WHOLE uncollected token0 fees; the caller takes the account's share of the sum
+    ///                    over both NFTs, as redeem does once it has collected them.
+    /// @return owed1      The same for token1.
+    function _nftClaim(VaultRead memory r, uint256 tokenId)
+        private
+        view
+        returns (uint256 principal0, uint256 principal1, uint256 owed0, uint256 owed1)
+    {
+        if (tokenId == 0) return (0, 0, 0, 0);
+        if (INonfungiblePositionManager(POSITION_MANAGER).ownerOf(tokenId) != r.vault) {
+            revert UnverifiedVaultPosition(r.vault, tokenId);
+        }
+        UniswapV3PoolLib.Position memory p = UniswapV3PoolLib.readPosition(POSITION_MANAGER, tokenId);
+        if (p.token0 != r.token0 || p.token1 != r.token1 || p.fee != r.fee) {
+            revert UnverifiedVaultPosition(r.vault, tokenId);
+        }
+
+        // Its first two returns, the whole NFT's principal, are not the holder's: the holder's liquidity is floored
+        // BEFORE it is valued, below.
+        (,, owed0, owed1) = UniswapV3PoolLib.positionAmounts(r.pool, p, r.sqrtPriceX96, r.tick);
+        uint128 slice = uint128(Math.mulDiv(p.liquidity, r.shares, r.supply));
+        if (slice == 0) return (0, 0, owed0, owed1);
+        (principal0, principal1) = LiquidityAmounts.getAmountsForLiquidity(
+            r.sqrtPriceX96, TickMath.getSqrtRatioAtTick(p.tickLower), TickMath.getSqrtRatioAtTick(p.tickUpper), slice
+        );
+    }
+}
+
+/// @notice The `UniswapV3PositionVault` reads this adapter makes (karpatkey/amm-vaults `IUniswapV3PositionVault`).
+interface IUniswapV3PositionVault {
+    function pool() external view returns (address);
+    function activeTokenId() external view returns (uint256);
+    function rangedOrderId() external view returns (uint256 tokenId, bool zeroForOne);
+    function totalSupply() external view returns (uint256);
+    function balanceOf(address account) external view returns (uint256);
+    function isInvestor(address account) external view returns (bool);
+}
+
+/// @notice The Uniswap V3 factory's pool lookup.
+interface IUniswapV3Factory {
+    function getPool(address tokenA, address tokenB, uint24 fee) external view returns (address pool);
+}

@@ -164,6 +164,9 @@ import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
 import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "../../src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
+import {
     UniswapV2PoolsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/uniswap/UniswapV2PoolsMetaBalanceAdapter.sol";
 import {
@@ -231,6 +234,7 @@ contract DeployBalanceAdapters is BaseDeployScript {
         _deployIfEnabled("YoVaultsMeta"); // Meta-adapter: YO vaults (YoVault); held + pending-redeem legs; instance set on NAV (ADR 0010)
         _deployIfEnabled("OriginARMsMeta"); // Meta-adapter: Origin ARM LP shares (held leg only); instance set on NAV (ADR 0010)
         _deployIfEnabled("YieldBasisMarketsMeta"); // Meta-adapter: Yield Basis LTs; wallet + gauge-staked legs at pricePerShare; instance set on NAV (ADR 0010)
+        _deployIfEnabled("UniswapV3PositionVaultsMeta"); // Meta-adapter: kpk UniswapV3PositionVault shares; Supplied + Fees per pool token at spot; instance set on NAV (ADR 0010)
 
         // --- Wallet-held yield tokens (ADR 0010 meta family; one adapter per protocol) ---
         // Each reports the RAW `balanceOf` of a token that is itself a registered, priced NAV asset, so the
@@ -634,6 +638,12 @@ contract DeployBalanceAdapters is BaseDeployScript {
         if (_equals(adapterName, "UniswapV3PoolsMeta")) {
             return _deployUniswapV3PoolsMeta(adapterName, navCalculator);
         }
+
+        // kpk UniswapV3PositionVault shares (NPM-pinned; vault set on NAV, ADR 0010)
+        if (_equals(adapterName, "UniswapV3PositionVaultsMeta")) {
+            return _deployUniswapV3PositionVaultsMeta(adapterName, navCalculator);
+        }
+
         if (_equals(adapterName, "PancakeSwapV3PoolsMeta")) {
             return _deployPancakeSwapV3PoolsMeta(adapterName, navCalculator);
         }
@@ -1240,6 +1250,25 @@ contract DeployBalanceAdapters is BaseDeployScript {
             abi.encode(positionManager, navCalculator),
             "UniswapV3PoolsMetaBalanceAdapter",
             DeploySalts.UNISWAP_V3_POOLS_META
+        );
+    }
+
+    /// @notice Deploys the kpk UniswapV3PositionVault meta-adapter (ADR 0010). Constructor takes (positionManager,
+    ///         navCalculator) and reads the NPM's factory; the vault set lives on NAVCalculator (nav-config instances).
+    ///         CREATE2, so the address is shared only where the NPM is.
+    function _deployUniswapV3PositionVaultsMeta(string memory adapterName, address navCalculator)
+        internal
+        returns (address)
+    {
+        address positionManager = vm.parseAddress(
+            ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "positionManager")
+        );
+
+        return _create2WithArgs(
+            type(UniswapV3PositionVaultsMetaBalanceAdapter).creationCode,
+            abi.encode(positionManager, navCalculator),
+            "UniswapV3PositionVaultsMetaBalanceAdapter",
+            DeploySalts.UNISWAP_V3_POSITION_VAULTS_META
         );
     }
 

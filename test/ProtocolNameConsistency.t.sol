@@ -143,6 +143,10 @@ import {
 import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
+import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
+import {MockPositionManager} from "test/balances/MetaBalanceAdapters/uniswap/UniswapV3Mocks.sol";
 import {BalancesHarness} from "test/balances/Balances.t.sol";
 
 /// @dev Minimal deployed-bytecode stub. Several adapter constructors assert `code.length > 0` on their pinned
@@ -248,7 +252,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @dev Number of concrete meta adapters. Pinned so adding one fails `test_metaAdapterCensus` until the
     ///      author also adds it to `test_everyMetaAdapterReportsItsProtocolName`.
-    uint256 internal constant META_ADAPTER_COUNT = 44;
+    uint256 internal constant META_ADAPTER_COUNT = 45;
 
     /// @dev Number of concrete plain + assisted adapters, i.e. the family whose name is a bytecode LITERAL rather
     ///      than derived. Pinned so adding one fails `test_hardcodedAdapterCensus` until the author also adds it to
@@ -501,6 +505,14 @@ contract ProtocolNameConsistencyTest is Test {
         );
         i += _expectName(
             new UniswapV3PoolsMetaBalanceAdapter(stub, n).protocolName(), ProtocolNames.UNISWAP_V3, "UniswapV3Pools"
+        );
+        // Its constructor reads `factory()` off the position manager and requires a contract there.
+        MockPositionManager vaultNpm = new MockPositionManager();
+        vaultNpm.setFactory(stub);
+        i += _expectName(
+            new UniswapV3PositionVaultsMetaBalanceAdapter(address(vaultNpm), n).protocolName(),
+            ProtocolNames.KPK_AMM_VAULTS,
+            "UniswapV3PositionVaults"
         );
 
         // Wallet-held yield-token family: `protocolName()` derives from `_protocolId()` via forProtocolId —

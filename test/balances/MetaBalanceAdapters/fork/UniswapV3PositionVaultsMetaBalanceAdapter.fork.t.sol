@@ -404,7 +404,9 @@ contract UniswapV3PositionVaultsMetaMainnetForkTest is VaultAdapterForkBase {
 
     /// @notice An outside LP's NFT on the vault position's own tick range shares its pool-level position, and the
     ///         LP's collects between swaps update that position on touches the vault's NFT never sees. The legs
-    ///         still match the payout.
+    ///         still match the payout, so the cap's pool read (key, held fees, accrual over the pool position's own
+    ///         liquidity) holds against a real pool. Whether the cap binds at this block is not asserted; the unit
+    ///         tests `test_fees_*` pin that with exact figures.
     function test_fork_sharedTickRange_legsMatchTheRedeemPayout() public {
         _openPositionAndOrder(true);
         INonfungiblePositionManagerLike npm = INonfungiblePositionManagerLike(NPM);

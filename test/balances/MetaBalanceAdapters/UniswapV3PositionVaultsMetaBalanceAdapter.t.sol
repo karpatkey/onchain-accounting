@@ -91,9 +91,9 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         _mint(address(vaultA), POS_ID, address(usdc), 500, POS_LO, POS_HI, POS_LIQ, 0, 0, 1000, 2000);
         _mint(address(vaultA), ORDER_ID, address(usdc), 500, ORDER_LO, ORDER_HI, ORDER_LIQ, 0, 0, 300, 400);
         _mint(address(vaultB), B_POS_ID, address(usdc), 3000, -600, 600, B_POS_LIQ, 0, 0, 50, 60);
-        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 0, 0, 1000, 2000);
-        _soleOnRange(poolA, ORDER_LO, ORDER_HI, ORDER_LIQ, 0, 0, 300, 400);
-        _soleOnRange(poolB, -600, 600, B_POS_LIQ, 0, 0, 50, 60);
+        _setPoolPosition(poolA, POS_LO, POS_HI, POS_LIQ, 0, 0, 1000, 2000);
+        _setPoolPosition(poolA, ORDER_LO, ORDER_HI, ORDER_LIQ, 0, 0, 300, 400);
+        _setPoolPosition(poolB, -600, 600, B_POS_LIQ, 0, 0, 50, 60);
         vaultA.setPositionManager(address(npm));
         vaultB.setPositionManager(address(npm));
 
@@ -143,9 +143,11 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         );
     }
 
-    /// @dev Sets `pool`'s position for `[lo, hi]` to what one NFT alone on that range leaves there, so collecting the
-    ///      NFT pays exactly its position-manager entitlement.
-    function _soleOnRange(
+    /// @dev Sets the pool-level position the position manager holds on `pool` for `[lo, hi]`: its liquidity, its
+    ///      fee-growth checkpoint and the fees it holds for collection. Given the NFT's own figures it is what that NFT
+    ///      alone on the range leaves there, so collecting it pays exactly its entitlement; tests set less to make
+    ///      the cap bind, or more liquidity to stand for other NFTs on the range.
+    function _setPoolPosition(
         MockUniswapV3Pool pool,
         int24 lo,
         int24 hi,
@@ -227,7 +229,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
 
     function _useGrowingPosition() internal {
         _mint(address(vaultA), GROWING_ID, address(usdc), 500, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 11, 13);
-        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 11, 13);
+        _setPoolPosition(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 11, 13);
         _setPoolAFeeGrowth();
         vaultA.setActiveTokenId(GROWING_ID);
     }
@@ -362,7 +364,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     /// @notice The pool rounds fees once per update of the whole tick range, so it can hold less than the position
     ///         manager says the NFT is owed; collect pays the smaller figure, and so does the Fees leg.
     function test_fees_cappedByWhatThePoolPositionHolds() public {
-        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 0, 0, 993, 2000);
+        _setPoolPosition(poolA, POS_LO, POS_HI, POS_LIQ, 0, 0, 993, 2000);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
         assertEq(p.length, 4);
@@ -376,7 +378,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     function test_fees_capCountsThePoolPositionsOwnAccrual() public {
         _useGrowingPosition();
         (uint256 owed0, uint256 owed1) = _growingOwed();
-        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 0, 2);
+        _setPoolPosition(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 0, 2);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
         _assertLeg(p[2], address(vaultA), address(usdc), Math.mulDiv(owed0 - 11, 3, 11), PositionKind.Fees);
@@ -388,7 +390,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     function test_fees_twoNftsOnOneRangeShareThePoolHolding() public {
         _mint(address(vaultA), 9, address(usdc), 500, POS_LO, POS_HI, ORDER_LIQ, 0, 0, 300, 400);
         vaultA.setRangedOrder(9, true);
-        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ + ORDER_LIQ, 0, 0, 1100, 2400);
+        _setPoolPosition(poolA, POS_LO, POS_HI, POS_LIQ + ORDER_LIQ, 0, 0, 1100, 2400);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
         assertEq(p.length, 4);
@@ -409,7 +411,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         usdc.mint(address(vaultA), 1e9);
         weth.mint(address(vaultA), 1e18);
         // The pool position has 3000 of liquidity (other NFTs too) and last (7, 4)·Q128.
-        _soleOnRange(poolA, POS_LO, POS_HI, 3000, 7 * Q128, 4 * Q128, 720, 950);
+        _setPoolPosition(poolA, POS_LO, POS_HI, 3000, 7 * Q128, 4 * Q128, 720, 950);
         uint256 orderAccrued0 = Math.mulDiv(Q128 / 3, 6, Q128);
         uint256 poolAccrued0 = Math.mulDiv(Q128 / 3, 3000, Q128);
         assertGt(poolAccrued0, 50 + orderAccrued0, "fixture: the update covers the order's whole entitlement");

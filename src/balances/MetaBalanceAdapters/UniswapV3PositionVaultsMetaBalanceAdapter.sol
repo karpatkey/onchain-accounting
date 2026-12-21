@@ -45,14 +45,14 @@ import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.so
 ///      refuses both `redeem` and transfers out for an account without INVESTOR, which is where a holder lands when
 ///      the admin revokes its role or closes an open vault. The value is still reported: a re-grant releases it.
 ///
-///      **The vault is UUPS-upgradeable, so its answers are checked against Uniswap's own state.** The vault's
-///      position manager must be the pinned one, its pool must be the factory's pool for its `(token0, token1, fee)`,
-///      each NFT must be owned by the vault on the pinned position manager and be in that pool, the two NFT ids must
-///      differ, and the account's shares must not exceed the supply. A failed check reverts the instance, which the
-///      base's per-instance isolation records as no legs. Prices, ticks, liquidity, fees and idle balances therefore
-///      come from the canonical pool, position manager and tokens. The vault still answers `balanceOf` and
-///      `totalSupply`, so a vault upgraded to lie can still report each account it is asked about as holding all of
-///      it.
+///      **The vault is UUPS-upgradeable, so what it reports about Uniswap is checked against Uniswap.** Its pool must
+///      be the factory's pool for its `(token0, token1, fee)`, and each NFT must be owned by the vault on the pinned
+///      position manager and be in that pool. Its own answers are only checked for consistency: its position manager
+///      must be the pinned one, the two NFT ids must differ, and the account's shares must not exceed the supply. A
+///      failed check reverts the instance, which the base's per-instance isolation records as no legs. Prices,
+///      ticks, liquidity, fees and idle balances therefore come from the canonical pool, position manager and
+///      tokens. The vault still answers `balanceOf`, `totalSupply` and `positionManager`, so a vault upgraded to lie
+///      can still report each account it is asked about as holding all of it, or collect elsewhere than it reports.
 ///
 ///      **This adapter re-derives `redeem`'s payout rather than asking the vault for it**, so an upgrade that changes
 ///      what `redeem` pays (an exit fee, a reserved balance, another slicing rule) is not detected and would be

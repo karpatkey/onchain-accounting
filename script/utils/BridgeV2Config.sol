@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity ^0.8.28;
+pragma solidity ^0.8;
 
 import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
@@ -15,12 +15,14 @@ import {console2} from "forge-std/console2.sol";
 ///        README next to the files.
 ///      - `funds/<name>.json`     — per-fund config: fund, governance, epochLength, enabled chains and routes.
 ///      - deployments are written to `script/config/deployments/bridge-v2/<fundName>/<chainId>.json` by
-///        06_DeployBridgeV2 (repo convention: gated on PERSIST_DEPLOYMENTS=1) and read by WireBridgeV2; the
+///        12_DeployBridgeV2 (repo convention: gated on PERSIST_DEPLOYMENTS=1) and read by WireBridgeV2; the
 ///        fund component scopes the record so several funds can share a chain without overwriting each other.
 ///
 ///      Parsing note: every repeated entry (routes, lanes, pools) is read FIELD BY FIELD with stdJson; the count
-///      is found by reading index `i` until the read reverts. `vm.parseJson`'s whole-array decode into a struct
-///      array was measured (test spike, 2026-12-17) to misplace dynamic fields, so it is not used here.
+///      is found by reading index `i`'s ELEMENT until that read reverts — an entry that exists but carries a
+///      missing or wrong-typed required field is rejected (`_countEntries`), never silently treated as the end
+///      of the array. `vm.parseJson`'s whole-array decode into a struct array was measured (test spike,
+///      2026-12-17) to misplace dynamic fields, so it is not used here.
 library BridgeV2Config {
     using stdJson for string;
 
@@ -75,7 +77,7 @@ library BridgeV2Config {
         return string(abi.encodePacked(vm.projectRoot(), "/script/config/bridge-v2/funds/", name, ".json"));
     }
 
-    /// @notice Directory of one fund's bridge v2 deployment records (06_DeployBridgeV2 creates it on persist).
+    /// @notice Directory of one fund's bridge v2 deployment records (12_DeployBridgeV2 creates it on persist).
     function deploymentsDir(Vm vm, string memory fundName) internal view returns (string memory) {
         return string(abi.encodePacked(vm.projectRoot(), "/script/config/deployments/bridge-v2/", fundName));
     }
@@ -225,9 +227,15 @@ library BridgeV2Config {
         return address(0);
     }
 
-    /// @notice The count of a JSON array, found by probing index `i` until the read reverts (see library header).
-    ///      `field` is the entry member probed ("" probes the array element itself); `isAddress` selects the
-    ///      address probe for entries whose probed field is an address.
+    /// @notice The count of a JSON array, found by probing index `i`'s `field` until the typed read reverts (see
+    ///      library header). `field` is the member every entry must carry ("" probes the array element itself);
+    ///      `isAddress` selects the address probe for fields that hold addresses. When the typed read fails, the
+    ///      element's mere existence distinguishes a MALFORMED entry (it exists: revert — treating it as the end
+    ///      of the array would silently drop it and everything after it, and the scripts would deploy or wire an
+    ///      incomplete topology on the valid prefix) from a genuine array end (it does not exist: done).
+    ///      The failure-path existence check is the same `keyExistsJson` boolean cheatcode the readFundConfig
+    ///      header relies on, and deliberately NOT a `try vm.parseJson` over dynamic returndata: a via_ir build
+    ///      has been measured (2026-12-17) to hand back corrupted `bytes memory` from cheatcode try blocks.
     function _countEntries(string memory json, string memory arrayKey, string memory field, bool isAddress)
         private
         view
@@ -237,18 +245,30 @@ library BridgeV2Config {
             string memory probe = bytes(field).length == 0
                 ? string(abi.encodePacked(arrayKey, "[", vm.toString(i), "]"))
                 : string(abi.encodePacked(arrayKey, "[", vm.toString(i), "].", field));
-            bool exists;
+            bool parsed;
             if (isAddress) {
                 try vm.parseJsonAddress(json, probe) {
-                    exists = true;
+                    parsed = true;
                 } catch {}
             } else {
                 try vm.parseJsonUint(json, probe) {
-                    exists = true;
+                    parsed = true;
                 } catch {}
             }
-            if (!exists) return count;
-            ++count;
+            if (parsed) {
+                ++count;
+                continue;
+            }
+            if (!vm.keyExistsJson(json, string(abi.encodePacked(arrayKey, "[", vm.toString(i), "]")))) {
+                return count; // genuine end of the array
+            }
+            revert(
+                string(
+                    abi.encodePacked(
+                        arrayKey, "[", vm.toString(i), "]: malformed entry (missing or wrong-typed ", field, ")"
+                    )
+                )
+            );
         }
     }
 

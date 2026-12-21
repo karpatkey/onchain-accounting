@@ -27,7 +27,7 @@ A point's `value` is the metric's stringified output. For the `nav` metric it is
 - **`forge`** on PATH (Foundry).
 - **`ALCHEMY_API_KEY`** in the environment, the **only** required RPC credential for mainnet.
 
-The fork RPC URL is resolved by `TestEnvConfigurator.getAlchemyUrl(network)` (see `test/TestEnvConfigurator.sol`). The chain config in `test/integration/accounts.json` selects the Alchemy network slug per chain (mainnet → `eth-mainnet`), and `getAlchemyUrl` builds `https://<network>.g.alchemy.com/v2/<ALCHEMY_API_KEY>`. To override, set the chain-specific env var instead: `MAINNET_URL`, `ARBITRUM_URL`, `BASE_URL`, `OP_URL`, `GNOSIS_URL`, `BSC_URL`. If neither is set, the test reverts with `RpcUrlNotSet`.
+The fork RPC URL is resolved by `TestEnvConfigurator.getAlchemyUrl(network)` (see `test/TestEnvConfigurator.sol`). The chain config in `test/integration/accounts.json` selects the Alchemy network slug per chain (mainnet → `eth-mainnet`), and `getAlchemyUrl` builds `https://<network>.g.alchemy.com/v2/<ALCHEMY_API_KEY>`. To override, set the chain-specific env var instead: `MAINNET_URL`, `ARBITRUM_URL`, `BASE_URL`, `OP_URL`, `GNOSIS_URL`, `BSC_URL`, `AVALANCHE_URL`. If neither is set, the test reverts with `RpcUrlNotSet`.
 
 `BACKTEST_BLOCKS_FILE` and `BACKTEST_WINDOW` are read by the Solidity test, not the driver. The driver sets them in the `forge` subprocess env automatically (see "Internal env" below). You do not need to export them yourself.
 

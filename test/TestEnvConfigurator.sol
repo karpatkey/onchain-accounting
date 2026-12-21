@@ -15,12 +15,13 @@ abstract contract TestEnvConfigurator is Test {
     uint256 private constant FORK_COUNTER_SLOT = uint256(keccak256("TestEnvConfigurator.forkCounter"));
 
     /// @notice Returns the RPC URL for the given network.
-    /// @dev Prefers a chain-specific env var (MAINNET_URL, ARBITRUM_URL, BASE_URL, OP_URL, GNOSIS_URL, BSC_URL) whenever
-    ///      one is set, and otherwise builds the Alchemy URL from ALCHEMY_API_KEY. Reverts if neither source is set.
+    /// @dev Prefers a chain-specific env var (MAINNET_URL, ARBITRUM_URL, BASE_URL, OP_URL, GNOSIS_URL, BSC_URL,
+    ///      AVALANCHE_URL) whenever one is set, and otherwise builds the Alchemy URL from ALCHEMY_API_KEY. Reverts if
+    ///      neither source is set.
     ///      CI sets ONLY ALCHEMY_API_KEY (no *_URL overrides) — note that "prefers" is by presence, not validity, so a
     ///      malformed or empty-keyed *_URL is still chosen over the Alchemy fallback and fails every call. Leave them unset
     ///      rather than blank.
-    /// @param network Alchemy network identifier (e.g. "eth-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet", "gnosis-mainnet", "bnb-mainnet")
+    /// @param network Alchemy network identifier (e.g. "eth-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet", "gnosis-mainnet", "bnb-mainnet", "avax-mainnet")
     /// @return url The RPC URL to use for forking
     function getAlchemyUrl(string memory network) internal view returns (string memory url) {
         url = _getChainUrl(network);
@@ -53,6 +54,9 @@ abstract contract TestEnvConfigurator is Test {
         }
         if (keccak256(bytes(network)) == keccak256("bnb-mainnet")) {
             return vm.envOr("BSC_URL", string(""));
+        }
+        if (keccak256(bytes(network)) == keccak256("avax-mainnet")) {
+            return vm.envOr("AVALANCHE_URL", string(""));
         }
         return "";
     }

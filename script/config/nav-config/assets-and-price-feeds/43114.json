@@ -33,7 +33,7 @@
   },
   "USAT": {
     "address": "0x9A5926fd88F747c357738b1e82aFB46AB80f0A6b",
-    "$kindComment": "Native USAT on Avalanche (symbol 'USAT', name 'Tether America USD', 6 decimals). The Merkl incentive on Aave V4 USDt supply pays in USAT, so the fund Safe holds it after each claim. NOT the Merkl reward wrapper 0x2CD993C00326778fE7613c76917cb623FE58533C (name 'Tether America USD (wrapped)', same symbol), which the Safe does not hold and which is not registered. Read on-chain 2026-12-16.",
+    "$kindComment": "Native USAT on Avalanche (symbol 'USAT', name 'Tether America USD', 6 decimals). The Merkl incentive on Aave V4 USDt supply pays in USAT, so the fund Safe holds it after each claim. NOT the Merkl reward wrapper 0x2CD993C00326778fE7613c76917cb623FE58533C (name 'Tether America USD (wrapped)', same symbol), which is registered separately as USAT_MerklWrapped for unclaimed rewards. Read on-chain 2026-12-16.",
     "accrualKind": "None",
     "labels": [
       "Tether",
@@ -49,5 +49,25 @@
       }
     ],
     "note": "Peg-guarded at 100 bps like USDt. No monitor feed, so no divergenceToleranceBps (the USDt pattern on this chain): RedStone's avalancheMultiFeed manifest has no USAT feed and Pyth lists none. Checked 2026-12-16."
+  },
+  "USAT_MerklWrapped": {
+    "$comment": "Merkl's 'Tether America USD (wrapped)' PullTokenWrapperAllowImmutable (verified source), the token the Avalanche Merkl campaigns pay in (Lend USDt on Aave V4, Lend USAT on Aave V4, Borrow USDt on Aave V4; Merkl API v4, 2026-12-16). token() = USAT; on claim it pulls the same amount of USAT from its holder 0x89587ebe7cFF64c6527fE2Deccc3521D75763E8D to the claimer and burns the wrapper, so it is worth USAT 1:1 and is priced with USAT's exact config, as mainnet's USDC_MerklWrapped is priced with USDC's. Checked on-chain 2026-12-16 (block 103,295,048): holder 111,318.709140 USAT, allowance to the wrapper 111,318.709140 = the wrapper's totalSupply, all of it held by the Merkl Distributor. Trust assumption: the holder and Merkl's governors. If the holder's USAT balance or allowance runs short a claim reverts, and either of them can change the holder or mint wrapper to any address; a wrapper balance outside the Distributor is not redeemable but would be priced at USAT. Needed so MerklRewardsAttestedBalanceAdapter's cached rewards are counted (it skips an unregistered token). The reward token can change per campaign: the two USDt campaigns paid in Merkl's wrapped AVAX 0x8afCd6236277c7ce01d255647Be2cb48C5Fd8418 until 2026-12-10, and rewards in a token that is not registered stay uncounted while unclaimed. A claim pays native USAT and leaves no wrapper in the Safe, so a wrapper balance there is unexpected and should be investigated.",
+    "address": "0x2CD993C00326778fE7613c76917cb623FE58533C",
+    "accrualKind": "None",
+    "labels": [
+      "Tether",
+      "Stablecoin",
+      "Merkl wrapper"
+    ],
+    "pegToleranceBps": 100,
+    "priceFeeds": [
+      {
+        "type": "Chainlink",
+        "$comment": "Chainlink USAT/USD, the USAT entry's feed and heartbeat (see there).",
+        "address": "0x427BACc4ca846F510fDa2A2450d029DCF281625b",
+        "heartbeat": 86400
+      }
+    ],
+    "note": "USAT's exact config: peg 100 bps, no monitor feed, so no divergenceToleranceBps."
   }
 }

@@ -44,8 +44,8 @@ Identity is the tuple `(chainId, protocolSubId, positionId, balanceAsset.asset, 
 | YieldBasisMarketsMeta | `yield-basis-markets` | `abi.encode(address lt)` (static) | wallet LT (`Supplied`) + gauge-staked LT (`Staking`, gauge `previewRedeem` to LT), both at the LT's `pricePerShare` | `Supplied` / `Staking` | false | `lt.ASSET_TOKEN()` |
 | UniswapV3PositionVaultsMeta | `kpk-uniswap-v3-position-vaults` | `abi.encode(address vault)` (static; `positionInstanceId` 0) | share of both NFTs' principal (each slice `floor(liquidity × shares / supply)`, at spot) + share of the idle balance, token0; on all four legs `isLocked=true` while the account lacks INVESTOR (it can neither redeem nor transfer out) | `Supplied` | false | token0 |
 | | | | same, token1 | `Supplied` | false | token1 |
-| | | | share of both NFTs' uncollected fees, token0 | `Fees` | false | token0 |
-| | | | share of both NFTs' uncollected fees, token1 | `Fees` | false | token1 |
+| | | | share of what collecting both NFTs pays (position-manager fees capped by the pool position's holding), token0 | `Fees` | false | token0 |
+| | | | same, token1 | `Fees` | false | token1 |
 | Cap | `cap` | `abi.encode(address cUSD)` | held cUSD (Stablecoin) | `Supplied` | false | USDC |
 | | | `abi.encode(address stcUSD)` | staked stcUSD (Savings) | `Staking` | false | USDC |
 | AaveV3SafetyModule | `aave-v3-safety-module` | `abi.encode(address stakeToken)` | locked staked principal (active stake + cooling/expired cooldown) — `isLocked=true` | `Staking` | false | staked token (AAVE/GHO/ABPT…) |

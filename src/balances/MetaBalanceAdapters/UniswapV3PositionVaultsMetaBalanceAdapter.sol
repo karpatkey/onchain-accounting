@@ -30,7 +30,11 @@ import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.so
 ///        - `Supplied`: its slice of each NFT's principal, from that floored liquidity, plus its share of the idle
 ///          balance. Fees the vault already collected sit in the idle balance and cannot be told apart from
 ///          principal, so they are counted here.
-///        - `Fees`: its share of both NFTs' uncollected fees (recorded plus accrued since the last touch).
+///        - `Fees`: its share of what collecting both NFTs pays: each NFT's fees on the position manager (recorded
+///          plus accrued since the last touch), capped by what its pool-level position holds once updated. The pool
+///          rounds fees down once per update of the whole tick range and the position manager once per NFT, so with
+///          other NFTs on the same range the pool can hold a few wei less than the NFT is owed, and `collect` pays
+///          the smaller figure.
 ///      Every term rounds down, and `floor(idle) + floor(fees) <= floor(idle + fees)`, so per token the two legs come
 ///      to at most the payout `redeem` computes at the same price, and at most 1 wei under it. The vault charges no
 ///      management or performance fee.
@@ -41,13 +45,14 @@ import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.so
 ///      refuses both `redeem` and transfers out for an account without INVESTOR, which is where a holder lands when
 ///      the admin revokes its role or closes an open vault. The value is still reported: a re-grant releases it.
 ///
-///      **The vault is UUPS-upgradeable, so its answers are checked against Uniswap's own state.** The pool must be
-///      the factory's pool for its `(token0, token1, fee)`, each NFT must be owned by the vault on the pinned
-///      position manager and be in that pool, the two NFT ids must differ, and the account's shares must not exceed
-///      the supply. A failed check reverts the instance, which the base's per-instance isolation records as no
-///      legs. Prices, ticks, liquidity, fees and idle balances therefore come from the canonical pool, position
-///      manager and tokens. The vault still answers `balanceOf` and `totalSupply`, so a vault upgraded to lie can
-///      still report each account it is asked about as holding all of it.
+///      **The vault is UUPS-upgradeable, so its answers are checked against Uniswap's own state.** The vault's
+///      position manager must be the pinned one, its pool must be the factory's pool for its `(token0, token1, fee)`,
+///      each NFT must be owned by the vault on the pinned position manager and be in that pool, the two NFT ids must
+///      differ, and the account's shares must not exceed the supply. A failed check reverts the instance, which the
+///      base's per-instance isolation records as no legs. Prices, ticks, liquidity, fees and idle balances therefore
+///      come from the canonical pool, position manager and tokens. The vault still answers `balanceOf` and
+///      `totalSupply`, so a vault upgraded to lie can still report each account it is asked about as holding all of
+///      it.
 ///
 ///      **This adapter re-derives `redeem`'s payout rather than asking the vault for it**, so an upgrade that changes
 ///      what `redeem` pays (an exit fee, a reserved balance, another slicing rule) is not detected and would be
@@ -70,6 +75,9 @@ contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
     /// @notice The vault reports more shares for the account than its total supply.
     error SharesExceedSupply(address vault, uint256 shares, uint256 supply);
 
+    /// @notice The vault keeps its NFTs on another position manager than the pinned one.
+    error ForeignPositionManager(address vault, address positionManager);
+
     /// @notice The Uniswap V3 NonfungiblePositionManager every configured vault must hold its NFTs on.
     address public immutable POSITION_MANAGER;
 
@@ -87,6 +95,25 @@ contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
         int24 tick;
         uint256 shares;
         uint256 supply;
+    }
+
+    /// @dev One vault NFT, as the vault's redeem draws on it.
+    struct NftRead {
+        // The account's slice of the NFT's principal.
+        uint256 principal0;
+        uint256 principal1;
+        // The NFT's whole fee entitlement on the position manager.
+        uint256 owed0;
+        uint256 owed1;
+        // The pool-level position the NFT sits in: Uniswap's key for (position manager, tickLower, tickUpper).
+        bytes32 poolKey;
+        // The NFT has liquidity, so its collect updates the pool position's fees before paying.
+        bool updates;
+        // What the pool position holds for collection before that update, and what the update adds.
+        uint256 held0;
+        uint256 held1;
+        uint256 accruing0;
+        uint256 accruing1;
     }
 
     /// @param positionManager_ The chain's Uniswap V3 NonfungiblePositionManager. Must be a contract.
@@ -157,13 +184,15 @@ contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
             revert UnverifiedVaultPosition(r.vault, orderTokenId);
         }
 
-        (uint256 supplied0, uint256 supplied1, uint256 owed0, uint256 owed1) = _nftClaim(r, positionTokenId);
-        (uint256 orderSupplied0, uint256 orderSupplied1, uint256 orderOwed0, uint256 orderOwed1) =
-            _nftClaim(r, orderTokenId);
-        supplied0 += orderSupplied0 + Math.mulDiv(IERC20(r.token0).balanceOf(r.vault), r.shares, r.supply);
-        supplied1 += orderSupplied1 + Math.mulDiv(IERC20(r.token1).balanceOf(r.vault), r.shares, r.supply);
-        uint256 fees0 = Math.mulDiv(owed0 + orderOwed0, r.shares, r.supply);
-        uint256 fees1 = Math.mulDiv(owed1 + orderOwed1, r.shares, r.supply);
+        NftRead memory position = _nftClaim(r, positionTokenId);
+        NftRead memory order = _nftClaim(r, orderTokenId);
+        uint256 supplied0 = position.principal0 + order.principal0
+            + Math.mulDiv(IERC20(r.token0).balanceOf(r.vault), r.shares, r.supply);
+        uint256 supplied1 = position.principal1 + order.principal1
+            + Math.mulDiv(IERC20(r.token1).balanceOf(r.vault), r.shares, r.supply);
+        (uint256 collected0, uint256 collected1) = _collectedFees(position, order);
+        uint256 fees0 = Math.mulDiv(collected0, r.shares, r.supply);
+        uint256 fees1 = Math.mulDiv(collected1, r.shares, r.supply);
 
         bool locked = !IUniswapV3PositionVault(r.vault).isInvestor(account);
         bytes memory positionId = _instancePositionId(instance);
@@ -208,11 +237,18 @@ contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
     /// @dev The vault's pool and its `(token0, token1, fee)`, read from the pool itself and accepted only when the
     ///      factory maps them back to the same pool. A contract imitating a pool's getters fails here, because the
     ///      factory returns the real pool for those tokens and fee.
+    ///
+    ///      The vault's own position manager is checked first. Redeem collects and burns on that one, while
+    ///      {_nftClaim} checks ownership on the pinned one: if they differed, an NFT on the pinned manager sent to
+    ///      the vault under the vault's token id would pass the ownership check and be valued, and redeem would
+    ///      never pay it out.
     function _canonicalPool(address vault)
         private
         view
         returns (address pool, address token0, address token1, uint24 fee)
     {
+        address positionManager = IUniswapV3PositionVault(vault).positionManager();
+        if (positionManager != POSITION_MANAGER) revert ForeignPositionManager(vault, positionManager);
         pool = IUniswapV3PositionVault(vault).pool();
         token0 = IUniswapV3Pool(pool).token0();
         token1 = IUniswapV3Pool(pool).token1();
@@ -220,18 +256,12 @@ contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
         if (IUniswapV3Factory(FACTORY).getPool(token0, token1, fee) != pool) revert NonCanonicalPool(vault, pool);
     }
 
-    /// @dev The account's claim on one vault NFT, or zeros for `tokenId == 0`.
-    /// @return principal0 Token0 from the account's slice of the NFT's liquidity, floored as redeem floors it.
-    /// @return principal1 Token1 from that slice.
-    /// @return owed0      The NFT's WHOLE uncollected token0 fees; the caller takes the account's share of the sum
-    ///                    over both NFTs, as redeem does once it has collected them.
-    /// @return owed1      The same for token1.
-    function _nftClaim(VaultRead memory r, uint256 tokenId)
-        private
-        view
-        returns (uint256 principal0, uint256 principal1, uint256 owed0, uint256 owed1)
-    {
-        if (tokenId == 0) return (0, 0, 0, 0);
+    /// @dev One vault NFT as redeem draws on it, or all zeros for `tokenId == 0`: the account's slice of its
+    ///      principal, floored as redeem floors it, and what collecting the WHOLE NFT's fees draws on. The caller
+    ///      turns the latter into what the collect pays ({_collectedFees}) and takes the account's share of it, as
+    ///      redeem does once it has collected.
+    function _nftClaim(VaultRead memory r, uint256 tokenId) private view returns (NftRead memory n) {
+        if (tokenId == 0) return n;
         if (INonfungiblePositionManager(POSITION_MANAGER).ownerOf(tokenId) != r.vault) {
             revert UnverifiedVaultPosition(r.vault, tokenId);
         }
@@ -242,12 +272,56 @@ contract UniswapV3PositionVaultsMetaBalanceAdapter is MetaBalanceAdapter {
 
         // Its first two returns, the whole NFT's principal, are not the holder's: the holder's liquidity is floored
         // BEFORE it is valued, below.
-        (,, owed0, owed1) = UniswapV3PoolLib.positionAmounts(r.pool, p, r.sqrtPriceX96, r.tick);
+        (,, n.owed0, n.owed1) = UniswapV3PoolLib.positionAmounts(r.pool, p, r.sqrtPriceX96, r.tick);
         uint128 slice = uint128(Math.mulDiv(p.liquidity, r.shares, r.supply));
-        if (slice == 0) return (0, 0, owed0, owed1);
-        (principal0, principal1) = LiquidityAmounts.getAmountsForLiquidity(
-            r.sqrtPriceX96, TickMath.getSqrtRatioAtTick(p.tickLower), TickMath.getSqrtRatioAtTick(p.tickUpper), slice
-        );
+        if (slice != 0) {
+            (n.principal0, n.principal1) = LiquidityAmounts.getAmountsForLiquidity(
+                r.sqrtPriceX96,
+                TickMath.getSqrtRatioAtTick(p.tickLower),
+                TickMath.getSqrtRatioAtTick(p.tickUpper),
+                slice
+            );
+        }
+
+        n.updates = p.liquidity != 0;
+        n.poolKey = keccak256(abi.encodePacked(POSITION_MANAGER, p.tickLower, p.tickUpper));
+        (uint128 poolLiquidity, uint256 poolLast0, uint256 poolLast1, uint128 poolHeld0, uint128 poolHeld1) =
+            IUniswapV3PoolPositions(r.pool).positions(n.poolKey);
+        n.held0 = poolHeld0;
+        n.held1 = poolHeld1;
+        // What the pool position's update adds is its own fee growth since its last update, over its whole
+        // liquidity: the NFT's arithmetic with the pool position's figures and nothing already recorded.
+        p.liquidity = poolLiquidity;
+        p.feeGrowthInside0LastX128 = poolLast0;
+        p.feeGrowthInside1LastX128 = poolLast1;
+        p.tokensOwed0 = 0;
+        p.tokensOwed1 = 0;
+        (,, n.accruing0, n.accruing1) = UniswapV3PoolLib.positionAmounts(r.pool, p, r.sqrtPriceX96, r.tick);
+    }
+
+    /// @dev What redeem's two fee collects pay, position NFT first, then the ranged order. Each pays
+    ///      `min(the NFT's position-manager entitlement, what its pool position holds)`, the pool position having
+    ///      been updated first when the NFT has liquidity. Two NFTs on one tick range draw on one pool position:
+    ///      the second sees what the first left, and its update adds nothing once the first has updated.
+    function _collectedFees(NftRead memory a, NftRead memory b)
+        private
+        pure
+        returns (uint256 collected0, uint256 collected1)
+    {
+        uint256 available0 = a.held0 + (a.updates ? a.accruing0 : 0);
+        uint256 available1 = a.held1 + (a.updates ? a.accruing1 : 0);
+        collected0 = Math.min(a.owed0, available0);
+        collected1 = Math.min(a.owed1, available1);
+        if (b.poolKey == a.poolKey) {
+            bool firstUpdate = b.updates && !a.updates;
+            available0 = available0 - collected0 + (firstUpdate ? b.accruing0 : 0);
+            available1 = available1 - collected1 + (firstUpdate ? b.accruing1 : 0);
+        } else {
+            available0 = b.held0 + (b.updates ? b.accruing0 : 0);
+            available1 = b.held1 + (b.updates ? b.accruing1 : 0);
+        }
+        collected0 += Math.min(b.owed0, available0);
+        collected1 += Math.min(b.owed1, available1);
     }
 }
 
@@ -259,6 +333,21 @@ interface IUniswapV3PositionVault {
     function totalSupply() external view returns (uint256);
     function balanceOf(address account) external view returns (uint256);
     function isInvestor(address account) external view returns (bool);
+    function positionManager() external view returns (address);
+}
+
+/// @notice A Uniswap V3 pool's per-owner position: what its fee updates and collects work on.
+interface IUniswapV3PoolPositions {
+    function positions(bytes32 key)
+        external
+        view
+        returns (
+            uint128 liquidity,
+            uint256 feeGrowthInside0LastX128,
+            uint256 feeGrowthInside1LastX128,
+            uint128 tokensOwed0,
+            uint128 tokensOwed1
+        );
 }
 
 /// @notice The Uniswap V3 factory's pool lookup.

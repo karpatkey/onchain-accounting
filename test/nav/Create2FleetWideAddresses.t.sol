@@ -306,12 +306,12 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("UniswapV3PositionVaultsMeta (Robinhood) CREATE2 address", onRobinhood);
         assertEq(
             onEth,
-            0x93F9aa100f128144BACdEe6a91d7359C25D6dD7F,
+            0xcFdD18dEC07EcB4D957Bf9DCAfC80E95B5AEae53,
             "UniswapV3PositionVaultsMeta (Ethereum) address moved - re-derive the governance batch calldata"
         );
         assertEq(
             onRobinhood,
-            0x32F70F5EC69748b51477F8e3950F49E824Da926A,
+            0x6Cc532887D47F0B9E2C4224694B2F0CF2213041a,
             "UniswapV3PositionVaultsMeta (Robinhood) address moved - re-derive the governance batch calldata"
         );
         assertTrue(onRobinhood != onEth, "Robinhood must bind its OWN NonfungiblePositionManager");

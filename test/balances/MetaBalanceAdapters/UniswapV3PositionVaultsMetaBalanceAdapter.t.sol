@@ -20,10 +20,8 @@ import {
     MockPositionManager,
     MockUniswapV3Factory
 } from "test/balances/MetaBalanceAdapters/uniswap/UniswapV3Mocks.sol";
-import {
-    MockUniswapV3PositionVault,
-    MockBalanceToken
-} from "test/balances/MetaBalanceAdapters/uniswap/UniswapV3PositionVaultMocks.sol";
+import {MockUniswapV3PositionVault} from "test/balances/MetaBalanceAdapters/uniswap/UniswapV3PositionVaultMocks.sol";
+import {Mock_ERC20} from "test/mocks/tokens.sol";
 
 /// @title UniswapV3PositionVaultsMetaBalanceAdapter unit tests (no fork)
 /// @notice Every expected amount is recomputed here from the vault's raw state with the same Uniswap math the vault's
@@ -54,9 +52,9 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     MockUniswapV3Factory factory;
     UniswapV3PositionVaultsMetaBalanceAdapter meta;
 
-    MockBalanceToken usdc; // token0
-    MockBalanceToken weth; // token1
-    MockBalanceToken dai; // registered, in neither pool
+    Mock_ERC20 usdc; // token0
+    Mock_ERC20 weth; // token1
+    Mock_ERC20 dai; // registered, in neither pool
     MockUniswapV3Pool poolA; // USDC/WETH 0.05%
     MockUniswapV3Pool poolB; // USDC/WETH 0.3%
     MockUniswapV3PositionVault vaultA;
@@ -72,9 +70,9 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         factory = new MockUniswapV3Factory();
         npm.setFactory(address(factory));
 
-        usdc = new MockBalanceToken("USDC", 6);
-        weth = new MockBalanceToken("WETH", 18);
-        dai = new MockBalanceToken("DAI", 18);
+        usdc = new Mock_ERC20("USDC", 6);
+        weth = new Mock_ERC20("WETH", 18);
+        dai = new Mock_ERC20("DAI", 18);
         nav.registerAsset(address(usdc), 6, "USDC");
         nav.registerAsset(address(weth), 18, "WETH");
         nav.registerAsset(address(dai), 18, "DAI");
@@ -93,6 +91,11 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         _mint(address(vaultA), POS_ID, address(usdc), 500, POS_LO, POS_HI, POS_LIQ, 0, 0, 1000, 2000);
         _mint(address(vaultA), ORDER_ID, address(usdc), 500, ORDER_LO, ORDER_HI, ORDER_LIQ, 0, 0, 300, 400);
         _mint(address(vaultB), B_POS_ID, address(usdc), 3000, -600, 600, B_POS_LIQ, 0, 0, 50, 60);
+        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 0, 0, 1000, 2000);
+        _soleOnRange(poolA, ORDER_LO, ORDER_HI, ORDER_LIQ, 0, 0, 300, 400);
+        _soleOnRange(poolB, -600, 600, B_POS_LIQ, 0, 0, 50, 60);
+        vaultA.setPositionManager(address(npm));
+        vaultB.setPositionManager(address(npm));
 
         vaultA.setActiveTokenId(POS_ID);
         vaultA.setTotalSupply(11);
@@ -138,6 +141,21 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
                 tokensOwed1: owed1
             })
         );
+    }
+
+    /// @dev Sets `pool`'s position for `[lo, hi]` to what one NFT alone on that range leaves there, so collecting the
+    ///      NFT pays exactly its position-manager entitlement.
+    function _soleOnRange(
+        MockUniswapV3Pool pool,
+        int24 lo,
+        int24 hi,
+        uint128 liq,
+        uint256 last0,
+        uint256 last1,
+        uint128 held0,
+        uint128 held1
+    ) internal {
+        pool.setPosition(address(npm), lo, hi, MockUniswapV3Pool.PositionInfo(liq, last0, last1, held0, held1));
     }
 
     function _inst(address vault) internal pure returns (bytes32) {
@@ -209,6 +227,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
 
     function _useGrowingPosition() internal {
         _mint(address(vaultA), GROWING_ID, address(usdc), 500, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 11, 13);
+        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 11, 13);
         _setPoolAFeeGrowth();
         vaultA.setActiveTokenId(GROWING_ID);
     }
@@ -266,8 +285,8 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         vaultA.setRangedOrder(ORDER_ID, true);
         uint256 idle0 = 123_456_789_012;
         uint256 idle1 = 987_654_321_098_765;
-        usdc.setBalance(address(vaultA), idle0);
-        weth.setBalance(address(vaultA), idle1);
+        usdc.mint(address(vaultA), idle0);
+        weth.mint(address(vaultA), idle1);
 
         (uint256 pos0, uint256 pos1) = _slicePrincipal(POS_LO, POS_HI, POS_LIQ, 3, 11);
         (uint256 ord0, uint256 ord1) = _slicePrincipal(ORDER_LO, ORDER_HI, ORDER_LIQ, 3, 11);
@@ -315,8 +334,8 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         vaultA.setRangedOrder(ORDER_ID, false);
         uint256 idle0 = 11 * 1e10 + 7;
         uint256 idle1 = 5e17 + 1;
-        usdc.setBalance(address(vaultA), idle0);
-        weth.setBalance(address(vaultA), idle1);
+        usdc.mint(address(vaultA), idle0);
+        weth.mint(address(vaultA), idle1);
 
         (uint256 owed0, uint256 owed1) = _growingOwed();
         owed0 += 300; // the order's tokensOwed; its range [600, 1200] has no fee growth
@@ -338,6 +357,70 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         assertEq(payout0 - sum0, 1, "token0: one unit of rounding under the payout");
         assertLe(sum1, payout1, "token1 never over");
         assertLe(payout1 - sum1, 1, "token1 under by at most the rounding");
+    }
+
+    /// @notice The pool rounds fees once per update of the whole tick range, so it can hold less than the position
+    ///         manager says the NFT is owed; collect pays the smaller figure, and so does the Fees leg.
+    function test_fees_cappedByWhatThePoolPositionHolds() public {
+        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 0, 0, 993, 2000);
+
+        INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
+        assertEq(p.length, 4);
+        _assertLeg(p[2], address(vaultA), address(usdc), Math.mulDiv(993, 3, 11), PositionKind.Fees);
+        _assertLeg(p[3], address(vaultA), address(weth), Math.mulDiv(2000, 3, 11), PositionKind.Fees);
+    }
+
+    /// @notice The cap is what the pool position holds once the NFT's collect has updated it: its recorded fees
+    ///         plus its own accrual. Here it records 1 wei less of each token than the NFT, and accrues the same.
+    function test_fees_capCountsThePoolPositionsOwnAccrual() public {
+        _useGrowingPosition();
+        (uint256 owed0, uint256 owed1) = _growingOwed();
+        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 10, 12);
+
+        INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
+        _assertLeg(p[2], address(vaultA), address(usdc), Math.mulDiv(owed0 - 1, 3, 11), PositionKind.Fees);
+        _assertLeg(p[3], address(vaultA), address(weth), Math.mulDiv(owed1 - 1, 3, 11), PositionKind.Fees);
+    }
+
+    /// @notice Two vault NFTs on one tick range draw on one pool position: the order gets only what the position's
+    ///         collect left. Capping each NFT on its own would report 1000 + 300 of token0.
+    function test_fees_twoNftsOnOneRangeShareThePoolHolding() public {
+        _mint(address(vaultA), 9, address(usdc), 500, POS_LO, POS_HI, ORDER_LIQ, 0, 0, 300, 400);
+        vaultA.setRangedOrder(9, true);
+        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ + ORDER_LIQ, 0, 0, 1100, 2400);
+
+        INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
+        assertEq(p.length, 4);
+        _assertLeg(p[2], address(vaultA), address(usdc), Math.mulDiv(1000 + 100, 3, 11), PositionKind.Fees);
+        _assertLeg(p[3], address(vaultA), address(weth), Math.mulDiv(2000 + 400, 3, 11), PositionKind.Fees);
+    }
+
+    /// @notice On a shared range the collects run in redeem's order. The position NFT has no liquidity, so its
+    ///         collect updates nothing and is capped at what the pool position records. The order's collect then
+    ///         updates the pool position, adding the accrual over the pool position's WHOLE liquidity.
+    function test_fees_sharedRangeAccruesAtTheFirstCollectThatUpdates() public {
+        _setPoolAFeeGrowth(); // feeGrowthInside over [POS_LO, POS_HI] = (7⅓·Q128, 4·Q128)
+        _mint(address(vaultA), 10, address(usdc), 500, POS_LO, POS_HI, 0, 0, 0, 800, 900);
+        _mint(address(vaultA), 11, address(usdc), 500, POS_LO, POS_HI, 6, 7 * Q128, 4 * Q128, 50, 60);
+        vaultA.setActiveTokenId(10);
+        vaultA.setRangedOrder(11, true);
+        // Idle balances keep both Supplied legs, whose principal slices are dust here, so the Fees legs sit at 2, 3.
+        usdc.mint(address(vaultA), 1e9);
+        weth.mint(address(vaultA), 1e18);
+        // The pool position has 3000 of liquidity (other NFTs too) and last (7, 4)·Q128.
+        _soleOnRange(poolA, POS_LO, POS_HI, 3000, 7 * Q128, 4 * Q128, 720, 950);
+        uint256 orderAccrued0 = Math.mulDiv(Q128 / 3, 6, Q128);
+        uint256 poolAccrued0 = Math.mulDiv(Q128 / 3, 3000, Q128);
+        assertGt(poolAccrued0, 50 + orderAccrued0, "fixture: the update covers the order's whole entitlement");
+
+        // NFT 10: min(800, 720) = 720 and min(900, 950) = 900. NFT 11 then updates and collects from what is left:
+        // min(50 + orderAccrued0, 0 + poolAccrued0) and min(60, 50 + 0). Accruing at NFT 10 instead would let it
+        // take 800, and using the order's own liquidity for the update would leave the order orderAccrued0.
+        INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
+        _assertLeg(
+            p[2], address(vaultA), address(usdc), Math.mulDiv(720 + 50 + orderAccrued0, 3, 11), PositionKind.Fees
+        );
+        _assertLeg(p[3], address(vaultA), address(weth), Math.mulDiv(900 + 50, 3, 11), PositionKind.Fees);
     }
 
     /// @notice A holder without INVESTOR can neither redeem nor transfer out, so every leg is locked; the amounts
@@ -486,6 +569,22 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         _assertVaultADroppedVaultBKept();
     }
 
+    /// @notice A vault on another position manager: redeem would collect there, not where ownership is checked.
+    function test_revert_foreignPositionManager() public {
+        MockPositionManager otherNpm = new MockPositionManager();
+        vaultA.setPositionManager(address(otherNpm));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                UniswapV3PositionVaultsMetaBalanceAdapter.ForeignPositionManager.selector,
+                address(vaultA),
+                address(otherNpm)
+            )
+        );
+        meta.instancePositions(alice, _inst(address(vaultA)), address(0));
+        _assertVaultADroppedVaultBKept();
+        assertEq(meta.underlyingAssetsSupportedForInstances(_pair(address(vaultA), address(vaultB))).length, 2);
+    }
+
     function test_revert_sharesExceedSupply() public {
         vaultA.setBalance(alice, 12);
         vm.expectRevert(
@@ -505,8 +604,8 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     function test_identity_everyLeg_andProtocolName() public {
         _useGrowingPosition();
         vaultA.setRangedOrder(ORDER_ID, true);
-        usdc.setBalance(address(vaultA), 1e9);
-        weth.setBalance(address(vaultA), 1e18);
+        usdc.mint(address(vaultA), 1e9);
+        weth.mint(address(vaultA), 1e18);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
         assertEq(p.length, 4);

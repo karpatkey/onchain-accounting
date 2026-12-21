@@ -70,7 +70,54 @@ interface ISwapRouter {
     function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
 }
 
-interface INavGov {
+/// @dev The NonfungiblePositionManager calls the shared-range test makes as an outside LP.
+interface INonfungiblePositionManagerLike {
+    struct MintParams {
+        address token0;
+        address token1;
+        uint24 fee;
+        int24 tickLower;
+        int24 tickUpper;
+        uint256 amount0Desired;
+        uint256 amount1Desired;
+        uint256 amount0Min;
+        uint256 amount1Min;
+        address recipient;
+        uint256 deadline;
+    }
+
+    struct CollectParams {
+        uint256 tokenId;
+        address recipient;
+        uint128 amount0Max;
+        uint128 amount1Max;
+    }
+
+    function mint(MintParams calldata params)
+        external
+        payable
+        returns (uint256 tokenId, uint128 liquidity, uint256 amount0, uint256 amount1);
+    function collect(CollectParams calldata params) external payable returns (uint256 amount0, uint256 amount1);
+    function positions(uint256 tokenId)
+        external
+        view
+        returns (
+            uint96 nonce,
+            address operator,
+            address token0,
+            address token1,
+            uint24 fee,
+            int24 tickLower,
+            int24 tickUpper,
+            uint128 liquidity,
+            uint256 feeGrowthInside0LastX128,
+            uint256 feeGrowthInside1LastX128,
+            uint128 tokensOwed0,
+            uint128 tokensOwed1
+        );
+}
+
+interface INAVGov {
     function addMetaBalanceAdapter(address adapter, bytes32[] calldata instances) external;
     function hasRole(bytes32 role, address account) external view returns (bool);
 }
@@ -243,13 +290,13 @@ contract UniswapV3PositionVaultsMetaRobinhoodForkTest is VaultAdapterForkBase {
     /// @notice What the Robinhood Safe batch would do: register the adapter with the four vaults. The holder's NAV
     ///         rises by exactly the legs' value at the NAV's own prices.
     function test_fork_liveNav_registrationAddsTheLegsValue() public {
-        assertTrue(INavGov(NAV).hasRole(MANAGER, ROBINHOOD_SAFE), "MANAGER holder rotated - update ROBINHOOD_SAFE");
+        assertTrue(INAVGov(NAV).hasRole(MANAGER, ROBINHOOD_SAFE), "MANAGER holder rotated - update ROBINHOOD_SAFE");
         INAVCalculator.PositionBalance[] memory legs = _legs(VAULT_100, HOLDER);
         uint256 expected = _legsUsd(legs);
         int256 before = _navUsd(HOLDER);
 
         vm.prank(ROBINHOOD_SAFE);
-        INavGov(NAV).addMetaBalanceAdapter(address(adapter), _allVaults());
+        INAVGov(NAV).addMetaBalanceAdapter(address(adapter), _allVaults());
 
         int256 delta = _navUsd(HOLDER) - before;
         emit log_named_decimal_uint("vault value (USD)", expected, 8);
@@ -353,6 +400,52 @@ contract UniswapV3PositionVaultsMetaMainnetForkTest is VaultAdapterForkBase {
         _swap(WETH, USDC, 200 ether);
         assertEq(IPositionVault(VAULT).balanceOf(CURATOR_SAFE), IPositionVault(VAULT).totalSupply(), "sole holder");
         _assertLegsMatchRedeem(VAULT, CURATOR_SAFE, USDC, WETH);
+    }
+
+    /// @notice An outside LP's NFT on the vault position's own tick range shares its pool-level position, and the
+    ///         LP's collects between swaps update that position on touches the vault's NFT never sees. The legs
+    ///         still match the payout.
+    function test_fork_sharedTickRange_legsMatchTheRedeemPayout() public {
+        _openPositionAndOrder(true);
+        INonfungiblePositionManagerLike npm = INonfungiblePositionManagerLike(NPM);
+        (,,,,, int24 tickLower, int24 tickUpper,,,,,) = npm.positions(IPositionVault(VAULT).activeTokenId());
+
+        address lp = makeAddr("lp");
+        deal(USDC, lp, 100_000e6);
+        deal(WETH, lp, 30 ether);
+        vm.startPrank(lp);
+        IERC20(USDC).approve(NPM, type(uint256).max);
+        IERC20(WETH).approve(NPM, type(uint256).max);
+        (uint256 lpTokenId,,,) = npm.mint(
+            INonfungiblePositionManagerLike.MintParams({
+                token0: USDC,
+                token1: WETH,
+                fee: FEE,
+                tickLower: tickLower,
+                tickUpper: tickUpper,
+                amount0Desired: 100_000e6,
+                amount1Desired: 30 ether,
+                amount0Min: 0,
+                amount1Min: 0,
+                recipient: lp,
+                deadline: block.timestamp
+            })
+        );
+        vm.stopPrank();
+
+        INonfungiblePositionManagerLike.CollectParams memory lpCollect = INonfungiblePositionManagerLike.CollectParams({
+            tokenId: lpTokenId, recipient: lp, amount0Max: type(uint128).max, amount1Max: type(uint128).max
+        });
+        for (uint256 i; i < 4; ++i) {
+            uint256 usdcOut = _swap(WETH, USDC, 150 ether);
+            _swap(USDC, WETH, usdcOut);
+            vm.prank(lp);
+            npm.collect(lpCollect);
+        }
+
+        (uint256 fees0, uint256 fees1) = _assertLegsMatchRedeem(VAULT, investor, USDC, WETH);
+        assertGt(fees0, 0, "USDC fees reported");
+        assertGt(fees1, 0, "WETH fees reported");
     }
 
     /// @notice Revoking INVESTOR leaves the holder unable to redeem: the same amounts are reported, locked.

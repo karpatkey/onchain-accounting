@@ -7,6 +7,7 @@ contract MockUniswapV3PositionVault {
     string public name;
     uint256 public totalSupply;
     uint256 public activeTokenId;
+    address public positionManager;
     mapping(address => uint256) public balanceOf;
 
     address internal _pool;
@@ -38,6 +39,10 @@ contract MockUniswapV3PositionVault {
         balanceOf[account] = shares;
     }
 
+    function setPositionManager(address positionManager_) external {
+        positionManager = positionManager_;
+    }
+
     function setActiveTokenId(uint256 tokenId) external {
         activeTokenId = tokenId;
     }
@@ -66,18 +71,3 @@ contract MockUniswapV3PositionVault {
     }
 }
 
-/// @notice ERC20-like mock with settable balances, for a vault's idle token balances.
-contract MockBalanceToken {
-    string public symbol;
-    uint8 public decimals;
-    mapping(address => uint256) public balanceOf;
-
-    constructor(string memory symbol_, uint8 decimals_) {
-        symbol = symbol_;
-        decimals = decimals_;
-    }
-
-    function setBalance(address account, uint256 amount) external {
-        balanceOf[account] = amount;
-    }
-}

@@ -6,7 +6,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 import {BridgeV2Config} from "script/utils/BridgeV2Config.sol";
 import {SafeTxBuilder} from "script/utils/SafeTxBuilder.sol";
-import {DeployBridgeV2} from "script/deploy/06_DeployBridgeV2.s.sol";
+import {DeployBridgeV2} from "script/deploy/12_DeployBridgeV2.s.sol";
 import {WireBridgeV2} from "script/manage/WireBridgeV2.s.sol";
 import {IBridgeEscrowV2} from "src/bridge/v2/interfaces/IBridgeEscrowV2.sol";
 import {BridgeEscrowV2} from "src/bridge/v2/BridgeEscrowV2.sol";
@@ -297,6 +297,8 @@ contract DeployWireBridgeV2ForkTest is TestEnvConfigurator {
     //
 
     /// @notice The dispatch-enabling step refuses when the destination is not fully wired ON-CHAIN (live reads).
+    /// @dev On a destination where the destination batch never executed, the escrow's write-once adapter slot is
+    ///      the first live check to fail.
     function testFork_dispatchBatchRefusesWhenDestinationNotWired() public {
         WireBridgeV2.ChainDeployments[] memory remotesDestination = new WireBridgeV2.ChainDeployments[](1);
         remotesDestination[0] =
@@ -307,9 +309,73 @@ contract DeployWireBridgeV2ForkTest is TestEnvConfigurator {
                 "Error(string)",
                 string(
                     abi.encodePacked(
-                        "destination not wired: route/asset ",
-                        vm.toString(InvoiceV2Lib.routeId(MAINNET_CHAIN_ID, ARBITRUM_CHAIN_ID, CCIP_ID)),
-                        " not registered with the expected token; execute the destination batch first"
+                        "destination not wired: escrow ",
+                        vm.toString(address(destinationEscrow)),
+                        " has adapter ",
+                        vm.toString(CCIP_ID),
+                        " registered as ",
+                        vm.toString(address(0)),
+                        ", not the recorded ",
+                        vm.toString(address(destinationCcip)),
+                        "; fix the deployment record or re-run the destination batch"
+                    )
+                )
+            )
+        );
+        harness.dispatchBatch(
+            _fundConfig(),
+            _deployments(address(sourceEscrow), address(sourceCcip), sourceStargate, MAINNET_CHAIN_ID),
+            remotesDestination
+        );
+    }
+
+    /// @notice The recorded destination adapter must BE the one the destination escrow registered: a stale record
+    ///      naming a second adapter bound to the same escrow (with the same trusted sibling) would otherwise pass
+    ///      every other gate check and send this chain's deliveries to a contract whose releases the escrow
+    ///      refuses forever (the write-once slot stays with the first adapter).
+    function testFork_dispatchBatchRefusesStaleRecordedDestinationAdapter() public {
+        // the destination leg fully wired, exactly as the destination batch leaves it
+        vm.chainId(ARBITRUM_CHAIN_ID);
+        vm.startPrank(governance);
+        destinationEscrow.registerAdapter(CCIP_ID, address(destinationCcip));
+        destinationEscrow.registerRoute(MAINNET_CHAIN_ID, ARBITRUM_CHAIN_ID, CCIP_ID, ASSET, MAINNET_USDC);
+        destinationCcip.setTrustedSibling(MAINNET_CHAIN_ID, _siblingOf(address(sourceCcip)));
+        destinationEscrow.enableRelease(InvoiceV2Lib.routeId(MAINNET_CHAIN_ID, ARBITRUM_CHAIN_ID, CCIP_ID));
+        vm.stopPrank();
+
+        // a second CCIP adapter, deployed later and bound to the SAME escrow, with the same trusted sibling —
+        // indistinguishable from the recorded one by every preflight the gate had before the registered-adapter
+        // check
+        uint64[] memory chains = new uint64[](1);
+        chains[0] = MAINNET_CHAIN_ID;
+        uint64[] memory selectors = new uint64[](1);
+        selectors[0] = ETHEREUM_SELECTOR;
+        uint64[] memory delays = new uint64[](1);
+        delays[0] = DELAY_ETHEREUM;
+        CcipBridgeAdapterV2 secondAdapter = new CcipBridgeAdapterV2(
+            address(destinationEscrow), address(new MockCcipRouter()), chains, selectors, delays
+        );
+        vm.prank(governance);
+        secondAdapter.setTrustedSibling(MAINNET_CHAIN_ID, _siblingOf(address(sourceCcip)));
+
+        WireBridgeV2.ChainDeployments[] memory remotesDestination = new WireBridgeV2.ChainDeployments[](1);
+        remotesDestination[0] =
+            _deployments(address(destinationEscrow), address(secondAdapter), destinationStargate, ARBITRUM_CHAIN_ID);
+        vm.chainId(MAINNET_CHAIN_ID);
+        vm.expectRevert(
+            abi.encodeWithSignature(
+                "Error(string)",
+                string(
+                    abi.encodePacked(
+                        "destination not wired: escrow ",
+                        vm.toString(address(destinationEscrow)),
+                        " has adapter ",
+                        vm.toString(CCIP_ID),
+                        " registered as ",
+                        vm.toString(address(destinationCcip)),
+                        ", not the recorded ",
+                        vm.toString(address(secondAdapter)),
+                        "; fix the deployment record or re-run the destination batch"
                     )
                 )
             )

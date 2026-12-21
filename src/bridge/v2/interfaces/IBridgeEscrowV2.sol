@@ -43,6 +43,9 @@ interface IBridgeEscrowV2 {
     function nonce() external view returns (uint64);
 
     function registerAdapter(bytes32 adapterId, address adapter) external;
+    /// @notice The write-once per-id adapter slot (zero until registered); the wiring scripts read it live to
+    ///         gate a dispatch batch on the destination escrow actually holding the recorded adapter.
+    function registeredAdapter(bytes32 adapterId) external view returns (address);
     function registerRoute(uint64 srcChainId, uint64 dstChainId, bytes32 adapterId, bytes32 asset, address token)
         external;
     function setDispatchEligible(bytes32 routeId, bool on) external;

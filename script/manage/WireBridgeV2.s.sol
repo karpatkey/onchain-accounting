@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity ^0.8.28;
+pragma solidity ^0.8;
 
 import {Script} from "forge-std/Script.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -12,13 +12,24 @@ import {BridgeEscrowV2} from "../../src/bridge/v2/BridgeEscrowV2.sol";
 import {IBridgeAdapterV2} from "../../src/bridge/v2/interfaces/IBridgeAdapterV2.sol";
 import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 
+/// @dev The only Safe member the wiring output depends on: the batch is generated FOR a Safe, so the configured
+///      governance must answer this (a timelock or EOA cannot sign the batch, and `onlyGovernance` would refuse
+///      its executor's direct calls anyway).
+interface ISafe {
+    function getThreshold() external view returns (uint256);
+}
+
 /// @title WireBridgeV2
 /// @notice Emits the fund governance's Safe transaction batches that wire one fund's bridge v2 routes, in the
 ///         spec §9 rollout order, with live preflight assertions — the script refuses (reverts, writing nothing)
 ///         if any fails.
 /// @dev Governance is constructor-immutable on the escrow and adapters, so EVERY wiring step is a transaction of
 ///      the fund's governance Safe on the chain it runs on; this script broadcasts nothing — it writes one Safe
-///      batch for the Safe UI.
+///      batch for the Safe UI. The output is Safe-only: the escrow's `onlyGovernance` checks the configured
+///      governance address itself, so a timelock governance could not execute these direct calls through its
+///      Safe either, and a timelock cannot sign a Safe batch — `run()` refuses any governance that does not
+///      answer a Safe's `getThreshold()` (a timelock must schedule the wiring calls through its own proposal
+///      flow instead).
 ///
 ///      Phases (BRIDGE_V2_PHASE, default "destination"), in execution order:
 ///        1. "destination" — for every fund route ENDING on the current chain (spec §9 per route):
@@ -90,6 +101,7 @@ contract WireBridgeV2 is Script {
         bool destinationPhase = _eq(phase, PHASE_DESTINATION);
         require(destinationPhase || _eq(phase, PHASE_DISPATCH), "BRIDGE_V2_PHASE must be destination|dispatch");
         dryRun = vm.envOr("BRIDGE_V2_DRY_RUN", false);
+        _requireSafeGovernance(fundCfg.governance);
 
         uint256 chainId = block.chainid; // run per chain: --fork-url (or --rpc-url) of that chain
         if (!dryRun) {
@@ -153,7 +165,7 @@ contract WireBridgeV2 is Script {
         d.fund = json.readAddress(".fund");
         d.governance = json.readAddress(".governance");
         d.epochLength = uint64(json.readUint(".epochLength"));
-        require(d.escrow != address(0), "deployment record: no escrow (run 06_DeployBridgeV2 first)");
+        require(d.escrow != address(0), "deployment record: no escrow (run 12_DeployBridgeV2 first)");
     }
 
     function _readRemoteDeployments(BridgeV2Config.FundConfig memory fundCfg, uint256 chainId, bool destinationPhase)
@@ -448,6 +460,20 @@ contract WireBridgeV2 is Script {
     // Live preflights
     //
 
+    /// @dev The batch this script writes is a Safe Transaction Service file whose signer/executor is the
+    ///      configured governance itself. A timelock cannot sign a Safe batch, and its controlling Safe cannot
+    ///      execute these direct calls either — the escrow and adapters check `msg.sender == governance`, which
+    ///      would be the timelock, not the Safe. Refuse everything but a real Safe up front: probe the only
+    ///      member every Safe (>= 0.0.1) exposes and no timelock or EOA does.
+    function _requireSafeGovernance(address governance) private view {
+        (bool ok, bytes memory ret) = governance.staticcall(abi.encodeCall(ISafe.getThreshold, ()));
+        require(
+            ok && ret.length >= 32 && abi.decode(ret, (uint256)) >= 1,
+            "governance must be the fund's Safe: WireBridgeV2 emits Safe batches (a timelock governance must"
+            " schedule the wiring calls through its own proposal flow; an EOA governance cannot sign a batch)"
+        );
+    }
+
     function _assertEscrowMatchesConfig(
         ChainDeployments memory d,
         BridgeV2Config.FundConfig memory fundCfg,
@@ -516,6 +542,28 @@ contract WireBridgeV2 is Script {
     ) private view {
         IBridgeEscrowV2 dst = IBridgeEscrowV2(remote.escrow);
         bytes32 asset = BridgeV2Config.assetId(r.asset);
+        // The recorded destination adapter must BE the one the destination escrow registered: the deliveries this
+        // batch's routes send only release back to the escrow's registered adapter, so a stale record naming a
+        // second deployed adapter (same escrow binding, same sibling after a manual set) would pass every check
+        // below and permanently send to a contract whose releases the escrow refuses.
+        bytes32 adapterId = BridgeV2Config.adapterId(r.adapter);
+        if (dst.registeredAdapter(adapterId) != remoteAdapter) {
+            revert(
+                string(
+                    abi.encodePacked(
+                        "destination not wired: escrow ",
+                        vm.toString(remote.escrow),
+                        " has adapter ",
+                        vm.toString(adapterId),
+                        " registered as ",
+                        vm.toString(dst.registeredAdapter(adapterId)),
+                        ", not the recorded ",
+                        vm.toString(remoteAdapter),
+                        "; fix the deployment record or re-run the destination batch"
+                    )
+                )
+            );
+        }
         if (dst.registeredToken(routeId, asset) != r.dstToken) {
             revert(
                 string(
@@ -588,7 +636,7 @@ contract WireBridgeV2 is Script {
                 abi.encodePacked(
                     "no deployment record for chain ",
                     vm.toString(uint256(chainId)),
-                    " (run 06_DeployBridgeV2 there first)"
+                    " (run 12_DeployBridgeV2 there first)"
                 )
             )
         );

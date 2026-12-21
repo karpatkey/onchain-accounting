@@ -371,15 +371,16 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     }
 
     /// @notice The cap is what the pool position holds once the NFT's collect has updated it: its recorded fees
-    ///         plus its own accrual. Here it records 1 wei less of each token than the NFT, and accrues the same.
+    ///         plus its own accrual. Here it records 11 wei less of each token than the NFT (11, so the 3/11 holding
+    ///         keeps the difference), and accrues the same.
     function test_fees_capCountsThePoolPositionsOwnAccrual() public {
         _useGrowingPosition();
         (uint256 owed0, uint256 owed1) = _growingOwed();
-        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 10, 12);
+        _soleOnRange(poolA, POS_LO, POS_HI, POS_LIQ, 3 * Q128, Q128, 0, 2);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
-        _assertLeg(p[2], address(vaultA), address(usdc), Math.mulDiv(owed0 - 1, 3, 11), PositionKind.Fees);
-        _assertLeg(p[3], address(vaultA), address(weth), Math.mulDiv(owed1 - 1, 3, 11), PositionKind.Fees);
+        _assertLeg(p[2], address(vaultA), address(usdc), Math.mulDiv(owed0 - 11, 3, 11), PositionKind.Fees);
+        _assertLeg(p[3], address(vaultA), address(weth), Math.mulDiv(owed1 - 11, 3, 11), PositionKind.Fees);
     }
 
     /// @notice Two vault NFTs on one tick range draw on one pool position: the order gets only what the position's

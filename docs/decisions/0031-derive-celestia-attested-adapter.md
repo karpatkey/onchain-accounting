@@ -99,7 +99,10 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      `FeedData(bytes data,uint256 deadline,uint64 timestamp)`, domain name `Lyra{Spot,Forward,Rate,Vol}Feed`,
      version "1", chain 957, verifying contract = that feed's Derive-chain address (12 addresses for ETH, BTC, HYPE,
      each checked against both signers). Every item must carry one signature from each of the pricer's fixed signers
-     (today `0xe920…4f18`, `0xee68…e763`), be within its deadline, not be from the future, and be used; items that
+     (today `0xe920…4f18`, `0xee68…e763`), be within its deadline, be at most 30 s ahead of the block
+     (`MAX_FEED_CLOCK_SKEW`: Derive's clock against a block up to one slot behind; such an item counts as age 0), carry
+     the `confidence` Derive publishes (exactly 1e18 for spot, forward and rate; at least 0.95e18, the recorded value,
+     for vol: a lower value is Derive flagging the item, and the submit is refused), and be used; items that
      price a live option or a collateral asset must be at most 5 minutes old, and the spot, forward, rate and vol
      items of each live option must lie within 60 seconds of each other (`MAX_FEED_SPREAD`), so each option is valued
      from one snapshot rather than a mix the submitter picks from the 5-minute window. Markets are checked
@@ -120,8 +123,9 @@ that changed in the batch appear. A prototype (`derive-spike/onchain`) verifies 
      model that blend, so it refuses a live option that close to its expiry (`InSettlementWindow`); the settlement
      guard settles outside those windows. Once expired, the option is valued at the settlement price (next item).
    - **Expired option:** intrinsic value at Derive's settlement price, (currentSpotAggregate −
-     settlementStartAggregate) / 1800 from the forward item stamped at the expiry. Checked against Derive's
-     published settlement of ETH-20261116: 1819.511710943306, all digits.
+     settlementStartAggregate) / 1800 from the forward item stamped at the expiry; an empty or inverted window
+     (currentSpotAggregate ≤ settlementStartAggregate) is refused, since it would settle at 0 and read a long put
+     at its full strike. Checked against Derive's published settlement of ETH-20261116: 1819.511710943306, all digits.
    - **How close to Derive's mark.** On subaccount 108093 (177 options), from a snapshot where the feeds were
      identical before and after `public/margin_watch`, the same formula in Python matched Derive's marks with a
      median gap of 0.00008%, worst 0.10%, $0.08 on $46,629. Not bit-exact: Derive's pricing code is not public. The

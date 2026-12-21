@@ -635,12 +635,67 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
     function test_revert_feedFromFuture() public {
         DeriveBlobBuilder.Blob memory b = _expiredBlob();
         IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
-        fd.forwards = _fwds1(_fwd(OPT_HYPE, EXPIRED, 0, LATEST_EXPIRED, NOW_T + 1, DEADLINE));
+        uint256 ts = NOW_T + DeriveOptionPricer(address(adapter.PRICER())).MAX_FEED_CLOCK_SKEW() + 1;
+        fd.forwards = _fwds1(_fwd(OPT_HYPE, EXPIRED, 0, LATEST_EXPIRED, ts, DEADLINE));
         _expectSubmitRevert(
             alice,
             b.payload(_ps1(b.proof(0, 100, false)), fd),
-            abi.encodeWithSelector(IDeriveOptionPricer.FeedFromFuture.selector, NOW_T + 1)
+            abi.encodeWithSelector(IDeriveOptionPricer.FeedFromFuture.selector, ts)
         );
+    }
+
+    /// @dev Derive's clock may run ahead of a block up to one slot behind wall time: items stamped up to
+    ///      `MAX_FEED_CLOCK_SKEW` ahead are accepted and price as if stamped now.
+    function test_feedsWithinClockSkew_priceAsNow() public {
+        IDeriveOptionPricer pricer = adapter.PRICER();
+        uint256 ts = NOW_T + DeriveOptionPricer(address(adapter.PRICER())).MAX_FEED_CLOCK_SKEW();
+        IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
+        fd.spots = _spots1(_spot(OPT_HYPE, SPOT, ts, DEADLINE));
+        fd.forwards = _fwds1(_fwd(OPT_HYPE, LIVE, 0, 0, ts, DEADLINE));
+        fd.rates = _rates1(_rate(OPT_HYPE, LIVE, ts, DEADLINE));
+        fd.vols = _vols1(_vol(OPT_HYPE, LIVE, ts, DEADLINE));
+        (int256[] memory ahead,) = pricer.values(abi.encode(fd), _liveCall(10e12), new address[](0));
+        (int256[] memory now_,) = pricer.values(_liveFeedsWithRate(5e16), _liveCall(10e12), new address[](0));
+        assertGt(now_[0], 0, "fixture: the long has value");
+        assertEq(ahead[0], now_[0]);
+    }
+
+    function test_revert_spotConfidenceBelowFull() public {
+        IDeriveOptionPricer.Feeds memory fd = abi.decode(_liveFeedsWithRate(5e16), (IDeriveOptionPricer.Feeds));
+        fd.spots[0].confidence = 0.99e18;
+        fd.spots[0].signatures = _signBy(KEY_1, KEY_2, _spotDigest(fd.spots[0]));
+        IDeriveOptionPricer pricer = adapter.PRICER();
+        vm.expectRevert(abi.encodeWithSelector(IDeriveOptionPricer.BadConfidence.selector, 0.99e18));
+        pricer.values(abi.encode(fd), _liveCall(10e12), new address[](0));
+    }
+
+    function test_revert_forwardConfidenceAboveFull() public {
+        IDeriveOptionPricer.Feeds memory fd = _expiredFeeds();
+        fd.forwards[0].confidence = 1e18 + 1;
+        fd.forwards[0].signatures = _signBy(KEY_1, KEY_2, _fwdDigest(fd.forwards[0]));
+        DeriveBlobBuilder.Blob memory b = _expiredBlob();
+        _expectSubmitRevert(
+            alice,
+            b.payload(_ps1(b.proof(0, 100, false)), fd),
+            abi.encodeWithSelector(IDeriveOptionPricer.BadConfidence.selector, 1e18 + 1)
+        );
+    }
+
+    /// @dev Vol items carry 0.95e18 in every recorded fetch: accepted and priced as at 1e18; one step lower is refused.
+    function test_volConfidence_floorAcceptedBelowRefused() public {
+        IDeriveOptionPricer pricer = adapter.PRICER();
+        uint256 floor = DeriveOptionPricer(address(adapter.PRICER())).MIN_VOL_CONFIDENCE();
+        IDeriveOptionPricer.Feeds memory fd = abi.decode(_liveFeedsWithRate(5e16), (IDeriveOptionPricer.Feeds));
+        fd.vols[0].confidence = floor;
+        fd.vols[0].signatures = _signBy(KEY_1, KEY_2, _volDigest(fd.vols[0]));
+        (int256[] memory atFloor,) = pricer.values(abi.encode(fd), _liveCall(10e12), new address[](0));
+        (int256[] memory atFull,) = pricer.values(_liveFeedsWithRate(5e16), _liveCall(10e12), new address[](0));
+        assertEq(atFloor[0], atFull[0]);
+
+        fd.vols[0].confidence = floor - 1;
+        fd.vols[0].signatures = _signBy(KEY_1, KEY_2, _volDigest(fd.vols[0]));
+        vm.expectRevert(abi.encodeWithSelector(IDeriveOptionPricer.BadConfidence.selector, floor - 1));
+        pricer.values(abi.encode(fd), _liveCall(10e12), new address[](0));
     }
 
     function test_revert_unmappedFeed() public {
@@ -680,6 +735,20 @@ contract DeriveCelestiaAttestedBalanceAdapterTest is BalanceAdapterTestBase {
         DeriveBlobBuilder.Blob memory b = _expiredBlob();
         IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
         fd.forwards = _fwds1(_fwd(OPT_HYPE, EXPIRED, LATEST_EXPIRED, 0, EXPIRED, DEADLINE));
+        _expectSubmitRevert(
+            alice,
+            b.payload(_ps1(b.proof(0, 100, false)), fd),
+            abi.encodeWithSelector(IDeriveOptionPricer.SettlementWindowInverted.selector, OPT_HYPE, EXPIRED)
+        );
+    }
+
+    /// @dev Equal aggregates would settle at 0, reading alice's long put at its full strike of 70.
+    function test_revert_settlementWindowEmpty() public {
+        DeriveBlobBuilder.Rec memory r = _rec(100, alice, DERIVE_SIX, 0);
+        r.opts = _opts1(_opt(OPT_HYPE, 70e8, false, 1e12, EXPIRED));
+        DeriveBlobBuilder.Blob memory b = _blob(r, _rec(101, bob, DERIVE_A, 1e12));
+        IDeriveOptionPricer.Feeds memory fd = DeriveBlobBuilder.noFeeds();
+        fd.forwards = _fwds1(_fwd(OPT_HYPE, EXPIRED, LATEST_EXPIRED, LATEST_EXPIRED, EXPIRED, DEADLINE));
         _expectSubmitRevert(
             alice,
             b.payload(_ps1(b.proof(0, 100, false)), fd),

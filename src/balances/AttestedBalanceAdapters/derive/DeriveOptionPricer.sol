@@ -52,6 +52,20 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
     ///         Derive's four kinds sit within 22 s of each other for every option in the recorded fetches, hence 60 s.
     uint256 public constant MAX_FEED_SPREAD = 60 seconds;
 
+    /// @notice How far an item's timestamp may run ahead of `block.timestamp`. Derive stamps items with its own clock,
+    ///         and a submit simulated against the latest block sees a `block.timestamp` up to one slot behind wall
+    ///         time, so a just-fetched item would otherwise revert the same-slot submit. An item from the future is
+    ///         treated as age 0 by the freshness checks, so the skew adds at most 30 s to an item's usable life.
+    uint256 public constant MAX_FEED_CLOCK_SKEW = 30 seconds;
+
+    /// @notice Lowest accepted `confidence` of a vol item. Every vol item in the recorded fetches carries 0.95e18;
+    ///         spot, forward and rate items carry 1e18 and must carry exactly that (as the HYPE spot feed requires).
+    ///         Derive signs the field but its mark does not use it, so a lower value means Derive flagged the item as
+    ///         doubtful: the submit is refused rather than priced from it.
+    uint256 public constant MIN_VOL_CONFIDENCE = 0.95e18;
+
+    uint256 private constant _FULL_CONFIDENCE = 1e18;
+
     /// @dev A strike is 8-decimal USD; prices are 1e18.
     uint256 private constant _STRIKE_TO_WAD = 1e10;
 
@@ -209,7 +223,8 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
 
         if (expiry <= block.timestamp) {
             if (fw.timestamp != expiry) revert SettlementNotPublished(asset, expiry);
-            if (fw.currentSpotAggregate < fw.settlementStartAggregate) {
+            // An empty window (equal aggregates) would settle at 0 and read a long put at its full strike.
+            if (fw.currentSpotAggregate <= fw.settlementStartAggregate) {
                 revert SettlementWindowInverted(asset, expiry);
             }
             uint256 settle = (fw.currentSpotAggregate - fw.settlementStartAggregate) / _SETTLEMENT_SAMPLES;
@@ -287,6 +302,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
 
         for (uint256 i; i < ns; ++i) {
             SpotFeed memory it = f.spots[i];
+            _requireConfidence(it.confidence, _FULL_CONFIDENCE);
             _verifySigned(
                 _SPOT_NAME,
                 _marketFor(it.optionAsset).spotFeed,
@@ -298,6 +314,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         }
         for (uint256 i; i < nf; ++i) {
             ForwardFeed memory it = f.forwards[i];
+            _requireConfidence(it.confidence, _FULL_CONFIDENCE);
             bytes memory data =
                 abi.encode(it.expiry, it.settlementStartAggregate, it.currentSpotAggregate, it.fwdDiff, it.confidence);
             _verifySigned(
@@ -306,6 +323,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         }
         for (uint256 i; i < nr; ++i) {
             RateFeed memory it = f.rates[i];
+            _requireConfidence(it.confidence, _FULL_CONFIDENCE);
             _verifySigned(
                 _RATE_NAME,
                 _marketFor(it.optionAsset).rateFeed,
@@ -317,6 +335,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         }
         for (uint256 i; i < nv; ++i) {
             VolFeed memory it = f.vols[i];
+            _requireConfidence(it.confidence, MIN_VOL_CONFIDENCE);
             bytes memory data =
                 abi.encode(it.expiry, it.a, it.b, it.rho, it.m, it.sigma, it.sviFwd, it.refTau, it.confidence);
             _verifySigned(_VOL_NAME, _marketFor(it.optionAsset).volFeed, data, it.deadline, it.timestamp, it.signatures);
@@ -344,7 +363,7 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         bytes[] memory sigs
     ) private view {
         if (block.timestamp > deadline) revert FeedExpired(deadline);
-        if (timestamp > block.timestamp) revert FeedFromFuture(timestamp);
+        if (timestamp > block.timestamp + MAX_FEED_CLOCK_SKEW) revert FeedFromFuture(timestamp);
         bytes32 structHash = keccak256(abi.encode(_FEED_TYPEHASH, keccak256(data), deadline, timestamp));
         bytes32 domain = keccak256(abi.encode(_DOMAIN_TYPEHASH, nameHash, _VERSION_HASH, _DERIVE_CHAIN_ID, feed));
         bytes32 digest = MessageHashUtils.toTypedDataHash(domain, structHash);
@@ -367,9 +386,14 @@ contract DeriveOptionPricer is IDeriveOptionPricer {
         revert UnknownSigner(who);
     }
 
-    /// @dev Freshness of a live-pricing item. `_verifySigned` already refused timestamps after `block.timestamp`.
+    function _requireConfidence(uint256 confidence, uint256 min) private pure {
+        if (confidence < min || confidence > _FULL_CONFIDENCE) revert BadConfidence(confidence);
+    }
+
+    /// @dev Freshness of a live-pricing item. An item up to {MAX_FEED_CLOCK_SKEW} ahead of `block.timestamp` (all
+    ///      `_verifySigned` lets through) counts as age 0.
     function _requireFresh(uint256 timestamp) private view {
-        if (block.timestamp - timestamp > MAX_FEED_AGE) revert FeedStale(timestamp);
+        if (timestamp < block.timestamp && block.timestamp - timestamp > MAX_FEED_AGE) revert FeedStale(timestamp);
     }
 
     /// @dev The four items of one live option lie within {MAX_FEED_SPREAD} of each other.

@@ -95,12 +95,18 @@ interface IDeriveOptionPricer {
     error UnknownSigner(address signer);
     error DuplicateSignature(address signer);
     error FeedExpired(uint256 deadline);
+    /// @notice An item's timestamp is more than `MAX_FEED_CLOCK_SKEW` after `block.timestamp`.
     error FeedFromFuture(uint256 timestamp);
+    /// @notice An item's signed `confidence` is outside its accepted range: exactly 1e18 for spot, forward and rate
+    ///         items, [`MIN_VOL_CONFIDENCE`, 1e18] for vol items.
+    error BadConfidence(uint256 confidence);
     error FeedStale(uint256 timestamp);
     error MissingSpot(address optionAsset);
     error MissingFeed(address optionAsset, uint256 expiry);
     error ZeroSpot(address optionAsset);
     error SettlementNotPublished(address optionAsset, uint256 expiry);
+    /// @notice The settlement window of an expired option is inverted or empty (currentSpotAggregate ≤
+    ///         settlementStartAggregate).
     error SettlementWindowInverted(address optionAsset, uint256 expiry);
     error UnusedFeed(address optionAsset);
     /// @notice The four items pricing one live option span more than `MAX_FEED_SPREAD` (oldest and newest timestamp).
@@ -111,7 +117,8 @@ interface IDeriveOptionPricer {
 
     /// @notice Values `options` at Derive's mark and prices `spotAssets` at Derive's signed spot, from `feeds`
     ///         (`abi.encode(Feeds)`), at `block.timestamp`.
-    /// @dev Every feed item must be signed by every signer, be within its deadline and not from the future, and be
+    /// @dev Every feed item must be signed by every signer, be within its deadline, be at most `MAX_FEED_CLOCK_SKEW`
+    ///      ahead of `block.timestamp`, carry an accepted `confidence` ({BadConfidence}), and be
     ///      used by an option or a spot asset. A live option (expiry after now) is Black-76 on Derive's SVI slice with
     ///      F = spot + fwdDiff, discounted at its signed rate item when short and at that rate floored at 0 when long;
     ///      its spot, forward, rate and vol items must be at most `MAX_FEED_AGE` old. A live option expiring within

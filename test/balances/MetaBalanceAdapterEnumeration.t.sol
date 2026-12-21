@@ -95,6 +95,9 @@ import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/Ori
 import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
+import {
+    FlexTroveManagersMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/FlexTroveManagersMetaBalanceAdapter.sol";
 import {FluidFTokensMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidFTokensMetaBalanceAdapter.sol";
 import {FluidVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/FluidVaultsMetaBalanceAdapter.sol";
 import {
@@ -501,7 +504,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 
     /// @dev Pinned so adding an adapter fails `test_metaAdapterEnumerationCensus` until the author also adds it to
     ///      `test_everyMetaAdapter_advertisesItsCoordinateUnlessItDeclaresOtherwise`.
-    uint256 internal constant META_ADAPTER_COUNT = 44;
+    uint256 internal constant META_ADAPTER_COUNT = 45;
 
     /// @dev A coordinate with dirty high bits, for the two adapters whose instance is a raw `bytes32` rather than
     ///      an address. Deliberately un-address-like: it proves those adapters really do override
@@ -575,6 +578,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         i += _assertAdvertisesCoordinate(new YoVaultsMetaBalanceAdapter(n), "YoVaults");
         i += _assertAdvertisesCoordinate(new OriginARMsMetaBalanceAdapter(n), "OriginARMs");
         i += _assertAdvertisesCoordinate(new YieldBasisMarketsMetaBalanceAdapter(n), "YieldBasisMarkets");
+        i += _assertAdvertisesCoordinate(new FlexTroveManagersMetaBalanceAdapter(n), "FlexTroveManagers");
         i += _assertAdvertisesCoordinate(new FluidFTokensMetaBalanceAdapter(n), "FluidFTokens");
         i += _assertAdvertisesCoordinate(
             new FluidVaultsMetaBalanceAdapter(address(new FluidVaultResolverStub()), n), "FluidVaults"

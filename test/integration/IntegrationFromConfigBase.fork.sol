@@ -82,6 +82,9 @@ import {OriginARMsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/Ori
 import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
+import {
+    FlexTroveManagersMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/FlexTroveManagersMetaBalanceAdapter.sol";
 import {InvertedChainlinkCustomPriceFeed} from "src/prices/protocols/InvertedChainlinkCustomPriceFeed.sol";
 import {ChainlinkCrossRateCustomPriceFeed} from "src/prices/protocols/ChainlinkCrossRateCustomPriceFeed.sol";
 import {MorphoMarketsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoMarketsMetaBalanceAdapter.sol";
@@ -724,6 +727,9 @@ abstract contract IntegrationFromConfigBase is TestEnvConfigurator {
         }
         if (_equals(name, "YieldBasisMarketsMeta")) {
             return address(new YieldBasisMarketsMetaBalanceAdapter(navAddr));
+        }
+        if (_equals(name, "FlexTroveManagersMeta")) {
+            return address(new FlexTroveManagersMetaBalanceAdapter(navAddr));
         }
         if (_equals(name, "GearboxV3MarketsMeta")) {
             return _deployGearboxV3MarketsMeta(name, navAddr);

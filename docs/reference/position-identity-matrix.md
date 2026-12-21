@@ -106,7 +106,7 @@ split legs of the withdrawal-queue / cooldown adapters, which each emit a `Suppl
 | `Collateral` | 7 | Aave V3, Spark, Compound V3, Morpho Markets, Fluid Vaults, Euler vaults, Gearbox credit accounts |
 | `Staking` | 13 | Safety Module (locked + unlocked stake), Umbrella (locked + unlocked stake), StakeWise V3, Cap stcUSD, Nexus staked NXM, Balancer gauges ×2, Curve gauge ×2, Convex ×2 (each: per-coin split + undecomposable-pool LP fallback) |
 | `Rewards` | 11 | SM, Umbrella, Nexus staked NXM, Compound V3, Balancer gauges ×2, Curve gauge, Convex |
-| `Fees` | 2 | Uniswap V3 (PancakeSwap V3 inherits) |
+| `Fees` | 4 | Uniswap V3 (PancakeSwap V3 inherits), kpk Uniswap V3 position vaults |
 
 ## Other observable invariants
 

@@ -284,7 +284,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
 
     /// @notice Position + ranged order + idle: both NFTs' slices and fees are summed, idle is pro-rated per token.
     function test_positionOrderAndIdle_sumBothNftsAndProRateIdle() public {
-        vaultA.setRangedOrder(ORDER_ID, true);
+        vaultA.setRangedOrder(ORDER_ID);
         uint256 idle0 = 123_456_789_012;
         uint256 idle1 = 987_654_321_098_765;
         usdc.mint(address(vaultA), idle0);
@@ -320,7 +320,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         _setPoolAFeeGrowth();
         _mint(address(vaultA), 8, address(usdc), 500, POS_LO, POS_HI, 0, 0, 0, 700, 900);
         vaultA.setActiveTokenId(0);
-        vaultA.setRangedOrder(8, false);
+        vaultA.setRangedOrder(8);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
         assertEq(p.length, 2, "no Supplied legs");
@@ -333,7 +333,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     ///         so the separately floored legs land exactly one unit under the payout.
     function test_legsNeverExceedRedeemPayout() public {
         _useGrowingPosition();
-        vaultA.setRangedOrder(ORDER_ID, false);
+        vaultA.setRangedOrder(ORDER_ID);
         uint256 idle0 = 11 * 1e10 + 7;
         uint256 idle1 = 5e17 + 1;
         usdc.mint(address(vaultA), idle0);
@@ -389,7 +389,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     ///         collect left. Capping each NFT on its own would report 1000 + 300 of token0.
     function test_fees_twoNftsOnOneRangeShareThePoolHolding() public {
         _mint(address(vaultA), 9, address(usdc), 500, POS_LO, POS_HI, ORDER_LIQ, 0, 0, 300, 400);
-        vaultA.setRangedOrder(9, true);
+        vaultA.setRangedOrder(9);
         _setPoolPosition(poolA, POS_LO, POS_HI, POS_LIQ + ORDER_LIQ, 0, 0, 1100, 2400);
 
         INAVCalculator.PositionBalance[] memory p = _legsA(address(0));
@@ -406,7 +406,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
         _mint(address(vaultA), 10, address(usdc), 500, POS_LO, POS_HI, 0, 0, 0, 800, 900);
         _mint(address(vaultA), 11, address(usdc), 500, POS_LO, POS_HI, 6, 7 * Q128, 4 * Q128, 50, 60);
         vaultA.setActiveTokenId(10);
-        vaultA.setRangedOrder(11, true);
+        vaultA.setRangedOrder(11);
         // Idle balances keep both Supplied legs, whose principal slices are dust here, so the Fees legs sit at 2, 3.
         usdc.mint(address(vaultA), 1e9);
         weth.mint(address(vaultA), 1e18);
@@ -429,7 +429,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     /// @notice A holder without INVESTOR can neither redeem nor transfer out, so every leg is locked; the amounts
     ///         are unchanged, and a re-grant unlocks them.
     function test_revokedInvestor_locksEveryLegAtTheSameAmounts() public {
-        vaultA.setRangedOrder(ORDER_ID, true);
+        vaultA.setRangedOrder(ORDER_ID);
         INAVCalculator.PositionBalance[] memory open = _legsA(address(0));
 
         vaultA.setRevoked(alice, true);
@@ -450,7 +450,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     //
 
     function test_assetFilter_token0Only() public {
-        vaultA.setRangedOrder(ORDER_ID, true);
+        vaultA.setRangedOrder(ORDER_ID);
         INAVCalculator.PositionBalance[] memory all = _legsA(address(0));
         INAVCalculator.PositionBalance[] memory p = _legsA(address(usdc));
         assertEq(p.length, 2);
@@ -459,7 +459,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     }
 
     function test_assetFilter_token1Only() public {
-        vaultA.setRangedOrder(ORDER_ID, true);
+        vaultA.setRangedOrder(ORDER_ID);
         INAVCalculator.PositionBalance[] memory all = _legsA(address(0));
         INAVCalculator.PositionBalance[] memory p = _legsA(address(weth));
         assertEq(p.length, 2);
@@ -523,7 +523,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     }
 
     function test_revert_orderNftNotOwnedByVault() public {
-        vaultA.setRangedOrder(ORDER_ID, true);
+        vaultA.setRangedOrder(ORDER_ID);
         npm.setOwner(ORDER_ID, bob);
         vm.expectRevert(
             abi.encodeWithSelector(
@@ -550,7 +550,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     /// @notice An NFT the vault does own, at the same fee, but in another pair.
     function test_revert_nftInAnotherPair() public {
         _mint(address(vaultA), 6, address(dai), 500, -600, 600, 1e18, 0, 0, 0, 0);
-        vaultA.setRangedOrder(6, true);
+        vaultA.setRangedOrder(6);
         vm.expectRevert(
             abi.encodeWithSelector(
                 UniswapV3PositionVaultsMetaBalanceAdapter.UnverifiedVaultPosition.selector, address(vaultA), 6
@@ -562,7 +562,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
 
     /// @notice One NFT named as both position and ranged order would be counted twice.
     function test_revert_sameNftAsPositionAndOrder() public {
-        vaultA.setRangedOrder(POS_ID, true);
+        vaultA.setRangedOrder(POS_ID);
         vm.expectRevert(
             abi.encodeWithSelector(
                 UniswapV3PositionVaultsMetaBalanceAdapter.UnverifiedVaultPosition.selector, address(vaultA), POS_ID
@@ -606,7 +606,7 @@ contract UniswapV3PositionVaultsMetaBalanceAdapterTest is Test {
     /// @notice Leg order Supplied0, Supplied1, Fees0, Fees1 with the full identity on each, in the full fixture.
     function test_identity_everyLeg_andProtocolName() public {
         _useGrowingPosition();
-        vaultA.setRangedOrder(ORDER_ID, true);
+        vaultA.setRangedOrder(ORDER_ID);
         usdc.mint(address(vaultA), 1e9);
         weth.mint(address(vaultA), 1e18);
 

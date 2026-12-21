@@ -13,7 +13,6 @@ contract MockUniswapV3PositionVault {
     address internal _pool;
     bool internal _poolReverts;
     uint256 internal _rangedOrderTokenId;
-    bool internal _rangedOrderZeroForOne;
     mapping(address => bool) internal _revoked;
 
     constructor(string memory name_, address pool_) {
@@ -56,9 +55,8 @@ contract MockUniswapV3PositionVault {
         return !_revoked[account];
     }
 
-    function setRangedOrder(uint256 tokenId, bool zeroForOne) external {
+    function setRangedOrder(uint256 tokenId) external {
         _rangedOrderTokenId = tokenId;
-        _rangedOrderZeroForOne = zeroForOne;
     }
 
     function pool() external view returns (address) {
@@ -66,8 +64,9 @@ contract MockUniswapV3PositionVault {
         return _pool;
     }
 
+    /// @notice The real vault's shape; the adapter ignores the order's direction, so it is always false here.
     function rangedOrderId() external view returns (uint256 tokenId, bool zeroForOne) {
-        return (_rangedOrderTokenId, _rangedOrderZeroForOne);
+        return (_rangedOrderTokenId, false);
     }
 }
 

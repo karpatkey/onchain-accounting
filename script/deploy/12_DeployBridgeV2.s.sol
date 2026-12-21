@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-pragma solidity ^0.8.28;
+pragma solidity ^0.8;
 
 import {Script} from "forge-std/Script.sol";
 import {console2} from "forge-std/console2.sol";
@@ -29,7 +29,7 @@ import {StargateBridgeAdapterV2} from "../../src/bridge/v2/adapters/StargateBrid
 ///      Idempotent: re-running with the same config deploys nothing (code already exists at every predicted
 ///      address) and re-asserts the live bindings against the config.
 ///
-///      Run with: BRIDGE_V2_FUND=<name> forge script script/deploy/06_DeployBridgeV2.s.sol \
+///      Run with: BRIDGE_V2_FUND=<name> forge script script/deploy/12_DeployBridgeV2.s.sol \
 ///                   --rpc-url <chain rpc> --broadcast [--account/--private-key ...]
 ///      Add PERSIST_DEPLOYMENTS=1 to write script/config/deployments/bridge-v2/<fund>/<chainId>.json (repo
 ///      convention, one record per fund so several funds can share a chain); the fund directory is created,
@@ -95,6 +95,13 @@ contract DeployBridgeV2 is Script {
 
         // The adapters' lane tables cover the fund's REMOTE chains only (see readProtocolConfig).
         uint64[] memory chains = proto.chainIds;
+        // The escrow's salt and constructor arguments carry only (name, version, fund, chain) and
+        // (fund, governance, epochLength), so an adapter-config change (router, selectors, delays, pools or the
+        // adapter bytecode itself) moves the adapters but NOT the escrow they bind to — and `registerAdapter` is
+        // write-once per id, so the new adapters could never be registered there. Refuse BEFORE deploying them;
+        // a deliberate adapter change must bump `DeploySalts.BRIDGE_V2_ESCROW` for a fresh escrow set, re-deployed
+        // on every chain (its registrations then start empty again).
+        _refuseStrandedAdapters(d.escrow, fundCfg, proto, chains);
         // Selector/finality tables parallel to `chains`, straight from this chain's protocol config
         // (readProtocolConfig reverts if the file lacks a lane a fund chain needs).
         d.ccipAdapter = _create2Deploy(
@@ -118,6 +125,75 @@ contract DeployBridgeV2 is Script {
         // CCTP (task 6): add the third immutable adapter HERE, same pattern — CREATE2 under
         // keccak256(abi.encode("<name>", <new DeploySalts constant>, fund, block.chainid))), escrow/fund/governance asserted, and
         // the deployment record (persisted JSON and the fork test) extended with it. Nothing else changes.
+    }
+
+    /// @dev The write-once guard described at the call site: for each adapter id this deploy is about to use,
+    ///      refuse when the escrow already holds a DIFFERENT address there. A same-config re-run passes (the
+    ///      registered address IS the predicted one, or the slot is still empty), so idempotence is unaffected.
+    function _refuseStrandedAdapters(
+        address escrow,
+        BridgeV2Config.FundConfig memory fundCfg,
+        BridgeV2Config.ProtocolConfig memory proto,
+        uint64[] memory chains
+    ) private view {
+        _refuseStrandedAdapter(
+            BridgeEscrowV2(escrow),
+            BridgeV2Config.adapterId("CCIP"),
+            computeCreate2Address(
+                CANONICAL_CREATE2_DEPLOYER,
+                keccak256(abi.encode(CCIP_NAME, DeploySalts.BRIDGE_V2_CCIP_ADAPTER, fundCfg.fund, block.chainid)),
+                abi.encodePacked(
+                    type(CcipBridgeAdapterV2).creationCode,
+                    abi.encode(escrow, proto.ccipRouter, chains, proto.ccipSelectors, proto.ccipDelays)
+                )
+            ),
+            "CCIP"
+        );
+
+        (address[] memory tokens, address[] memory pools, uint64[] memory eids, uint64[] memory sgDelays) =
+            _stargateArgs(fundCfg, proto);
+        _refuseStrandedAdapter(
+            BridgeEscrowV2(escrow),
+            BridgeV2Config.adapterId("Stargate"),
+            computeCreate2Address(
+                CANONICAL_CREATE2_DEPLOYER,
+                keccak256(
+                    abi.encode(STARGATE_NAME, DeploySalts.BRIDGE_V2_STARGATE_ADAPTER, fundCfg.fund, block.chainid)
+                ),
+                abi.encodePacked(
+                        type(StargateBridgeAdapterV2).creationCode,
+                        abi.encode(escrow, proto.lzEndpoint, tokens, pools, chains, eids, sgDelays)
+                    )
+            ),
+            "Stargate"
+        );
+    }
+
+    function _refuseStrandedAdapter(BridgeEscrowV2 escrow, bytes32 adapterId, address predicted, string memory name)
+        private
+        view
+    {
+        address registered = escrow.registeredAdapter(adapterId);
+        if (registered == address(0) || registered == predicted) return;
+        revert(
+            string(
+                abi.encodePacked(
+                    "escrow ",
+                    vm.toString(address(escrow)),
+                    " already registered ",
+                    name,
+                    " adapter ",
+                    vm.toString(adapterId),
+                    " as ",
+                    vm.toString(registered),
+                    ", but this config deploys ",
+                    vm.toString(predicted),
+                    " (registration is write-once; the new adapter could never be registered): restore the",
+                    " previous adapter config, or bump DeploySalts.BRIDGE_V2_ESCROW and re-deploy the fund's",
+                    " escrow set on every chain"
+                )
+            )
+        );
     }
 
     /// @dev CREATE2 through the canonical deployer with calldata = salt || initcode (Arachnid format); asserts the

@@ -524,8 +524,15 @@ def audit_chain(chain_id: int, index: Index) -> dict:
            "error": None if url else f"no RPC: {note}"}
     if not url:
         return res
-    for t in c.enumerate_deployed(chain_id):
+    for t in c.enumerate_deployed(chain_id) + c.enumerate_bridge_v2_deployed(chain_id):
         entry = {"key": t["key"], "address": t["addr"], "expected": t.get("name")}
+        if t.get("status") == "UNREADABLE_RECORD":
+            # Fail-closed (evaluate_drift accepts only CURRENT): a v2 record the audit cannot parse must turn
+            # the gate red, not quietly vanish from it.
+            entry["status"] = "UNREADABLE_RECORD"
+            entry["detail"] = t.get("detail", "deployment record could not be parsed")
+            res["entries"].append(entry)
+            continue
         try:
             code_hex = c.get_code(url, t["addr"])
         except Exception as e:  # noqa: BLE001
@@ -543,8 +550,9 @@ def audit_chain(chain_id: int, index: Index) -> dict:
             if not hits:
                 entry["status"] = "STALE"      # not produced by the current build
             elif entry["expected"] and entry["expected"] not in entry["matched"]:
-                # Only the canonical top-level keys carry a real artifact-name expectation. Nested
-                # keys ("customPriceFeeds.wstETH_L2") are operator config names, never contract names.
+                # Only canonical top-level keys and the bridge-v2 sections carry a real artifact-name
+                # expectation. Nested config keys ("customPriceFeeds.wstETH_L2") are operator config names,
+                # never contract names.
                 entry["status"] = "CURRENT_UNEXPECTED_NAME"
             else:
                 entry["status"] = "CURRENT"

@@ -101,7 +101,10 @@ contract BridgeEscrowV2Handler is Test {
     }
 
     /// The escrow's replay guard must make a second release of the same payload impossible even with fresh tokens
-    /// on the releasing adapter: a success is recorded and fails the invariant.
+    /// on the releasing adapter: a success is recorded and fails the invariant. The tokens are MINTED on the
+    /// releasing adapter: moving them out of the source adapter would drain the backing of the handler's other
+    /// in-flight invoices, so later legitimate releases could revert on the short balance and the replay would
+    /// die on `moveTo`'s transfer instead of reaching the escrow's guard.
     function tryReplayRelease(uint256 invoiceSeed) external {
         if (_payloads.length == 0) return;
         uint256 index = bound(invoiceSeed, 0, _payloads.length - 1);
@@ -110,7 +113,7 @@ contract BridgeEscrowV2Handler is Test {
         bytes memory payload = _payloads[index];
         uint256 originalChainId = vm.getChainId();
         vm.chainId(DESTINATION_CHAIN_ID);
-        sourceAdapter.moveTo(address(token), address(destinationAdapter), _amounts[index]);
+        token.mint(address(destinationAdapter), _amounts[index]);
         try destinationAdapter.releaseTo(payload, address(token), _amounts[index]) {
             replaySucceeded = true;
         } catch {}

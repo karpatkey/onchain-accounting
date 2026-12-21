@@ -193,7 +193,10 @@ contract StargateBridgeAdapterV2ForkTest is TestEnvConfigurator {
         uint64 dispatchedAt = uint64(sourceTimestamp);
         uint64 epoch = uint64(sourceTimestamp / EPOCH_LENGTH);
         uint256 credit = sourceAdapter.quoteCredit(ARBITRUM_CHAIN_ID, MAINNET_USDC, AMOUNT_USDC);
-        uint256 shortDelivered = credit / 10; // 10% of the quoted credit arrives
+        // `quoteCredit` speaks canonical 18-decimal units; `deal` and the compose message's `amountLD` speak
+        // USDC's 6 decimals — convert before cutting the delivery to 10%, or the "shortfall" would be an
+        // over-delivery 10^6 times the credit.
+        uint256 shortDelivered = InvoiceV2Lib.fromCanonical(credit / 10, 6); // 10% of the quoted credit arrives
         InvoiceV2Lib.Invoice memory invoice = InvoiceV2Lib.Invoice({
             sourceChainId: MAINNET_CHAIN_ID,
             destinationChainId: ARBITRUM_CHAIN_ID,

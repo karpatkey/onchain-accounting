@@ -87,6 +87,13 @@ abstract contract AttestedAdapterConformance is BalanceAdapterTestBase {
     ///      is just a forward, is the point of a floor.
     function _submitViaTypedEntrypoint(address account, bytes memory data) internal virtual;
 
+    /// @notice Whether the member replaces the account's whole figure on each submit (Derive, ADR 0031), so a submit
+    ///         omitting a cached asset removes it. Such a member skips the upsert test below and pins its own rule in
+    ///         a test of its own.
+    function _replacesWholeFigure() internal view virtual returns (bool) {
+        return false;
+    }
+
     function setUp() public virtual override {
         super.setUp();
         submitter = makeAddr("conformanceSubmitter");
@@ -193,7 +200,10 @@ abstract contract AttestedAdapterConformance is BalanceAdapterTestBase {
     ///      bug in an earlier draft, where submit cleared the account's set before storing. Until this existed the
     ///      kit's own section header claimed "never suppress" while asserting only that a REPEAT of the same
     ///      payload does not duplicate — so a member with clear-first/replace semantics passed the whole kit.
+    ///      Skipped (shown as SKIP, not a vacuous PASS) for a member whose ADR replaces the whole figure on purpose
+    ///      ({_replacesWholeFigure}); that member asserts its own replace rule in a test of its own.
     function test_conformance_submitOmittingAnAssetDoesNotSuppressIt() public {
+        if (_replacesWholeFigure()) vm.skip(true);
         (bytes memory first, address[] memory firstAssets,) = _validPayload(alice);
         _submit(alice, first);
 

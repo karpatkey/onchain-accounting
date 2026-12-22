@@ -31,8 +31,12 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 ///      account's **real proof-bound VALUE** — **under-report, never over-report** on the number. It does NOT
 ///      extend to auxiliary metadata a member caches beside that value, which may be submitter-controlled. Writes are a per-element **upsert** (add /
 ///      refresh a proven element); a submit **never drops** an element it omits, so a third party can never suppress
-///      a live entry by submitting a partial or empty set. Removal is only via the stale-gated `clearAccount` / `clearAttestation`
-///      (both below, both universal). Stale entries read as 0 (e.g. cached root ≠ live root).
+///      a live entry by submitting a partial or empty set. Member exception: a member may replace the account's whole
+///      figure on each submit, settling every cached element again (a 0 may remove it), which can only lower it (Derive,
+///      ADR 0031); its submitters can then zero what a submit omits. Permissionless removal is only via the stale-gated
+///      `clearAccount` / `clearAttestation` (both below, both universal); a member that opts into dropping zeros also
+///      removes an entry when its own role-gated submit verifies a 0 ({AttestationDropped}). Stale entries read as 0
+///      (e.g. cached root ≠ live root).
 ///
 ///      The per-protocol **submit** signature (typed element shape + its validity proof) is deliberately NOT
 ///      prescribed here — it varies by protocol. The interface advertises the family (via ERC-165), the one universal
@@ -83,6 +87,11 @@ interface IAttestedBalanceAdapter is IAccessControl, IBalanceAdapter {
         uint64 attestedAt
     );
     event AttestationCleared(address indexed account, address indexed asset);
+    /// @notice Emitted when a member that opts into dropping zeros (Derive) removes `(account, asset)` because its own
+    ///         role-gated submit verified that entry as 0. Distinct from {AttestationCleared}, the permissionless
+    ///         stale-gated clear, so a monitor can tell a submitter's removal from a third party's.
+    /// @param submitter The caller whose submit removed it.
+    event AttestationDropped(address indexed account, address indexed asset, address indexed submitter);
     event AccountCleared(address indexed account);
 
     // ─── Errors ─── declared here so a consumer can decode a revert without importing the implementation.
@@ -191,7 +200,9 @@ interface IAttestedBalanceAdapter is IAccessControl, IBalanceAdapter {
     /// @dev **Disambiguates the three states that all read as a balance of 0**, which a consumer otherwise cannot
     ///      tell apart and which need three different responses: nothing cached (`attestations().epoch == 0`);
     ///      cached but no longer current, i.e. the feeder is behind (false here — page the feeder); and cached,
-    ///      current, but fully consumed (true here, balance 0 — garbage-collect it).
+    ///      current, but fully consumed (true here, balance 0 — garbage-collect it). A member that drops zeros
+    ///      ({AttestationDropped}, Derive) has no live-0 state: its submit removes a verified 0, so an asset absent
+    ///      right after the account's own fresh submit is 0, not a feeder lag.
     ///
     ///      Deliberately a PREDICATE rather than an exposed epoch. What "still valid" means is per-protocol — a
     ///      merkle root matching, a signature inside its TTL, a per-asset anchor — and publishing one global epoch
@@ -219,9 +230,12 @@ interface IAttestedBalanceAdapter is IAccessControl, IBalanceAdapter {
     ///      write path and the preview from ever disagreeing about what a valid attestation is.
     ///
     ///      Semantics are **upsert**: each element in `data` adds or refreshes its own `(account, asset)` and
-    ///      elements omitted from `data` are left untouched, so a submit can never suppress a live entry. Removal is
-    ///      only via the stale-gated clears. **Atomic** — any invalid element reverts the whole call, leaving the
-    ///      prior set intact.
+    ///      elements omitted from `data` are left untouched, so a submit can never suppress a live entry. Exception:
+    ///      a member may replace the account's whole figure, settling every cached element again (a 0 may remove it),
+    ///      which can only lower it (Derive, ADR 0031). Permissionless removal is only via the stale-gated clears; a
+    ///      member that opts into dropping zeros also removes an entry when its own role-gated submit verifies a 0
+    ///      ({AttestationDropped}). **Atomic** — any invalid element reverts the whole call, leaving the prior set
+    ///      intact.
     ///
     ///      A member MAY additionally expose a typed convenience entrypoint (Merkl's `submitProofs`) for ABI
     ///      ergonomics, but this generic one is the family contract and every member has it.
@@ -237,7 +251,7 @@ interface IAttestedBalanceAdapter is IAccessControl, IBalanceAdapter {
 
     /// @notice Drop ONE cached element — permissionless, **stale-gated** garbage collection.
     /// @dev Universal, not per-protocol: implemented once for the whole family. Reverts {AttestationStillLive}
-    ///      while the element still contributes to NAV, so a live entry can only be *refreshed*, never suppressed.
+    ///      while the element still contributes to NAV, so a clear can never suppress a live entry.
     ///      **Deliberately not role-gated** — see {SUBMITTER_ROLE}.
     function clearAttestation(address account, address asset) external;
 
@@ -249,19 +263,20 @@ interface IAttestedBalanceAdapter is IAccessControl, IBalanceAdapter {
     ///      under-report-only invariant. Clears only when the whole set is stale/dead (reads already 0).
     function clearAccount(address account) external;
 
-    /// @notice Trustless, CACHE-FREE preview: value `account`'s positions from **caller-supplied** off-chain proof
-    ///         data, with no prior submit and without touching the cache. `data` is opaque at the family level — each
+    /// @notice Trustless preview that writes no cache: value `account`'s positions from **caller-supplied** off-chain
+    ///         proof data, with no prior submit. `data` is opaque at the family level — each
     ///         member `abi.decode`s it into its own proof shape (Merkl: `abi.encode(Allocation[])`) — so this one
     ///         signature serves every attested adapter, with `data` being whatever that protocol needs.
-    /// @dev A `view`: reads no member cache and writes none, so it does not feed the cache and has no effect on the NAV
-    ///      read (`getAdapterPositions`, which keeps reading the agent-fed cache). It carries the same integrity as the
-    ///      write path — every proof in `data` is verified on-chain against the protocol's live root, so it can only
-    ///      surface the account's real figure (under-report, never over-report) — and is **fail-loud** on an invalid
-    ///      proof. An *extra* read for a portal / frontend / third party that computes proofs off-chain. Empty `data`
-    ///      (or a zero `account`) returns an empty array. **As on the write path, the attestation covers only the
-    ///      proof-bound value** — any auxiliary sub-position metadata a member returns (e.g. Merkl campaign identity,
-    ///      where only the shares' SUM is checked) is submitter-controlled and NOT attested; consumers must not treat
-    ///      returned position IDENTITY as proof-backed. See the member's docs.
+    /// @dev A `view`: writes no cache, so it does not feed the cache and has no effect on the NAV read
+    ///      (`getAdapterPositions`, which keeps reading the agent-fed cache). A replacing member (Derive) reads its own
+    ///      cache to list the tokens a submit would rewrite; that changes only zero entries and leg order, not amounts.
+    ///      It carries the same integrity as the write path — every proof in `data` is verified on-chain against the
+    ///      protocol's live root, so it can only surface the account's real figure (under-report, never over-report)
+    ///      — and is **fail-loud** on an invalid proof. An *extra* read for a portal / frontend / third party that
+    ///      computes proofs off-chain. Empty `data` (or a zero `account`) returns an empty array. **As on the write
+    ///      path, the attestation covers only the proof-bound value** — any auxiliary sub-position metadata a member
+    ///      returns (e.g. Merkl campaign identity, where only the shares' SUM is checked) is submitter-controlled and
+    ///      NOT attested; consumers must not treat returned position IDENTITY as proof-backed. See the member's docs.
     /// @param account The account to value (any address — proofs are public; the result is that account's real figure).
     /// @param data    ABI-encoded, protocol-specific proof/off-chain data (Merkl: `abi.encode(Allocation[])`).
     function previewPositions(address account, bytes calldata data)

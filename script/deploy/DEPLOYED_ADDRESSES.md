@@ -204,6 +204,9 @@ position manager is at a different address entirely.
 | ConvexCurveLPStakingMeta | `0xB41E5A6F34FdD511716Ee455cb6047D1Fcc171F6` |
 | CurveGaugesMeta | `0xC0c22b89E9cC80a3891dF0ceF1e81b78b865F646` |
 | CurvePoolsMeta ★ | `0x4c25B00401d28d5F6FC65a7Af8386b239FA5e735` |
+| DeriveCelestiaAttestedBalanceAdapter † | `0x48845e972341Af92a8f043A635ace78f989d491F` |
+| DeriveOptionPricer | `0xD31B2CBD5091f621daCaf3f8727b907399cE2c53` |
+| DeriveRecordReader | `0xB4d11C79592B9a704b25e0E5c493e9850d65695C` |
 | EthenaCooldown | `0x3F12f2baf245eeF00F6b0C5C2173Df990FFBa796` |
 | EthenaSavingsWalletMeta ★ | `0x51970009da25B52048ACBBB850B11aa198bdC64B` |
 | EtherFiStakedEthWalletMeta ★ | `0x8a6fde256DD9B262596A22BC4a6c8292Fc3a5D65` |

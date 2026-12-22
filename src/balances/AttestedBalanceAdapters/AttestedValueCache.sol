@@ -207,11 +207,10 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         if (values.length != assets.length || ctxs.length != assets.length) revert InvalidArguments();
 
         for (uint256 i; i < assets.length; ++i) {
-            if (assets[i] == address(0)) revert InvalidArguments();
             // The member's own extra acceptance rule, applied BEFORE admission or a drop so a rejection leaves
             // nothing behind, and a zero the member drops passes the same rule as one it would cache.
             _beforeAdmit(account, assets[i], values[i], epoch);
-            if (values[i] == 0 && _dropsZeroValues()) {
+            if (_dropsZeroValues() && values[i] == 0) {
                 _dropAttestation(account, assets[i]);
                 continue;
             }
@@ -241,7 +240,9 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
         if (account == address(0) || asset == address(0)) revert InvalidArguments();
         if (_attestations[account][asset].epoch == bytes32(0)) revert NothingToClear();
         if (_valueOf(account, asset) != 0) revert AttestationStillLive(account, asset);
-        _removeAttestation(account, asset);
+        _deleteAttestation(account, asset);
+        _removeAsset(account, asset);
+        _deleteMemberState(account, asset); // last: the cache is fully settled before member code runs
         emit AttestationCleared(account, asset);
     }
 
@@ -509,18 +510,17 @@ abstract contract AttestedValueCache is IAttestedBalanceAdapter, IPositionDescri
     /// @dev A verified zero from a member that opts in ({_dropsZeroValues}): the entry is removed instead of cached.
     ///      Nothing to do when nothing is cached. Emits {AttestationDropped}, not {AttestationCleared}, so a monitor
     ///      can tell a submitter's removal from a third party's stale-gated clear.
+    ///
+    ///      Same removal order as {clearAttestation} (the reason is on {_deleteAttestation}). The three lines are
+    ///      repeated, not shared through a helper: a member that does not opt in must compile to the bytecode it was
+    ///      deployed with, because its CREATE2 address is derived from it (Merkl, live on eight chains).
     function _dropAttestation(address account, address asset) private {
+        if (asset == address(0)) revert InvalidArguments();
         if (_attestations[account][asset].epoch == bytes32(0)) return;
-        _removeAttestation(account, asset);
-        emit AttestationDropped(account, asset, msg.sender);
-    }
-
-    /// @dev The one removal of a single entry, shared by {clearAttestation} and {_dropAttestation} so the two cannot
-    ///      drift: record, enumeration, then the member hook LAST (the ordering reason is on {_deleteAttestation}).
-    function _removeAttestation(address account, address asset) private {
         _deleteAttestation(account, asset);
         _removeAsset(account, asset);
         _deleteMemberState(account, asset);
+        emit AttestationDropped(account, asset, msg.sender);
     }
 
     /// @notice Drop any extra per-`(account, asset)` state the member keeps alongside the attestation (Merkl's

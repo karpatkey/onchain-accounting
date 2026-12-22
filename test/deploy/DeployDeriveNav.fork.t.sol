@@ -96,7 +96,9 @@ contract DeployDeriveNavForkTest is Test {
         assertTrue(adapter.hasRole(role, SUBMITTER));
         assertFalse(adapter.hasRole(role, address(this)), "an arbitrary address holds the role");
 
-        assertEq(nav.getAccountNavForAdapters(account, address(0), both).value, base, "registered but empty moves nothing");
+        assertEq(
+            nav.getAccountNavForAdapters(account, address(0), both).value, base, "registered but empty moves nothing"
+        );
         uint256 g = gasleft();
         vm.prank(SUBMITTER);
         adapter.submit(account, data);
@@ -126,11 +128,15 @@ contract DeployDeriveNavForkTest is Test {
                 expectedDelta += usd8;
                 _step(string.concat("leg-", vm.toString(i), "-counted-usd8"), vm.toString(usd8));
             } else {
-                _step(string.concat("leg-", vm.toString(i), "-counted-usd8"), "not registered on the calculator: skipped");
+                _step(
+                    string.concat("leg-", vm.toString(i), "-counted-usd8"), "not registered on the calculator: skipped"
+                );
             }
         }
         int256 delta = nav.getAccountNavForAdapters(account, address(0), both).value - base;
-        assertApproxEqAbs(uint256(delta), expectedDelta, n, "the figure moved by something other than the attested legs");
+        assertApproxEqAbs(
+            uint256(delta), expectedDelta, n, "the figure moved by something other than the attested legs"
+        );
         if (expectedDelta > 0) assertGt(delta, 0, "the figure did not move");
         _step("nav-delta-usd8", vm.toString(delta));
         _step("nav-base-usd8", vm.toString(base));
@@ -149,9 +155,8 @@ contract DeployDeriveNavForkTest is Test {
 
     function _payload(string memory json) internal view returns (bytes memory) {
         DeriveCelestiaAttestedBalanceAdapter.SubaccountProof[] memory ps = _proofs(json);
-        IDeriveOptionPricer.Feeds memory fd = vm.keyExistsJson(json, ".feeds.spots")
-            ? _loadFeeds(json, ".feeds")
-            : DeriveBlobBuilder.noFeeds();
+        IDeriveOptionPricer.Feeds memory fd =
+            vm.keyExistsJson(json, ".feeds.spots") ? _loadFeeds(json, ".feeds") : DeriveBlobBuilder.noFeeds();
         return abi.encode(_shareFrom(json, ".firstShare"), ps, abi.encode(fd));
     }
 

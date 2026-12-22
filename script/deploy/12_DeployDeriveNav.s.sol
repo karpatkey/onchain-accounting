@@ -122,7 +122,9 @@ contract DeployDeriveNav is BaseDeployScript {
         vm.stopBroadcast();
 
         if (deployed == 0) {
-            console2.log("Nothing to deploy: all three contracts already hold this tree's code at the expected addresses.");
+            console2.log(
+                "Nothing to deploy: all three contracts already hold this tree's code at the expected addresses."
+            );
         } else {
             console2.log("Deployed contracts:", deployed);
         }
@@ -150,7 +152,13 @@ contract DeployDeriveNav is BaseDeployScript {
         for (uint256 i; i < N_ITEMS; ++i) {
             console2.log(
                 string.concat(
-                    "VERIFY|", items[i].name, "|", vm.toString(items[i].predicted), "|", items[i].source, "|",
+                    "VERIFY|",
+                    items[i].name,
+                    "|",
+                    vm.toString(items[i].predicted),
+                    "|",
+                    items[i].source,
+                    "|",
                     vm.toString(items[i].args)
                 )
             );
@@ -244,7 +252,15 @@ contract DeployDeriveNav is BaseDeployScript {
             "src/balances/AttestedBalanceAdapters/DeriveCelestiaAttestedBalanceAdapter.sol:DeriveCelestiaAttestedBalanceAdapter",
             type(DeriveCelestiaAttestedBalanceAdapter).creationCode,
             abi.encode(
-                c.vapp, c.nav, c.admin, c.vkey, c.verifier, c.deriveAssets, c.tokens, c.cashAsset, items[I_PRICER].predicted
+                c.vapp,
+                c.nav,
+                c.admin,
+                c.vkey,
+                c.verifier,
+                c.deriveAssets,
+                c.tokens,
+                c.cashAsset,
+                items[I_PRICER].predicted
             )
         );
 

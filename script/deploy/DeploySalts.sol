@@ -203,6 +203,21 @@ library DeploySalts {
     uint256 internal constant MERKL_REWARDS = 1;
 
     //
+    // Derive NAV contracts (ADR 0031; script/deploy/12_DeployDeriveNav) — CREATE2, Ethereum only
+    //
+    // Version 2. Version 1 produced the pricer and adapter deployed on 2026-12-17 from the code of pull request 372 at
+    // `81704f89` (`0x5701…678A`, `0x1458…FB66`); the pricer was changed after that (signed-confidence floor, empty
+    // settlement window, feed clock skew), so the contracts were deployed again from the code at `e5c1a368`. A new
+    // version keeps the two generations apart in the salt as well as in the creation code. Unlike the groups above
+    // these are NOT fleet-wide: VAPP lives on Ethereum only, so the constructor arguments (and with them the
+    // addresses) exist on one chain. The adapter's address depends on every constructor argument, the pricer's
+    // address included, and the pricer's on its signer set and feed contracts: changing any of them moves it.
+    // `DeriveRecordReader`, the external library the adapter links, is not here: like `PriceFeedLib` its salt is
+    // pinned with its address in `foundry.toml` and `LibraryPins`.
+    uint256 internal constant DERIVE_OPTION_PRICER = 2;
+    uint256 internal constant DERIVE_CELESTIA_ATTESTED_ADAPTER = 2;
+
+    //
     // Bridge adapters (ADR 0012, D7 — CREATE2 same-address across chains)
     //
     // Each bridge adapter is a plain (non-proxied) AccessControl contract deployed via the canonical CREATE2

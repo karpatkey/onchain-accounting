@@ -181,7 +181,7 @@ positions there.
 | OriginARMWithdrawalQueueAssisted ☆ | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` | 1 | — | its constructor takes the Origin WETH ARM `0x68025A4615407993A680102b08a23A61D11C657C`, WETH and the admin (the Security Council Safe `0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537`) alongside the NAV; that ARM exists on Ethereum only |
 | FluidVaultsMeta ☆ | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` | 1 | 56, 137, 8453, 9745, 42161 | Fluid deploys its VaultResolver deterministically at `0xA5C3E165…95cC` on all six |
 | MerklRewards ☆ | `0xFf2D5A8bf801191eD1292E6DD6792F5D03c5aFBF` | **1, 10, 56, 100, 137, 8453, 42161**; 43114 deployed, not registered yet | — | Merkl deploys its Distributor deterministically at `0x3Ef3D8bA…D9Ae` on all eight, so all three constructor args (distributor, NAV, admin) are fleet-identical and one salt yields one address. **The admin is a constructor arg**, so changing it would move this address on every chain at once — hand admin over with `grantRole`/`renounceRole`, never by redeploying |
-| UniswapV3PositionVaultsMeta ☆ | `0x6Cc532887D47F0B9E2C4224694B2F0CF2213041a` | 4663, deployed 2026-12-23, not registered yet | — | binds Robinhood Chain's own NonfungiblePositionManager `0x73991a25…E0D3`. Chain 1's config binds the canonical `0xC36442…FE88` instead, which gives `0xcFdD18dEC07EcB4D957Bf9DCAfC80E95B5AEae53` (not deployed) |
+| UniswapV3PositionVaultsMeta ☆ | `0x6Cc532887D47F0B9E2C4224694B2F0CF2213041a` | 4663 | — | binds Robinhood Chain's own NonfungiblePositionManager `0x73991a25…E0D3`. Chain 1's config binds the canonical `0xC36442…FE88` instead, which gives `0xcFdD18dEC07EcB4D957Bf9DCAfC80E95B5AEae53` (not deployed) |
 
 Membership of the Uniswap V3 list is decided by **calling** `name()`/`factory()` on the candidate chain, never
 by checking that the address has code: several chains carry unrelated code at `0xC36442…FE88`, and Base's real
@@ -193,9 +193,10 @@ run there, so the deployer EOA `0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72` call
 directly with the salt and init code `04` would use (tx
 `0x3f1bec8779fce1fb9ce69d294aa673492e53586f6056b9651bd2bb6af513fc89`). Its address equals the pin in
 `test/nav/Create2FleetWideAddresses.t.sol`. Verified on Sourcify (exact match), robin.etherscan.io and Tenderly.
-**Not registered on the NAV yet.** Registration is one `addMetaBalanceAdapter(0x6Cc5…041a, instances)` call from the
-Robinhood Safe `0x2F0d561B9a8CD981e6E73069592BDeA4e48A8bec`, which holds `MANAGER`. There is no timelock on 4663.
-The instances are the four kpk WETH/USDG vaults, each address widened to `bytes32`:
+Registered on the NAV on 2026-12-23 by the Robinhood Safe `0x2F0d561B9a8CD981e6E73069592BDeA4e48A8bec`, which holds
+`MANAGER` (no timelock on 4663): `addMetaBalanceAdapter(0x6Cc5…041a, instances)`, tx
+`0x0bed92260c6410ec43fd7c7e15806c30ea86f9a0200ef1f915d8313b7f2c3f58`. The instances are the four kpk WETH/USDG
+vaults, each address widened to `bytes32`:
 `0x4019362Bf5cf0f6F480C1Ba8Da6ce1A62A89F984` (0.01%), `0xbE824E6f4c5058a9B934f6EFbC79feb919045783` (0.05%),
 `0x7CFf9c855A2cEED2cCF4bD722B6CDc4AB6EF2f32` (0.3%) and `0xbEe663555820d2770DA6a1604C518903C09a8d7D` (1%).
 

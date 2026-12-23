@@ -282,7 +282,7 @@ contract Create2FleetWideAddressesTest is Test {
         );
     }
 
-    /// @notice Deployed on Robinhood Chain (4663) on 2026-12-23, not registered yet; NOT YET DEPLOYED on chain 1.
+    /// @notice Deployed and registered on Robinhood Chain (4663) on 2026-12-23; NOT YET DEPLOYED on chain 1.
     ///         The adapter binds `(positionManager, NAV)`, so its address is per NPM: chain 1 is
     ///         derived from the deploy config the way script 04 reads it, Robinhood Chain (4663) from
     ///         `ROBINHOOD_UNIV3_NPM` because 4663 has no config here. Same scheduling caveat as

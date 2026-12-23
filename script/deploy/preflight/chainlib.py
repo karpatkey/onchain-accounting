@@ -724,6 +724,51 @@ def enumerate_deployed(chain_id: int) -> list[dict]:
     return out
 
 
+# Bridge v2 (script/deploy/12_DeployBridgeV2.s.sol) keeps ONE RECORD PER FUND under
+# `deployments/bridge-v2/<fund>/<chainId>.json`, so several funds can share a chain without overwriting each
+# other. The flat-record walk above never sees those files (`all_chain_ids` globs `*.json` non-recursively and
+# `deployment(chain_id)` reads only the flat file) — which left every v2 escrow and adapter outside the daily
+# drift audit, the guard that exists because an out-of-runbook deploy once ran code that did not match its
+# source (`SwapMetaAdapter`). The map keys a record's sections to artifact names, so these entries carry a REAL
+# name expectation — unlike the flat record's nested config-keyed sections, whose keys never name a contract.
+# A future third adapter joins here together with its DeploySalts constant and record key.
+BRIDGE_V2_SECTION_NAMES = {
+    "escrow": "BridgeEscrowV2",
+    "adapters.CCIP": "CcipBridgeAdapterV2",
+    "adapters.Stargate": "StargateBridgeAdapterV2",
+}
+
+
+def enumerate_bridge_v2_deployed(chain_id: int) -> list[dict]:
+    """Every address in every fund's `deployments/bridge-v2/<fund>/<chainId>.json`, shaped like `enumerate_deployed`.
+
+    Keys are `bridgeV2.<fund>.<section>`, so an entry can never collide with a flat-record key in reports or in
+    the accepted-drift baseline, and `bytecode_audit`'s key-anchored pointer checks keep ignoring it. An
+    unparseable record is NOT skipped: it is reported as an `UNREADABLE_RECORD` entry (address None), which
+    `evaluate_drift` treats as a failure — a record the audit cannot read must fail the gate, not pass it.
+    """
+    out: list[dict] = []
+    fund_dir = DEPLOY_DIR / "bridge-v2"
+    if not fund_dir.is_dir():
+        return out
+    for record in sorted(fund_dir.glob(f"*/{chain_id}.json")):
+        fund = record.parent.name
+        try:
+            rec = json.loads(record.read_text())
+        except (json.JSONDecodeError, OSError) as exc:
+            out.append(dict(chain=chain_id, addr=None, key=f"bridgeV2.{fund}", group="bridgeV2",
+                            configName=fund, name=None, status="UNREADABLE_RECORD", detail=str(exc)))
+            continue
+        for section, name in BRIDGE_V2_SECTION_NAMES.items():
+            v: object = rec
+            for part in section.split("."):
+                v = v.get(part) if isinstance(v, dict) else None
+            if is_address(v):
+                out.append(dict(chain=chain_id, addr=v, key=f"bridgeV2.{fund}.{section}", group="bridgeV2",
+                                configName=fund, name=name))
+    return out
+
+
 
 def is_loopback_rpc(url: str) -> bool:
     """True only for a plain local-fork endpoint: http, host exactly 127.0.0.1 or localhost, a numeric port, no

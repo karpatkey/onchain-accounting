@@ -3,7 +3,10 @@
     "address": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
     "accrualKind": "None",
     "$kindComment": "THE NATIVE ASSET ON HYPEREVM IS HYPE. NAVCalculator stamps NATIVE_ADDRESS with the chain config's nativeTokenSymbol (HYPE) and treats it as 18 decimals. The NAV registers the native asset at initialization with NO price feed; this entry gives it its first one (RegisterAssets sends addOrModifyPriceFeed on the NAV, not AssetKindRegistry.registerAsset, for the native sentinel). WHYPE below is a DISTINCT ERC-20 at its own address (1:1 wrapper, same 18 decimals) priced from the same feed.",
-    "labels": [],
+    "labels": [
+      "Hyperliquid",
+      "Governance"
+    ],
     "priceFeeds": [
       {
         "type": "Chainlink",
@@ -17,7 +20,10 @@
     "address": "0x5555555555555555555555555555555555555555",
     "accrualKind": "None",
     "$kindComment": "Wrapped HYPE, the 1:1 ERC-20 wrapper of the native asset (18 decimals). Balance static; no yield.",
-    "labels": [],
+    "labels": [
+      "Hyperliquid",
+      "Governance"
+    ],
     "priceFeeds": [
       {
         "type": "Chainlink",

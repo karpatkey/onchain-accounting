@@ -1,0 +1,36 @@
+{
+  "HYPE": {
+    "address": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
+    "accrualKind": "None",
+    "$kindComment": "THE NATIVE ASSET ON HYPEREVM IS HYPE. NAVCalculator stamps NATIVE_ADDRESS with the chain config's nativeTokenSymbol (HYPE) and treats it as 18 decimals. The NAV registers the native asset at initialization with NO price feed; this entry gives it its first one (RegisterAssets sends addOrModifyPriceFeed on the NAV, not AssetKindRegistry.registerAsset, for the native sentinel). WHYPE below is a DISTINCT ERC-20 at its own address (1:1 wrapper, same 18 decimals) priced from the same feed.",
+    "labels": [
+      "Hyperliquid",
+      "Governance"
+    ],
+    "priceFeeds": [
+      {
+        "type": "Chainlink",
+        "$comment": "Chainlink HYPE/USD proxy on HyperEVM, 8 decimals. Heartbeat 86400 = EXACTLY Chainlink's declared value for this feed (reference-data-directory feeds-hyperliquid-mainnet.json: heartbeat 86400, threshold 0.5%), per ADR 0025's equality rule. Measured on the recorded rounds (29,148 rounds to 4 Dec 2026, harness/records/windows/chainlink-hype-usd.jsonl): median gap 607 s, p99 9,575 s, longest 31,128 s, no gap over 43,200 s, so the declared value is never breached and the asset is not flagged stale by a normal quiet hour.",
+        "address": "0xa5a72eF19F82A579431186402425593a559ed352",
+        "heartbeat": 86400
+      }
+    ]
+  },
+  "WHYPE": {
+    "address": "0x5555555555555555555555555555555555555555",
+    "accrualKind": "None",
+    "$kindComment": "Wrapped HYPE, the 1:1 ERC-20 wrapper of the native asset (18 decimals). Balance static; no yield.",
+    "labels": [
+      "Hyperliquid",
+      "Governance"
+    ],
+    "priceFeeds": [
+      {
+        "type": "Chainlink",
+        "$comment": "The same HYPE/USD proxy as the native entry, with the same declared heartbeat.",
+        "address": "0xa5a72eF19F82A579431186402425593a559ed352",
+        "heartbeat": 86400
+      }
+    ]
+  }
+}

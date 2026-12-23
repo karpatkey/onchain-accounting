@@ -56,7 +56,8 @@
     "YoVaultsMeta": "0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3",
     "OriginARMsMeta": "0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179",
     "YieldBasisMarketsMeta": "0x8A301651eD393029E75eDC8383A90bF79332c2d3",
-    "OriginARMWithdrawalQueueAssisted": "0x87fEECcF22B9CE436E71c3921d6124957abc119F"
+    "OriginARMWithdrawalQueueAssisted": "0x87fEECcF22B9CE436E71c3921d6124957abc119F",
+    "DeriveCelestiaAttestedBalanceAdapter": "0x48845e972341Af92a8f043A635ace78f989d491F"
   },
   "NAVCalculatorProxy": "0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214",
   "customPriceFeeds": {
@@ -186,5 +187,7 @@
   "EtherFiWithdrawalQueueAssistant": "0xD2EA372e6c1bA08cE3d20F4Ce69d68f13E1F92c4",
   "NexusMutualStakingPoolsAssistant": "0x35cd6EA4e28001FCA5E718De1D1c70Ac3A79E3DE",
   "StakeWiseV3ExitQueueAssistant": "0xc020E93CA7BFB23E63aDeE13b2bB97ABc78db13d",
-  "OriginARMWithdrawalQueueAssistant": "0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E"
+  "OriginARMWithdrawalQueueAssistant": "0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E",
+  "DeriveRecordReader": "0xB4d11C79592B9a704b25e0E5c493e9850d65695C",
+  "DeriveOptionPricer": "0xD31B2CBD5091f621daCaf3f8727b907399cE2c53"
 }

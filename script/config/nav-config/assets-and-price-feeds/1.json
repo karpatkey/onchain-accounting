@@ -1064,10 +1064,7 @@
     "address": "0x0762365e088Fb8D285b295d782BB7b23690713e2",
     "accrualKind": "None",
     "$kindComment": "HYPE (Hyperliquid) as Derive's OFT on Ethereum, 18 decimals, the token the HYPE Options Fund's Derive subaccount settles in. Balance static; no yield.",
-    "labels": [
-      "Hyperliquid",
-      "Governance"
-    ],
+    "labels": [],
     "$comment": "Priced by the Custom 'DeriveHypeSpot' feed (DeriveCelestiaSpot_CustomPriceFeed): the engine's own HYPE spot, proven from Derive's Celestia batch blob against VAPP.celestiaLastCommitment() by anyone calling update() (ADR 0031, 'A HYPE price from the same batch'). It is the ONLY price source on Ethereum: Chainlink publishes no HYPE/USD feed here, so there is no monitorFeed to compare it with and therefore no divergenceToleranceBps (the CONFIG_GUIDE ties the tolerance to monitors). The NAV reads 0 and flags the asset stale until the first update(), and again once the stored price is older than the heartbeat. Heartbeat 3600 = the feed's own HEARTBEAT constant (registered == declared, ADR 0025). Registered through a timelocked Security Council batch (harness batches nav-price), after the feed was recorded in deployments/1.json.",
     "priceFeeds": [
       {

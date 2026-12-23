@@ -134,6 +134,13 @@
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving Yield Basis LTs. Per LT it emits up to two legs in ASSET_TOKEN under positionId abi.encode(lt): wallet LT (Supplied) and gauge-staked LT (Staking, gauge previewRedeem to LT), both valued at the LT's oracle-based pricePerShare (net of admin fees). Identity yield-basis / yield-basis / yield-basis-markets. CREATE2, NAV-only constructor.",
     "constructor": {}
   },
+  "UniswapV3PositionVaultsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving kpk UniswapV3PositionVault shares (karpatkey/amm-vaults). Per vault it emits up to four legs under positionId abi.encode(vault): Supplied and Fees in each pool token, valued at what redeem pays at spot (ADR 0017). The vault's pool must be the factory's pool, and each vault NFT must be owned by the vault on the pinned NonfungiblePositionManager and sit in that pool. Identity kpk / kpk-amm-vaults / kpk-uniswap-v3-position-vaults. CREATE2 with (positionManager, navCalculator), so the address is per NPM.",
+    "constructor": {
+      "positionManager": "0xC36442b4a4522E871399CD717aBDD847Ab11FE88"
+    }
+  },
   "PolygonStakingMeta": {
     "enabled": true,
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every Polygon PoS ValidatorShare. NOTE THE CHAIN - Polygon PoS staking is settled on ETHEREUM L1 by StakeManager 0x5e3Ef299fDDf15eAa0432E6e66473ace8c13D908, which mints one ValidatorShare per validator; this is a chain-1 adapter despite the protocol's name. Emits a Staking leg (delegated principal) and a Rewards leg (unclaimed rewards) per validator, both denominated in POL. underlyingToken is POL and is independently checkable: StakeManager.token() returns exactly this address (verified on-chain 2026-08-26). It is passed rather than derived to match the family idiom and to avoid pinning the StakeManager too; ValidatorShare.polToken() is NOT a usable source - it returns address(0) on the live contracts. The active validator set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from nav-config). Identity derived on-chain: positionId = ValidatorShare address.",

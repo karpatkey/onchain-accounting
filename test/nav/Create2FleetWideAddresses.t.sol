@@ -40,6 +40,9 @@ import {
 import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
+import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
 
 /// @title Create2FleetWideAddresses — pins the addresses that must be identical on every chain
 /// @notice Derives each CREATE2 address from (creation code, NAV proxy, salt) and asserts it equals the value
@@ -69,6 +72,9 @@ contract Create2FleetWideAddressesTest is Test {
     address constant UNIV3_NPM = 0xC36442b4a4522E871399CD717aBDD847Ab11FE88;
     /// @dev Gnosis hosts its own Uniswap V3 deployment; its NPM is NOT the canonical one above.
     address constant GNOSIS_UNIV3_NPM = 0xAE8fbE656a77519a7490054274910129c9244FA3;
+    /// @dev Robinhood Chain (4663) hosts its own Uniswap V3 deployment. The repo has no 4663 chain config yet
+    ///      (issue #352), so this constant stands in for the config read.
+    address constant ROBINHOOD_UNIV3_NPM = 0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3;
 
     /// @dev Morpho on Ethereum and Base. Arbitrum deployed later at a different address (see below).
     address constant MORPHO_ETH_BASE = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
@@ -274,6 +280,41 @@ contract Create2FleetWideAddressesTest is Test {
             0x8A301651eD393029E75eDC8383A90bF79332c2d3,
             "YieldBasisMarketsMeta address moved - re-derive the governance batch calldata"
         );
+    }
+
+    /// @notice NOT YET DEPLOYED. The adapter binds `(positionManager, NAV)`, so its address is per NPM: chain 1 is
+    ///         derived from the deploy config the way script 04 reads it, Robinhood Chain (4663) from
+    ///         `ROBINHOOD_UNIV3_NPM` because 4663 has no config here. Same scheduling caveat as
+    ///         {testYoVaultsMetaAddress}.
+    function testUniswapV3PositionVaultsMetaAddress() public {
+        address npm = _configAddr(1, "UniswapV3PositionVaultsMeta", "positionManager");
+        assertEq(npm, UNIV3_NPM, "chain 1 positionManager is no longer the canonical NonfungiblePositionManager");
+        bytes memory code = type(UniswapV3PositionVaultsMetaBalanceAdapter).creationCode;
+        address onEth = _deriveWithArgs(
+            code,
+            abi.encode(npm, NAV_PROXY),
+            "UniswapV3PositionVaultsMetaBalanceAdapter",
+            DeploySalts.UNISWAP_V3_POSITION_VAULTS_META
+        );
+        address onRobinhood = _deriveWithArgs(
+            code,
+            abi.encode(ROBINHOOD_UNIV3_NPM, NAV_PROXY),
+            "UniswapV3PositionVaultsMetaBalanceAdapter",
+            DeploySalts.UNISWAP_V3_POSITION_VAULTS_META
+        );
+        emit log_named_address("UniswapV3PositionVaultsMeta (Ethereum) CREATE2 address", onEth);
+        emit log_named_address("UniswapV3PositionVaultsMeta (Robinhood) CREATE2 address", onRobinhood);
+        assertEq(
+            onEth,
+            0xcFdD18dEC07EcB4D957Bf9DCAfC80E95B5AEae53,
+            "UniswapV3PositionVaultsMeta (Ethereum) address moved - re-derive the governance batch calldata"
+        );
+        assertEq(
+            onRobinhood,
+            0x6Cc532887D47F0B9E2C4224694B2F0CF2213041a,
+            "UniswapV3PositionVaultsMeta (Robinhood) address moved - re-derive the governance batch calldata"
+        );
+        assertTrue(onRobinhood != onEth, "Robinhood must bind its OWN NonfungiblePositionManager");
     }
 
     function testAssetKindRegistryAddress() public pure {

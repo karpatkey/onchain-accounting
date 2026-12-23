@@ -23,6 +23,17 @@ contract MockUniswapV3Pool {
 
     mapping(int24 => TickInfo) internal _ticks;
 
+    struct PositionInfo {
+        uint128 liquidity;
+        uint256 feeGrowthInside0LastX128;
+        uint256 feeGrowthInside1LastX128;
+        uint128 tokensOwed0;
+        uint128 tokensOwed1;
+    }
+
+    /// @notice Per-owner positions, keyed as Uniswap keys them: `keccak256(abi.encodePacked(owner, lower, upper))`.
+    mapping(bytes32 => PositionInfo) public positions;
+
     constructor(address token0_, address token1_, uint24 fee_, int24 tickSpacing_) {
         token0 = token0_;
         token1 = token1_;
@@ -42,6 +53,10 @@ contract MockUniswapV3Pool {
 
     function setTickFeeGrowth(int24 tick, uint256 fgOut0, uint256 fgOut1) external {
         _ticks[tick] = TickInfo(fgOut0, fgOut1);
+    }
+
+    function setPosition(address owner, int24 tickLower, int24 tickUpper, PositionInfo memory info) external {
+        positions[keccak256(abi.encodePacked(owner, tickLower, tickUpper))] = info;
     }
 
     /// @notice Make `slot0()` revert, simulating an unreadable pool (e.g. a broken/exotic pool whose live reads

@@ -182,6 +182,11 @@ library DeploySalts {
     uint256 internal constant UNISWAP_V3_POOLS_META = 2;
     uint256 internal constant MORPHO_MARKETS_META = 2;
     uint256 internal constant FLUID_VAULTS_META = 2;
+    /// @notice Version 1, the one exception to this section's "version 2, not 1": that rule skips a plain-CREATE
+    ///         generation 1, and this adapter never had one. It takes `(positionManager, navCalculator)` like
+    ///         `UniswapV3PoolsMeta`, so its address is per NPM: Ethereum's and Robinhood Chain's (`0x73991a25…`)
+    ///         differ.
+    uint256 internal constant UNISWAP_V3_POSITION_VAULTS_META = 1;
 
     //
     // Attested balance adapters (ADR 0022) — CREATE2 same-address across chains

@@ -366,6 +366,7 @@ script/verify/verify-all.sh
 - `LidoWithdrawalQueueBalanceAdapter` - Lido stETH withdrawal queue (`WithdrawalQueueERC721`; sums open requests, reported as native ETH — the asset paid on claim)
 - `EthenaCooldownBalanceAdapter` - USDe owed to an account during the sUSDe unstaking cooldown (reads the per-account `UserCooldown` slot on `StakedUSDeV2`; mainnet only)
 - `UniswapV2PoolsMetaBalanceAdapter`, `UniswapV3PoolsMetaBalanceAdapter` - Uni V2 pairs / V3 pools (V3 NFTs enumerated on-chain)
+- `UniswapV3PositionVaultsMetaBalanceAdapter` - kpk `UniswapV3PositionVault` shares (config key `UniswapV3PositionVaultsMeta`), `Supplied` + `Fees` per pool token at what redeem pays at spot; CREATE2 with `(positionManager, navCalculator)`, so the address is per NPM
 - `PancakeSwapV2PoolsMetaBalanceAdapter`, `PancakeSwapV3PoolsMetaBalanceAdapter` - PancakeSwap variants
 
 ### Assisted Balance Adapters (externally-fed; ADR 0015/0018)

@@ -369,8 +369,9 @@ proves the shares holding that entry against `VAPP.celestiaLastCommitment()` (th
 | Trust | The batch is the trust: Derive's sequencer authors the blob, as for the balance adapter. The blob is bound to Celestia, **not** to the state root, and its byte layout is reverse engineered from 70 batches (Derive publishes none). The submitter chooses only when to update; the sequencer chooses the price |
 
 Builder and fixtures: `script/test/derive-celestia-price-proof.py`, `test/integration/derive-celestia/spot_*.json`.
-Deploy config: `custom-price-feeds/1.json` `DeriveHypeSpot`, `"enabled": false` until ADR 0031's Before acceptance 5
-and 5a close (`03` deploys every enabled feed in one run). Enabling it is one change: `"enabled": true` there and this
+Deploy config: `custom-price-feeds/1.json` `DeriveHypeSpot`, `"enabled": true` since 23 Dec 2026 for the feed already
+deployed at `0xd5ba940da64F62074df22aD94F44375AA6B9934f` (recorded in `deployments/1.json`, so `03` skips it; ADR 0031's
+Before acceptance 5 and 5a are still open). Enabling it was one change: `"enabled": true` there and this
 asset in `nav-config/assets-and-price-feeds/1.json` (preflight refuses an asset whose Custom feed is disabled):
 
 ```json

@@ -14,7 +14,8 @@ import {InvalidArguments} from "src/errors.sol";
 /// @title CctpBridgeAdapter
 /// @notice Bridge adapter for Circle's Cross-Chain Transfer Protocol (CCTP)
 /// @dev MANAGER-driven completion path: provenance is the Circle attestation verified by the
-///      MessageTransmitter, NOT a msg.sender/protocol-callback check. On the destination chain
+///      MessageTransmitter plus the attested burn's messageSender matching `trustedRemoteAdapter`,
+///      NOT a msg.sender/protocol-callback check. On the destination chain
 ///      USDC mints directly to this adapter (mintRecipient == destinationCaller == address(this));
 ///      _completeBridge then leaves the minted USDC on this adapter, and the base BridgeAdapter
 ///      pulls it into the escrow and releases it to the account via _fundAndRelease ->
@@ -201,12 +202,12 @@ contract CctpBridgeAdapter is BridgeAdapter, ICctpBridgeAdapter {
         // Decode the invoice we expect this CCTP transfer to settle.
         InvoiceDataLib.InvoiceData memory data = InvoiceDataLib.decode(messagePayload);
 
-        // Resolve the destination asset (the burnToken minted here must equal it).
+        // Resolve the destination asset: the minted token must be this, checked by balance below.
         address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
         if (_isNativeToken(asset)) revert InvalidArguments();
 
         // ── Parse + verify the CCTP message against the invoice (provenance check) ──
-        (uint32 sourceDomain, bytes32 nonce) = _verifyCctpMessage(cctpMessage, data, asset);
+        (uint32 sourceDomain, bytes32 nonce) = _verifyCctpMessage(cctpMessage, data);
 
         // Replay protection: a (sourceDomain, nonce) message may settle exactly once.
         // (The MessageTransmitter also rejects replays; this is defense in depth and lets us
@@ -218,12 +219,18 @@ contract CctpBridgeAdapter is BridgeAdapter, ICctpBridgeAdapter {
         messageToInvoiceId[sourceDomain][nonce] = data.invoiceId;
         messagePayloads[data.invoiceId] = messagePayload;
 
-        // Receive the attested CCTP message — reverts unless Circle-attested. Mints USDC to
-        // mintRecipient (this adapter, verified above). The adapter now holds the minted USDC.
+        // Receive the attested CCTP message — reverts unless Circle-attested. TokenMessengerV2 mints the
+        // local token mapped from the source burnToken to mintRecipient (this adapter, verified above).
+        uint256 balanceBefore = IERC20(asset).balanceOf(address(this));
         bool success = messageTransmitter.receiveMessage(cctpMessage, attestation);
         if (!success) {
             revert MessageReceiveFailed();
         }
+
+        // The body burnToken is the SOURCE chain's token address, so the asset cannot be matched from the
+        // message. Bind it by what arrived: exactly the invoice amount of the invoice's local asset.
+        uint256 minted = IERC20(asset).balanceOf(address(this)) - balanceBefore;
+        if (minted != data.amount) revert MintedAmountMismatch(data.amount, minted);
 
         // The adapter now holds the freshly-minted USDC. The base BridgeAdapter.completeBridge calls
         // _fundAndRelease after we return (funded pass-through, ADR 0012): the escrow pulls exactly
@@ -234,7 +241,6 @@ contract CctpBridgeAdapter is BridgeAdapter, ICctpBridgeAdapter {
     /// @notice Parses a CCTP message and verifies it matches the decoded invoice.
     /// @param cctpMessage The raw CCTP message (header + BurnMessage body)
     /// @param data The decoded invoice this completion is settling
-    /// @param asset The resolved destination asset address (expected burnToken)
     /// @return sourceDomain The source CCTP domain from the message header
     /// @return nonce The CCTP message nonce (bytes32, Circle-assigned) from the message header
     /// @dev CCTP **V2** message layout (Circle MessageV2 + BurnMessageV2). Byte offsets in brackets:
@@ -243,26 +249,33 @@ contract CctpBridgeAdapter is BridgeAdapter, ICctpBridgeAdapter {
     ///        minFinalityThreshold[140..144] finalityThresholdExecuted[144..148] messageBody[148..]
     ///      BurnMessageV2 body (offsets relative to message start, body begins at byte 148):
     ///        body.version[148..152] burnToken[152..184] mintRecipient[184..216] amount[216..248]
-    ///        (followed by messageSender/maxFee/feeExecuted/expirationBlock/hookData, not read here)
-    ///      We verify: header.recipient == this adapter, body.mintRecipient == this adapter,
-    ///      body.burnToken == invoice asset, body.amount == invoice amount, and
-    ///      domainToChainId[sourceDomain] == invoice.sourceChainId.
+    ///        messageSender[248..280] maxFee[280..312] feeExecuted[312..344] expirationBlock[344..376]
+    ///        hookData[376..]
+    ///      The header `recipient` is the destination TokenMessengerV2 (the MessageTransmitter hands the
+    ///      body to it); the USDC recipient is the body `mintRecipient`. Checked against a real attested
+    ///      mainnet message in test/bridge/fork/CctpBridgeAdapter.realMessage.fork.t.sol.
+    ///      We verify: header.recipient == the local TokenMessengerV2, body.mintRecipient == this adapter,
+    ///      body.amount == invoice amount, domainToChainId[sourceDomain] == invoice.sourceChainId, and
+    ///      body.messageSender == the trusted sibling adapter for that source chain (the burn's depositor,
+    ///      attested by Circle). Without the sender check, a third-party burn minting to this adapter with a
+    ///      matching amount would complete an invoice. body.burnToken is the source chain's token address,
+    ///      so the minted asset is checked by balance in _completeBridge instead. `feeExecuted` is not
+    ///      checked: the sibling adapter burns with maxFee = 0 and Circle enforces feeExecuted <= maxFee.
     ///      NOTE: V2 widened the header nonce from a uint64 (V1 bytes 12..20) to a bytes32 (bytes 12..44)
     ///      and shifted the recipient (bytes 76 vs V1 bytes 52) and the body (begins at byte 148 vs V1
-    ///      byte 116). The configured V2 contracts (TokenMessengerV2/MessageTransmitterV2) emit this layout.
-    function _verifyCctpMessage(bytes memory cctpMessage, InvoiceDataLib.InvoiceData memory data, address asset)
+    ///      byte 116).
+    function _verifyCctpMessage(bytes memory cctpMessage, InvoiceDataLib.InvoiceData memory data)
         internal
         view
         returns (uint32 sourceDomain, bytes32 nonce)
     {
-        // Header (148B: through finalityThresholdExecuted) + body version(4) + burnToken(32)
-        // + mintRecipient(32) + amount(32) = 248 bytes minimum.
-        if (cctpMessage.length < 248) revert InvalidMessage();
+        // Header (148B) + BurnMessageV2 fixed fields (228B) = 376 bytes minimum; hookData may follow.
+        if (cctpMessage.length < 376) revert InvalidMessage();
 
         bytes32 headerRecipient;
-        bytes32 bodyBurnTokenWord;
         bytes32 bodyMintRecipient;
         uint256 bodyAmount;
+        bytes32 bodyMessageSender;
         assembly ("memory-safe") {
             let base := add(cctpMessage, 32) // first data byte
 
@@ -270,39 +283,37 @@ contract CctpBridgeAdapter is BridgeAdapter, ICctpBridgeAdapter {
             sourceDomain := shr(224, mload(add(base, 4)))
             // nonce: bytes 12-44 (bytes32, Circle-assigned)
             nonce := mload(add(base, 12))
-            // header recipient: bytes 76-108 (bytes32) — the transmitter-level mint recipient
+            // header recipient: bytes 76-108 (bytes32) — the destination TokenMessengerV2
             headerRecipient := mload(add(base, 76))
-            // body burnToken: bytes 152-184 (bytes32, left-padded address)
-            bodyBurnTokenWord := mload(add(base, 152))
+            // body burnToken @152 is the source chain's token: not read (see the balance check)
             // body mintRecipient: bytes 184-216 (bytes32)
             bodyMintRecipient := mload(add(base, 184))
             // body amount: bytes 216-248 (uint256)
             bodyAmount := mload(add(base, 216))
+            // body messageSender: bytes 248-280 (bytes32) — the burn's depositor on the source chain
+            bodyMessageSender := mload(add(base, 248))
         }
 
-        bytes32 selfAsBytes32 = bytes32(uint256(uint160(address(this))));
+        // The message must be addressed to the local TokenMessengerV2, which mints to the body recipient.
+        if (headerRecipient != _toBytes32(address(_tokenMessenger))) revert InvalidMessageRecipient();
 
-        // Recipient of the mint (both header- and body-level) must be THIS adapter.
-        if (headerRecipient != selfAsBytes32 || bodyMintRecipient != selfAsBytes32) {
-            revert InvalidMintRecipient();
-        }
+        // The USDC must mint to THIS adapter.
+        if (bodyMintRecipient != _toBytes32(address(this))) revert InvalidMintRecipient();
 
-        // burnToken must equal the invoice's destination asset.
-        if (address(uint160(uint256(bodyBurnTokenWord))) != asset) {
-            revert BurnTokenMismatch();
-        }
-
-        // Minted amount must equal the invoice amount.
+        // Burned amount must equal the invoice amount.
         if (bodyAmount != data.amount) {
             revert AmountMismatch();
         }
 
         // sourceDomain must map back to the invoice's source chain id.
-        if (
-            !domainConfigured[uint64(data.sourceChainId)] || domainToChainId[sourceDomain] != uint64(data.sourceChainId)
-        ) {
+        uint64 sourceChainId = uint64(data.sourceChainId);
+        if (!domainConfigured[sourceChainId] || domainToChainId[sourceDomain] != sourceChainId) {
             revert SourceDomainMismatch();
         }
+
+        // The burn must come from the trusted sibling adapter on the source chain.
+        bytes32 trusted = trustedRemoteAdapter[sourceChainId];
+        if (trusted == bytes32(0) || bodyMessageSender != trusted) revert UntrustedMessageSender();
     }
 
     /// @inheritdoc ICctpBridgeAdapter

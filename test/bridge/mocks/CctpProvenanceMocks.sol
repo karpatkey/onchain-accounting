@@ -8,103 +8,95 @@ import {IMessageTransmitter} from "@chainlink/src/v0.8/ccip/pools/USDC/IMessageT
 
 /// @title CctpProvenanceMocks
 /// @notice Mocks for the re-architected CCTP provenance model.
-/// @dev The new adapter mints USDC to ITSELF on the destination chain (mintRecipient ==
-///      destinationCaller == adapter) and verifies the attested CCTP message body before
-///      forwarding the minted USDC to the escrow. These mocks model that flow:
-///        - MockProvenanceMessageTransmitter.receiveMessage parses the recipient field and mints
-///          to it (the adapter), and rejects replayed messages.
-///        - buildCctpProvenanceMessage builds a message whose layout exactly matches what the
-///          adapter's _verifyCctpMessage parses.
+/// @dev The adapter mints USDC to ITSELF on the destination chain (mintRecipient == destinationCaller ==
+///      adapter) and verifies the attested CCTP message before the base forwards the minted USDC to the
+///      escrow. These mocks follow the real CCTP V2 layout (checked against a real attested mainnet message
+///      in test/bridge/fork/CctpBridgeAdapter.realMessage.fork.t.sol):
+///        - the header `recipient` is the destination TokenMessengerV2, NOT the mint recipient;
+///        - the body carries mintRecipient and messageSender (the burn's depositor);
+///        - MockProvenanceMessageTransmitter.receiveMessage mints to the BODY mintRecipient and rejects replays.
 
 interface IMintableERC20 {
     function mint(address to, uint256 amount) external;
 }
 
-/// @notice Builds CCTP V2 messages in the exact layout the new adapter verifies.
+/// @notice Builds CCTP V2 messages in the real layout.
 /// @dev Full CCTP V2 message layout (Circle MessageV2 + BurnMessageV2). Byte offsets in brackets:
 ///        version[0..4] sourceDomain[4..8] destinationDomain[8..12] nonce[12..44]
 ///        sender[44..76] recipient[76..108] destinationCaller[108..140]
 ///        minFinalityThreshold[140..144] finalityThresholdExecuted[144..148] messageBody[148..]
 ///      BurnMessageV2 body (offsets relative to message start, body begins at byte 148):
 ///        body.version[148..152] burnToken[152..184] mintRecipient[184..216] amount[216..248]
-///      Offsets the adapter reads: sourceDomain[4], nonce[12] (bytes32), recipient[76],
-///        burnToken[152], mintRecipient[184], amount[216].
+///        messageSender[248..280] maxFee[280..312] feeExecuted[312..344] expirationBlock[344..376]
 library CctpProvenanceMessage {
-    /// @notice Build a parseable CCTP V2 message for the provenance model.
-    /// @param sourceDomain Source CCTP domain
-    /// @param destDomain Destination CCTP domain
-    /// @param nonce CCTP V2 message nonce (bytes32, Circle-assigned)
-    /// @param burnToken The token burned on source / minted on destination (USDC)
-    /// @param mintRecipient The mint recipient (the destination adapter)
-    /// @param destinationCaller The authorized destination caller (the destination adapter)
-    /// @param amount The amount minted
-    /// @return message The encoded CCTP V2 message (248 bytes: 148 header + 100 body through amount)
-    function build(
-        uint32 sourceDomain,
-        uint32 destDomain,
-        bytes32 nonce,
-        address burnToken,
-        address mintRecipient,
-        address destinationCaller,
-        uint256 amount
-    ) internal pure returns (bytes memory message) {
-        // 148 (V2 header) + 4 (body version) + 32 (burnToken) + 32 (mintRecipient) + 32 (amount) = 248 bytes.
-        message = new bytes(248);
+    /// @notice The fields of a CCTP V2 burn message that the adapter reads.
+    struct Fields {
+        uint32 sourceDomain;
+        uint32 destDomain;
+        bytes32 nonce;
+        address tokenMessenger; // header recipient: the destination TokenMessengerV2
+        address destinationCaller;
+        address burnToken;
+        address mintRecipient; // body mintRecipient
+        uint256 amount;
+        address messageSender; // body messageSender: the burn's depositor (the source adapter)
+    }
 
-        bytes32 recipientWord = bytes32(uint256(uint160(mintRecipient)));
-        bytes32 callerWord = bytes32(uint256(uint160(destinationCaller)));
-        bytes32 burnTokenWord = bytes32(uint256(uint160(burnToken)));
+    /// @notice Build a CCTP V2 message (376 bytes: 148 header + 228 body, no hookData).
+    function build(Fields memory f) internal pure returns (bytes memory message) {
+        message = new bytes(376);
 
-        // Fields written in increasing offset order; each writes a full 32-byte word whose meaningful
-        // bytes sit at the start, so the next write (starting at/after that field's end) preserves it.
+        bytes32 recipientWord = bytes32(uint256(uint160(f.tokenMessenger)));
+        bytes32 callerWord = bytes32(uint256(uint160(f.destinationCaller)));
+        bytes32 burnTokenWord = bytes32(uint256(uint160(f.burnToken)));
+        bytes32 mintRecipientWord = bytes32(uint256(uint160(f.mintRecipient)));
+        bytes32 senderWord = bytes32(uint256(uint160(f.messageSender)));
+        uint32 sourceDomain = f.sourceDomain;
+        uint32 destDomain = f.destDomain;
+        bytes32 nonce = f.nonce;
+        uint256 amount = f.amount;
+
+        // Each mstore writes a 32-byte word at the field's offset. Fields are written in increasing offset
+        // order and a word only spills zeros past its field into bytes a later write overwrites, so every
+        // field survives.
         assembly ("memory-safe") {
             let base := add(message, 32) // first data byte
-
-            // version @0 = 0 (left as zero)
-            // sourceDomain @4 (uint32)
             mstore(add(base, 4), shl(224, sourceDomain))
-            // destinationDomain @8 (uint32)
             mstore(add(base, 8), shl(224, destDomain))
-            // nonce @12 (bytes32, Circle-assigned)
             mstore(add(base, 12), nonce)
-            // sender @44 (bytes32) — left as zero
-            // recipient @76 (bytes32) — transmitter-level mint recipient (the adapter)
+            // sender @44 (the source TokenMessengerV2) — left as zero
             mstore(add(base, 76), recipientWord)
-            // destinationCaller @108 (bytes32)
             mstore(add(base, 108), callerWord)
             // minFinalityThreshold @140 / finalityThresholdExecuted @144 / body version @148 — left zero
-            // body burnToken @152 (bytes32, left-padded address)
             mstore(add(base, 152), burnTokenWord)
-            // body mintRecipient @184 (bytes32)
-            mstore(add(base, 184), recipientWord)
-            // body amount @216 (uint256)
+            mstore(add(base, 184), mintRecipientWord)
             mstore(add(base, 216), amount)
+            mstore(add(base, 248), senderWord)
+            // maxFee @280 / feeExecuted @312 / expirationBlock @344 — left zero
         }
     }
 }
 
-/// @notice Mock MessageTransmitter for the provenance model: mints to the message recipient (the
+/// @notice Mock MessageTransmitter for the provenance model: mints to the body mintRecipient (the
 ///         adapter) and rejects replayed messages, simulating Circle's attested receiveMessage.
+/// @dev Real CCTP mints the local token that TokenMinterV2 maps from the source burnToken. The unit tests use
+///      one token address on both chains, so this mock mints the burnToken itself.
 contract MockProvenanceMessageTransmitter is IMessageTransmitter {
-    using SafeERC20 for IERC20;
-
     uint32 private immutable _LOCAL_DOMAIN;
     uint32 public constant VERSION = 0;
-    IERC20 public usdc;
     mapping(bytes32 => bool) public receivedMessages;
 
     event MessageReceived(bytes32 messageHash, uint32 sourceDomain, bytes32 nonce);
 
-    constructor(uint32 domain, address usdc_) {
+    constructor(uint32 domain) {
         _LOCAL_DOMAIN = domain;
-        usdc = IERC20(usdc_);
     }
 
     /// @inheritdoc IMessageTransmitter
-    /// @dev Parses the V2 recipient field (bytes 76-108) and mints `amount` (body bytes 216-248) to it.
-    ///      Reverts on replay — modelling Circle's nonce-tracking transmitter. A real transmitter
-    ///      additionally verifies `attestation`; here a non-empty attestation is required by the
-    ///      adapter before this is ever called.
+    /// @dev Mints `amount` (body bytes 216-248) of the burnToken (bytes 152-184) to the body mintRecipient
+    ///      (bytes 184-216), as the real TokenMessengerV2 does when the transmitter hands it the body. Reverts
+    ///      on replay — modelling Circle's nonce-tracking transmitter. A real transmitter additionally
+    ///      verifies `attestation`.
     function receiveMessage(
         bytes calldata message,
         bytes calldata /* attestation */
@@ -113,7 +105,7 @@ contract MockProvenanceMessageTransmitter is IMessageTransmitter {
         override
         returns (bool)
     {
-        require(message.length >= 248, "Message too short");
+        require(message.length >= 376, "Message too short");
 
         bytes32 messageHash = keccak256(message);
         require(!receivedMessages[messageHash], "Message already received");
@@ -121,11 +113,11 @@ contract MockProvenanceMessageTransmitter is IMessageTransmitter {
 
         uint32 sourceDomain = uint32(bytes4(message[4:8]));
         bytes32 nonce = bytes32(message[12:44]);
-        address recipient = address(uint160(uint256(bytes32(message[76:108]))));
+        address token = address(uint160(uint256(bytes32(message[152:184]))));
+        address recipient = address(uint160(uint256(bytes32(message[184:216]))));
         uint256 amount = uint256(bytes32(message[216:248]));
 
-        // Mint USDC to the recipient (the adapter, in the new provenance model).
-        IMintableERC20(address(usdc)).mint(recipient, amount);
+        IMintableERC20(token).mint(recipient, amount);
 
         emit MessageReceived(messageHash, sourceDomain, nonce);
         return true;

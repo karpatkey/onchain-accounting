@@ -46,9 +46,7 @@ contract Regression_CctpDomainZero is Test {
 
         usdc = new Mock_ERC20("USDC", 6);
         messageTransmitter = new MockProvenanceMessageTransmitter(
-            6,
-            /* localDomain */
-            address(usdc)
+            6 /* localDomain */
         );
         tokenMessenger = new MockProvenanceTokenMessenger();
 

@@ -26,6 +26,8 @@ contract MockSpokePoolV3 {
     uint256 public depositId;
     mapping(uint256 => Deposit) public deposits;
     mapping(uint256 => bool) public filledDeposits;
+    /// @notice `msg.value` of the most recent `depositV3` (an ERC20 deposit must carry none).
+    uint256 public lastDepositMsgValue;
 
     event V3DepositCreated(
         address indexed depositor,
@@ -57,6 +59,7 @@ contract MockSpokePoolV3 {
         bytes calldata message
     ) external payable {
         depositId++;
+        lastDepositMsgValue = msg.value;
 
         // Pull funds from the depositor (the adapter), mirroring the real SpokePool taking custody.
         if (inputToken != address(0)) {

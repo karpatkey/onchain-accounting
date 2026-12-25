@@ -105,6 +105,13 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
     /// @inheritdoc ICcipBridgeAdapter
     function setRouter(address router_) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (router_ == address(0)) revert InvalidRouter();
+        // The Router pulls ERC20 fees from msg.sender, so the allowance must follow the router: the old one can
+        // no longer use it, and without it the new one reverts every send.
+        address feeToken_ = feeToken;
+        if (feeToken_ != address(0)) {
+            IERC20(feeToken_).forceApprove(address(router), 0);
+            IERC20(feeToken_).forceApprove(router_, type(uint256).max);
+        }
         router = IRouterClient(router_);
     }
 
@@ -135,6 +142,11 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
     /// @inheritdoc BridgeAdapter
     /// @dev Receives decoded invoice data struct and converts it to CCIP-specific format
     function _bridge(InvoiceDataLib.InvoiceData memory data) internal override {
+        address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
+        // CCIP moves only ERC20 token amounts: a native invoice would cross with no tokens and could never be
+        // funded on the destination, leaving the source invoice BRIDGING.
+        if (_isNativeToken(asset)) revert NativeTokenNotSupported();
+
         // Encode messagePayload for CCIP message data
         bytes memory messagePayload = InvoiceDataLib.encode(data);
 
@@ -149,28 +161,11 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
             revert UnsupportedChain(destinationChainSelector);
         }
 
-        // Get asset address from escrow
-        address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
-
-        // Pull ERC20 tokens from escrow if not native (escrow approved us in depositAndBridge)
-        // CCIP doesn't bridge native tokens directly - only ERC20 tokens
-        if (!_isNativeToken(asset) && data.amount > 0) {
-            IERC20(asset).safeTransferFrom(bridgeEscrow, address(this), data.amount);
-        }
-
-        // Prepare token amounts array
-        // CCIP doesn't bridge native tokens directly - only ERC20 tokens
-        // Native tokens (address(0) or NATIVE_ADDRESS_ERC7528) are not included in tokenAmounts
-        Client.EVMTokenAmount[] memory tokenAmounts;
-        if (!_isNativeToken(asset) && data.amount > 0) {
-            tokenAmounts = new Client.EVMTokenAmount[](1);
-            tokenAmounts[0] = Client.EVMTokenAmount({token: asset, amount: data.amount});
-
-            // Approve router to spend tokens
-            IERC20(asset).forceApprove(address(router), data.amount);
-        } else {
-            tokenAmounts = new Client.EVMTokenAmount[](0);
-        }
+        // Pull the tokens from the escrow (it approved us in depositAndBridge) and let the router take them.
+        IERC20(asset).safeTransferFrom(bridgeEscrow, address(this), data.amount);
+        Client.EVMTokenAmount[] memory tokenAmounts = new Client.EVMTokenAmount[](1);
+        tokenAmounts[0] = Client.EVMTokenAmount({token: asset, amount: data.amount});
+        IERC20(asset).forceApprove(address(router), data.amount);
 
         // Recipient is the sibling adapter on the destination chain (same address via CREATE2).
         // The destination CCIP Router calls ccipReceive on it; it authenticates and funds the release.
@@ -224,6 +219,10 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
         // one provenance vouches for.
         if (keccak256(messagePayload) != keccak256(message.data)) revert InvalidCompletionData();
         InvoiceDataLib.InvoiceData memory data = InvoiceDataLib.decode(message.data);
+        // CCIP never delivers native value as a token amount, so any ETH here is the native-fee float, not this
+        // invoice's delivery: funding a native release from it would count the amount on both chains.
+        address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
+        if (_isNativeToken(asset)) revert InvalidBridgeData();
         messagePayloads[data.invoiceId] = message.data;
         emit CcipBridgeCompleted(data.invoiceId, message.messageId, message.sourceChainSelector);
     }

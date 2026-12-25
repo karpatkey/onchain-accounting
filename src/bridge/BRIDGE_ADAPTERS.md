@@ -165,6 +165,8 @@ Adapters inherit `BridgeAdapter` in `src/bridge/BridgeAdapter.sol`.
 
 `_isNativeToken(token)` returns true for `address(0)` and `NATIVE_ADDRESS_ERC7528` (0xEeee…).
 
+Only `SuperchainBridgeAdapter` bridges native ETH. Every other adapter (Across, CCIP, CCTP, Gnosis, Stargate) refuses a native invoice in `_bridge`: none of those protocols delivers native ETH to a contract recipient on the destination (Across hands contracts WETH; CCIP moves only ERC20 token amounts), so the invoice could never be funded there. Bridge a wrapped native (WETH, …) as a plain ERC20 instead.
+
 ---
 
 ## 7. Completion Flows: per-protocol provenance
@@ -219,6 +221,7 @@ Adapters are **non-upgradeable**: deployed via the canonical CREATE2 deployer (`
 1. **Deploy the adapter** and run `initialize(...)`.
 2. **Authorize on the escrow:** `BridgeEscrow.authorizeAdapter(adapter)` (admin) — enables `depositAndBridge` and lets the adapter call `releaseByInvoiceId`.
 3. **Configure trusted remotes:** for each source chain, `adapter.setTrustedRemoteAdapter(sourceKey, remoteAdapterIdentity)` (admin) so inbound messages are authenticated. With CREATE2 same-address deployment the remote identity is the adapter's own address. **Skip this for `CctpBridgeAdapter`** — it never reads `trustedRemoteAdapter` (see §6.2); its provenance is the Circle attestation plus the message-body binding.
+   **Across only — set each route's output token:** `adapter.setOutputToken(destChainId, srcAsset, destToken)` (admin) for every (destination chain, asset) lane. The SpokePool rejects `outputToken == address(0)`, so an unset lane reverts `OutputTokenNotSet` before any token moves. No deploy script writes these yet.
 4. **Register assets** on both source and destination escrows: `BridgeEscrow.registerAsset(symbol, assetAddress)`.
 5. **Roles:** `07_TransferAdminToSecurityCouncil` hands each adapter's `DEFAULT_ADMIN_ROLE` + `MANAGER` to the security council and renounces the deployer. The council's adapter `MANAGER` gates `completeBridge`, `recoverStuckAssets`, and (Superchain) `proveWithdrawal` — withdrawal finalization has no separate entry point of its own; it runs inside `completeBridge`.
 

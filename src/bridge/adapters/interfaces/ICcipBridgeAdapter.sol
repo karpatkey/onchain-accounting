@@ -47,6 +47,9 @@ interface ICcipBridgeAdapter is IBridgeAdapter, IAny2EVMMessageReceiver {
     /// @notice Thrown when bridge data is invalid
     error InvalidBridgeData();
 
+    /// @notice Thrown when bridging a native asset: CCIP carries only ERC20 token amounts
+    error NativeTokenNotSupported();
+
     /// @notice Thrown when bridging to a chain the CCIP router does not support, or when an inbound CCIP
     ///         message arrives carrying a source chain selector that is not mapped to a known chain ID
     /// @param chainSelector The unsupported chain selector (destination when bridging, source when receiving)

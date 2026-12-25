@@ -8,7 +8,7 @@ Assistants have no drift entry. Their own code is unchanged; only their `ADAPTER
 
 ## Rules
 
-- A PR that changes the code of a deployed contract adds its rows here and its drift entries in the same PR, and re-pins any CREATE2 address in `test/nav/Create2FleetWideAddresses.t.sol`.
+- A PR that changes the code of a deployed contract adds its rows here and its drift entries in the same PR, and re-pins every CREATE2 address a test asserts: `test/nav/Create2FleetWideAddresses.t.sol`, plus any fork test that deploys at a pinned address (for example `YoVaultsMetaBalanceAdapter.fork.t.sol`).
 - When a row is done (swapped on the NAV and recorded): update `script/deploy/DEPLOYED_ADDRESSES.md`, delete the drift entry, and delete the row. Delete a wave's section when it is empty.
 
 ## Wave 1 — security-report fixes (issue #384)

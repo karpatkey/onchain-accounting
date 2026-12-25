@@ -56,8 +56,9 @@ contract YoVaultsMetaBalanceAdapterForkTest is BalanceAdapterTestBase {
     address internal constant MORPHO_VAULTS_META = 0x72a012B30b240458C3f79fd20E5c2A907d77e54f;
     bytes32 internal constant MANAGER = keccak256("MANAGER");
     address internal constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
-    /// @dev The address the governance batch registers; pinned in `Create2FleetWideAddresses.t.sol` too.
-    address internal constant YO_VAULTS_META = 0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3;
+    /// @dev The address this build deploys to (the issue #384 successor; see `script/deploy/PENDING_REDEPLOYS.md`),
+    ///      pinned in `Create2FleetWideAddresses.t.sol` too.
+    address internal constant YO_VAULTS_META = 0x3225007768075497497F858a6634b7533D743536;
 
     /// @dev The five Portfolio Safes (eth, usd, wbtc, xaut, cbbtc). None holds Edge at FORK_BLOCK.
     address internal constant SAFE_ETH = 0x99b9F5F24205Cb88E33b1CC72008f644Fc23768b;

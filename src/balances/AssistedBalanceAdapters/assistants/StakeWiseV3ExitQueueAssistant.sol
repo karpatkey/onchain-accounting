@@ -78,9 +78,11 @@ contract StakeWiseV3ExitQueueAssistant is BalanceAdapterAssistant {
         (uint256 leftTickets, uint256 exitedTickets,) = IStakeWiseVaultEnterExit(vault)
             .calculateExitedAssets(address(this), positionTicket, timestamp, exitQueueIndex);
         IStakeWiseVaultEnterExit(vault).claimExitedAssets(positionTicket, timestamp, exitQueueIndex);
-        // Best-effort deregister — never block the claim itself. The claim deleted the request under this ticket, so the
+        // Deregister without blocking the claim on cache state. The claim deleted the request under this ticket, so the
         // adapter normally removes it; an untracked ticket reverts `CoordinateNotCached` (nothing to untrack).
-        // {_bubbleUnlessCacheRevert} swallows the cache reverts and re-throws anything else.
+        // {_bubbleUnlessCacheRevert} swallows the cache reverts and re-throws anything else — including a vault read
+        // reverting inside the adapter's (unwrapped) liveness check, which reverts this claim. Unreachable with a real
+        // vault: a claimed request reads `(0, 0, 0)` from `calculateExitedAssets` without reverting.
         try IStakeWiseV3ExitQueueAssistedBalanceAdapter(ADAPTER).remove(vault, positionTicket, timestamp) {}
         catch (bytes memory reason) {
             _bubbleUnlessCacheRevert(reason);

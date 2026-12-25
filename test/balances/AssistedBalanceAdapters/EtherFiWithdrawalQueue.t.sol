@@ -18,6 +18,7 @@ import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/errors.sol";
+import {CoordinateGasExhausted} from "src/balances/AssistedBalanceAdapters/AssistedCoordCache.sol";
 
 /// @notice Minimal mock of ether.fi's WithdrawRequestNFT. ownerOf reverts for unset/burned ids (ERC721 semantics).
 contract MockWithdrawRequestNFT {
@@ -29,6 +30,12 @@ contract MockWithdrawRequestNFT {
     bool public revertIsValid;
     bool public revertIsFinalized;
     bool public revertGetClaimable;
+    bool public burnGetClaimable;
+
+    /// @notice Makes `getClaimableAmount` consume every unit of gas it is given — a read that never answers.
+    function setBurnGetClaimable(bool v) external {
+        burnGetClaimable = v;
+    }
 
     function setRevertGetRequest(bool v) external {
         revertGetRequest = v;
@@ -78,6 +85,11 @@ contract MockWithdrawRequestNFT {
     }
 
     function getClaimableAmount(uint256 id) external view returns (uint256) {
+        if (burnGetClaimable) {
+            assembly {
+                for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+            }
+        }
         require(!revertGetClaimable, "getClaimableAmount reverted");
         return _claimable[id];
     }
@@ -569,6 +581,48 @@ contract EtherFiWithdrawalQueueAssistedBalanceAdapterTest is BalanceAdapterTestB
         nft.setRevertIsValid(true);
         (uint256 amt,) = adapter.getAdapterBalanceForAsset(holder, NATIVE);
         assertEq(amt, 0);
+    }
+
+    // ---- Starvation vs. genuine revert inside a coordinate's valuation ----
+
+    /// @dev Id 1 pending (valued via getRequest + amountForShare), id 2 finalized (valued via getClaimableAmount),
+    ///      cached in that order — so a fault injected into getClaimableAmount hits only the LAST coordinate.
+    function _pendingThenFinalized() internal {
+        nft.setRequest(1, holder, 1 ether, 1 ether, true, 0, false, 0);
+        nft.setRequest(2, holder, 2 ether, 2 ether, true, 0, true, 2 ether);
+        adapter.submit(1);
+        adapter.submit(2);
+    }
+
+    /// @notice A valuation read that runs out of gas must not yield a successful read missing that request.
+    /// @dev The starved coordinate is LAST, so nothing after it can trip the loop's guard on its behalf. With
+    ///      the read wrapped in try/catch inside the valuation, the out-of-gas was absorbed there, the
+    ///      coordinate valued 0, and the read returned the pending request alone — 2 ETH gone, flags clean.
+    function test_starvedValuationRead_isNotSilentlyOmitted() public {
+        _pendingThenFinalized();
+        nft.setBurnGetClaimable(true);
+        vm.expectPartialRevert(CoordinateGasExhausted.selector);
+        adapter.getAdapterPositions{gas: 3_000_000}(holder, address(0));
+    }
+
+    /// @notice A cheap genuine revert in one request's valuation drops only that request.
+    function test_revertingValuationRead_dropsOnlyThatRequest() public {
+        _pendingThenFinalized();
+        nft.setRevertGetClaimable(true);
+        INAVCalculator.PositionBalance[] memory p = adapter.getAdapterPositions{gas: 3_000_000}(holder, address(0));
+        assertEq(p.length, 1, "the pending request must survive the finalized one's revert");
+        assertEq(p[0].positionInstanceId, bytes32(uint256(1)));
+        assertEq(p[0].amount, 1 ether);
+    }
+
+    /// @notice A claimed (burned) request still cached beside a live one: the burned one's `ownerOf` revert drops
+    ///         it alone, without reverting the read.
+    function test_burnedRequestBesideLiveOne_dropsOnlyTheBurned() public {
+        _pendingThenFinalized();
+        nft.burn(2);
+        INAVCalculator.PositionBalance[] memory p = adapter.getAdapterPositions{gas: 3_000_000}(holder, address(0));
+        assertEq(p.length, 1, "the live request must still report");
+        assertEq(p[0].positionInstanceId, bytes32(uint256(1)));
     }
 
     /// @dev Configuration-view probe: a consumer describing configuration has no positionId, so it can only call

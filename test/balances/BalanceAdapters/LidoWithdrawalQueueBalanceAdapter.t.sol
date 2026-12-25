@@ -10,25 +10,90 @@ import {
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {IBalanceAdapter} from "src/balances/IBalanceAdapter.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
+import {SuperTest} from "test/SuperTest.sol";
+import {aa} from "test/helpers/AdapterArray.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/errors.sol";
 
+/// @notice Mock stETH: `getPooledEthByShares` at a settable rate, or failing in one of three ways.
+/// @dev The default rate is 1.05 ETH per share — a positive rebase since every request in these tests — so a
+///      pending request's live value sits strictly ABOVE its request-time `amountOfStETH` and the adapter's min
+///      must pick the request amount. A `max` in place of the min would fail every pending-value assertion.
+contract MockStETH {
+    uint256 public pooledEthPerShare = 1.05e18;
+    bool public shouldRevert;
+    bool public burnAll;
+    uint256 public burnThenRevert;
+
+    function setPooledEthPerShare(uint256 v) external {
+        pooledEthPerShare = v;
+    }
+
+    /// @notice Cheap revert — the callee answered, with a failure.
+    function setShouldRevert(bool v) external {
+        shouldRevert = v;
+    }
+
+    /// @notice Burn every unit of gas forwarded — the callee never answers.
+    function setBurnAll(bool v) external {
+        burnAll = v;
+    }
+
+    /// @notice Burn `v` gas, then revert — an expensive but genuine revert (or starvation when `v` exceeds the
+    ///         stipend). Used to sweep the read across the gas classifier.
+    function setBurnThenRevert(uint256 v) external {
+        burnThenRevert = v;
+    }
+
+    function getPooledEthByShares(uint256 shares) external view returns (uint256) {
+        if (burnAll) {
+            // Hash one word forever: grows no memory, so it spends the stipend steadily.
+            assembly {
+                for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+            }
+        }
+        uint256 burn = burnThenRevert;
+        if (burn != 0) {
+            uint256 start = gasleft();
+            while (start - gasleft() < burn) {}
+            revert("expensive revert");
+        }
+        require(!shouldRevert, "steth revert");
+        return shares * pooledEthPerShare / 1e18;
+    }
+}
+
 /// @notice Minimal mock of Lido's WithdrawalQueueERC721.
 /// @dev Mirrors the view methods the adapter reads: `balanceOf`, `getWithdrawalRequests`,
-///      `getWithdrawalStatus`, `getLastCheckpointIndex`, `findCheckpointHints`, and
-///      `getClaimableEther`. `STETH()` is deliberately omitted so the adapter's `_cappedOwed` call
-///      fail-opens, valuing not-yet-finalized requests at their request-time `amountOfStETH`.
+///      `getWithdrawalStatus`, `getLastCheckpointIndex`, `findCheckpointHints`, `getClaimableEther`, and
+///      `STETH()` (resolved once by the adapter's constructor; settable, or made to revert, for its tests).
 contract MockLidoWithdrawalQueue {
     mapping(address => uint256[]) private _ids;
     mapping(uint256 => ILidoWithdrawalQueue.WithdrawalRequestStatus) private _status;
     mapping(uint256 => uint256) private _claimable; // exact claimable ETH for finalized requests
+    address private _steth;
+    bool private _stethReverts;
 
-    /// @notice Push a not-yet-finalized request (adapter values it via amountOfStETH).
+    function setSteth(address steth) external {
+        _steth = steth;
+    }
+
+    function setStethReverts(bool v) external {
+        _stethReverts = v;
+    }
+
+    // forge-lint: disable-next-line(mixed-case-function) -- mirrors Lido's getter name
+    function STETH() external view returns (address) {
+        require(!_stethReverts, "no STETH");
+        return _steth;
+    }
+
+    /// @notice Push a not-yet-finalized request (adapter values it at min(live share value, amountOfStETH)).
     function pushRequest(address owner, uint256 id, uint256 amountOfStETH, bool isClaimed) external {
         _ids[owner].push(id);
         _status[id] = ILidoWithdrawalQueue.WithdrawalRequestStatus({
             amountOfStETH: amountOfStETH,
-            amountOfShares: amountOfStETH, // shares ~ stETH for the mock; the adapter reads it only via STETH(), which this mock omits
+            amountOfShares: amountOfStETH, // 1:1 at request time; MockStETH's rate is a share's value now
             owner: owner,
             timestamp: 0,
             isFinalized: false,
@@ -112,11 +177,14 @@ contract LidoWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
 
     LidoWithdrawalQueueBalanceAdapter public adapter;
     MockLidoWithdrawalQueue public queue;
+    MockStETH public steth;
 
     // `weth` (registered in the base) stands in for the native-ETH payout as the underlying.
     function setUp() public override {
         super.setUp();
         queue = new MockLidoWithdrawalQueue();
+        steth = new MockStETH();
+        queue.setSteth(address(steth));
         adapter = new LidoWithdrawalQueueBalanceAdapter(address(queue), address(weth), address(balances));
     }
 
@@ -142,6 +210,23 @@ contract LidoWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
         address eoa = makeAddr("eoa");
         vm.expectRevert(abi.encodeWithSelector(NotAContract.selector, "NAVCalculator"));
         new LidoWithdrawalQueueBalanceAdapter(address(queue), address(weth), eoa);
+    }
+
+    /// @notice A queue whose `STETH()` is not a contract must fail the deploy: deployed, every pending request
+    ///         would read back as "no answer" and be valued 0 for the adapter's whole life.
+    function test_constructor_revertsWhenStethNotContract() public {
+        MockLidoWithdrawalQueue q = new MockLidoWithdrawalQueue();
+        q.setSteth(makeAddr("eoa"));
+        vm.expectRevert(abi.encodeWithSelector(NotAContract.selector, "StETH"));
+        new LidoWithdrawalQueueBalanceAdapter(address(q), address(weth), address(balances));
+    }
+
+    /// @notice A queue whose `STETH()` reverts must fail the deploy rather than leave the live cap unresolvable.
+    function test_constructor_revertsWhenStethReadReverts() public {
+        MockLidoWithdrawalQueue q = new MockLidoWithdrawalQueue();
+        q.setStethReverts(true);
+        vm.expectRevert(bytes("no STETH"));
+        new LidoWithdrawalQueueBalanceAdapter(address(q), address(weth), address(balances));
     }
 
     // ---- Interface ----
@@ -187,6 +272,66 @@ contract LidoWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
         queue.pushRequest(alice, 2, 1.1e18, false);
         (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(weth));
         assertEq(amount, 3.6e18);
+    }
+
+    // ---- Pending requests: the live share-value cap ----
+
+    /// @notice After a negative rebase the live share value drops below the request-time `amountOfStETH`, and Lido
+    ///         will pay at most that live value — the pending request must report it, not the stale amount.
+    function test_pendingRequest_negativeRebase_reportsLiveShareValue() public {
+        queue.pushFinalizedRequest(alice, 1, 3e18, 2.9e18);
+        queue.pushRequest(alice, 2, 2e18, false);
+        steth.setPooledEthPerShare(0.9e18); // 2e18 shares now back 1.8 ETH
+
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(weth));
+        assertEq(amount, 2.9e18 + 1.8e18, "pending capped at the live share value");
+
+        INAVCalculator.PositionBalance[] memory positions = adapter.getAdapterPositions(alice, address(weth));
+        assertEq(positions.length, 2);
+        for (uint256 i = 0; i < positions.length; i++) {
+            if (positions[i].isLocked) {
+                assertEq(positions[i].amount, 1.8e18, "locked leg carries the live value");
+            } else {
+                assertEq(positions[i].amount, 2.9e18, "finalized leg unaffected by the live cap");
+            }
+        }
+    }
+
+    /// @notice A live read that genuinely reverts values the pending request at 0 — never at the unslashed
+    ///         request-time amount — and omits its leg, while the finalized request still reports.
+    function test_pendingRequest_liveRevert_reportsZeroAndOmitsLeg() public {
+        queue.pushFinalizedRequest(alice, 1, 3e18, 2.9e18);
+        queue.pushRequest(alice, 2, 1e18, false);
+        queue.pushRequest(bob, 3, 1e18, false);
+        steth.setShouldRevert(true);
+
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(weth));
+        assertEq(amount, 2.9e18, "pending request contributes nothing when the live read reverts");
+
+        INAVCalculator.PositionBalance[] memory positions = adapter.getAdapterPositions(alice, address(weth));
+        assertEq(positions.length, 1, "no zero-amount leg for the unvalued pending request");
+        assertEq(positions[0].amount, 2.9e18);
+        assertFalse(positions[0].isLocked, "the surviving leg is the finalized one");
+
+        (address[] memory assets,,) = adapter.getAdapterBalances(bob);
+        assertEq(assets.length, 0, "a pending-only account reports no balance");
+        assertEq(adapter.getAdapterPositions(bob, address(0)).length, 0, "and no legs");
+    }
+
+    /// @notice A live read starved of gas must make the whole read fail, on both surfaces — not report the
+    ///         finalized leg with the pending request silently missing.
+    function test_pendingRequest_starvedLiveRead_reverts() public {
+        queue.pushFinalizedRequest(alice, 1, 3e18, 2.9e18);
+        queue.pushRequest(alice, 2, 1e18, false);
+        steth.setBurnAll(true);
+
+        // Selector only: budget/consumed are whatever the capped frame held. The cap keeps the bomb from burning
+        // the configured 1 GiB test gas limit.
+        vm.expectPartialRevert(LidoWithdrawalQueueBalanceAdapter.PooledEthGasExhausted.selector);
+        adapter.getAdapterPositions{gas: 10_000_000}(alice, address(0));
+
+        vm.expectPartialRevert(LidoWithdrawalQueueBalanceAdapter.PooledEthGasExhausted.selector);
+        adapter.getAdapterBalanceForAsset{gas: 10_000_000}(alice, address(weth));
     }
 
     function test_getAdapterBalanceForAsset_finalizedUsesClaimableEth() public {
@@ -383,5 +528,79 @@ contract LidoWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
         assertEq(labels.length, 2);
         assertEq(labels[0], "Withdrawal Queue");
         assertEq(labels[1], "stETH");
+    }
+}
+
+/// @title Lido withdrawal queue gas band, through the real NAV read
+/// @notice An expensive live stETH read must never make the WHOLE adapter — its healthy finalized leg included —
+///         vanish from a successful NAV read.
+/// @dev Pins the adapter's composition with `StaticCallLib.probeWordMetered`, not a threshold of its own: the
+///      starvation classification lives in that library, and `_cappedOwed` only decides what each verdict does to
+///      the NAV (a genuine revert values the pending request 0; starvation raises `PooledEthGasExhausted`). The
+///      raise happens inline in the adapter's frame, beneath `PriceFeedLib._getAdapterPositions`'s per-adapter
+///      guard, which scores a failed adapter by the gas it consumed against the stipend it forwarded. If the raise
+///      did not imply that guard's 7/8 — e.g. a read moved behind its own try/catch and measured against the 63/64
+///      slice it forwards (~0.861 of the frame) — a burn between the two would reach the guard as a benign revert
+///      and drop every leg from a read that succeeds with clean flags. Real NAVCalculator rather than a copy of its
+///      guard, so the test follows the guard if it moves.
+contract LidoWithdrawalQueueNavBandTest is SuperTest {
+    LidoWithdrawalQueueBalanceAdapter internal adapter;
+    MockStETH internal steth;
+
+    /// @dev The fixed gas limit of every read in the sweep.
+    uint256 internal constant BUDGET = 3_000_000;
+
+    /// @dev Sweep bounds and step. The bounds straddle the guard's flip at this budget with margin for compiler
+    ///      gas drift; the step is several times finer than the ~0.861-vs-0.875 band, so a composition that
+    ///      classified against the forwarded slice instead of the frame lands inside it.
+    uint256 internal constant BURN_FROM = 2_100_000;
+    uint256 internal constant BURN_TO = 2_800_000;
+    uint256 internal constant BURN_STEP = 5_000;
+
+    function setUp() public {
+        setupAll();
+        MockLidoWithdrawalQueue queue = new MockLidoWithdrawalQueue();
+        steth = new MockStETH();
+        queue.setSteth(address(steth));
+        // `weth` is registered and priced on the SuperTest NAV; it stands in for the native-ETH payout.
+        adapter = new LidoWithdrawalQueueBalanceAdapter(address(queue), address(weth), address(nav));
+        vm.prank(navCalculatorManager);
+        nav.addBalanceAdapters(aa(address(adapter)));
+        queue.pushFinalizedRequest(safe, 1, 3e18, 2.9e18);
+        queue.pushRequest(safe, 2, 1e18, false);
+    }
+
+    /// @notice For every burn at a fixed gas limit, the NAV read either keeps the finalized leg (the pending read
+    ///         genuinely reverted and is valued 0) or reverts `AdapterGasExhausted`.
+    /// @dev The two `saw*` assertions keep the sweep honest: it must reach both regimes, or it is not bracketing
+    ///      anything.
+    function test_expensiveLiveReadSweep_neverDropsTheFinalizedLeg() public {
+        bool sawFinalizedLeg;
+        bool sawAdapterExhausted;
+        for (uint256 burn = BURN_FROM; burn <= BURN_TO; burn += BURN_STEP) {
+            steth.setBurnThenRevert(burn);
+            try nav.getAccountPositions{gas: BUDGET}(safe, address(0)) returns (INAVCalculator.Position[] memory p) {
+                uint256 legs;
+                uint256 amount;
+                for (uint256 i; i < p.length; ++i) {
+                    if (p[i].balanceAdapter == address(adapter)) {
+                        ++legs;
+                        amount = p[i].amount;
+                    }
+                }
+                assertEq(legs, 1, string.concat("successful read without exactly one leg at burn ", vm.toString(burn)));
+                assertEq(amount, 2.9e18, "the surviving leg is the finalized one");
+                sawFinalizedLeg = true;
+            } catch (bytes memory err) {
+                assertEq(
+                    bytes4(err),
+                    INAVCalculator.AdapterGasExhausted.selector,
+                    string.concat("a failed read must be AdapterGasExhausted at burn ", vm.toString(burn))
+                );
+                sawAdapterExhausted = true;
+            }
+        }
+        assertTrue(sawFinalizedLeg, "the sweep must reach a genuine revert that keeps the finalized leg");
+        assertTrue(sawAdapterExhausted, "the sweep must reach a starvation the NAV read surfaces");
     }
 }

@@ -209,6 +209,20 @@ contract StaderConfigStub {
     }
 }
 
+/// @dev Lido's constructor resolves `withdrawalQueue.STETH()` and `requireContract`s the result.
+contract LidoWithdrawalQueueStub {
+    address public immutable STETH_ADDR;
+
+    constructor() {
+        STETH_ADDR = address(new CodeStub());
+    }
+
+    // solhint-disable-next-line func-name-mixedcase
+    function STETH() external view returns (address) {
+        return STETH_ADDR;
+    }
+}
+
 contract StaderWithdrawalManagerStub {
     address public immutable CONFIG;
 
@@ -326,7 +340,10 @@ contract ProtocolNameConsistencyTest is Test {
             new KelpWithdrawalQueueBalanceAdapter(stub, address(nav)).protocolName(), ProtocolNames.KELP, "Kelp DAO"
         );
         assertEq(
-            new LidoWithdrawalQueueBalanceAdapter(stub, stub, address(nav)).protocolName(), ProtocolNames.LIDO, "Lido"
+            new LidoWithdrawalQueueBalanceAdapter(address(new LidoWithdrawalQueueStub()), stub, address(nav))
+                .protocolName(),
+            ProtocolNames.LIDO,
+            "Lido"
         );
         assertEq(
             new StaderWithdrawalQueueBalanceAdapter(address(new StaderWithdrawalManagerStub()), stub, address(nav))

@@ -4,12 +4,13 @@ Contracts whose code on `main` no longer matches the code at their recorded addr
 
 **This file is the human checklist.** Its machine-enforced counterpart is `script/deploy/preflight/accepted-bytecode-drift.json`: every adapter row below has an entry there, and the daily `Bytecode drift` workflow checks those entries both ways. Until the redeploy, the old address reads STALE and is accepted. After it, the deployment record names the new address, the old entry is no longer audited, and the job fails until the entry is deleted. That failure is the reminder to delete the row here too.
 
-Assistants have no drift entry. Their own code is unchanged; only their `ADAPTER` immutable is stale, and the audit masks immutables. Their pointer check (`bytecode_audit.py check_immutable_pointers`) keeps passing until the adapter swap, then fails until the new Assistant is recorded. So the assistant rows here are the only record that they must move.
+Assistants have no drift entry. Their own code is unchanged; only their `ADAPTER` immutable is stale, and the audit masks immutables, so the assistant rows here are the only record that they must move. Their pointer check (`bytecode_audit.py check_immutable_pointers`) flags a recorded Assistant whose adapter is not registered on the NAV: once a successor Assistant is recorded and until the swap executes, it reads `CURRENT_CODE_STALE_POINTER`, which needs a temporary drift entry for that window (as the ADR 0030 redeploy declared for `100:0xf044…`).
 
 ## Rules
 
 - A PR that changes the code of a deployed contract adds its rows here and its drift entries in the same PR, and re-pins every CREATE2 address a test asserts: `test/nav/Create2FleetWideAddresses.t.sol`, plus any fork test that deploys at a pinned address (for example `YoVaultsMetaBalanceAdapter.fork.t.sol`).
-- When a row is done (swapped on the NAV and recorded): update `script/deploy/DEPLOYED_ADDRESSES.md`, delete the drift entry, and delete the row. Delete a wave's section when it is empty.
+- The audit stops auditing an old address the moment the deployment record names its successor, so delete the old address's drift entry **in the same commit that records the successor** (otherwise it is dangling and the job fails). For an assisted row, add the temporary stale-pointer entry for the new Assistant in that commit too, and delete it once the swap has executed.
+- When a row is done (swapped on the NAV and recorded): update `script/deploy/DEPLOYED_ADDRESSES.md` and delete the row. Delete a wave's section when it is empty.
 
 ## Wave 1 — security-report fixes (issue #384)
 
@@ -82,4 +83,4 @@ No other chain records any contract this wave changed.
 4. **Assisted only.** Point each owner Safe's Roles permissions at the new Assistant, then feed the new adapter's coordinate cache (`REDEPLOY_RUNBOOK.md` §2.1).
    - `seed_assisted.py --member etherfi|nexus|stakewise --old <live> --new <successor>` covers three members. Origin ARM has no seeder, so its owners (or a keeper via `submitFor`) submit their request ids directly.
    - The new adapter starts with an empty cache, so its positions read 0 until fed. Feed it before the swap executes; the timelock delay leaves time.
-5. **Records and checks.** Update `DEPLOYED_ADDRESSES.md`, delete this wave's drift entries and rows, verify the new contracts on the explorers, then after a clean build run `python3 script/deploy/preflight/bytecode_audit.py <chainId> --baseline script/deploy/preflight/accepted-bytecode-drift.json --require-current`. Without `--require-current` a STALE result does not fail.
+5. **Records and checks.** Drift entries change with the record, per the Rules above. After the swap: update `DEPLOYED_ADDRESSES.md`, delete the temporary stale-pointer entries and this wave's rows, verify the new contracts on the explorers, then after a clean build run `python3 script/deploy/preflight/bytecode_audit.py <chainId> --baseline script/deploy/preflight/accepted-bytecode-drift.json --require-current`. Without `--require-current` a STALE result does not fail.

@@ -165,7 +165,7 @@ Adapters inherit `BridgeAdapter` in `src/bridge/BridgeAdapter.sol`.
 
 `_isNativeToken(token)` returns true for `address(0)` and `NATIVE_ADDRESS_ERC7528` (0xEeee…).
 
-Only `SuperchainBridgeAdapter` bridges native ETH. Every other adapter (Across, CCIP, CCTP, Gnosis, Stargate) refuses a native invoice in `_bridge`: none of those protocols delivers native ETH to a contract recipient on the destination (Across hands contracts WETH; CCIP moves only ERC20 token amounts), so the invoice could never be funded there. Bridge a wrapped native (WETH, …) as a plain ERC20 instead.
+Only `SuperchainBridgeAdapter` bridges native ETH. Every other adapter (Across, CCIP, CCTP, Gnosis, Stargate) refuses a native invoice at the top of `_bridge`; bridge a wrapped native (WETH, …) as a plain ERC20 instead. For Across and CCIP the refusal is load-bearing: Across hands contract recipients WETH and CCIP moves only ERC20 token amounts, so a native invoice could never be funded on the destination.
 
 ---
 

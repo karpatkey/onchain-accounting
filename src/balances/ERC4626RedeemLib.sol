@@ -65,8 +65,8 @@ library ERC4626RedeemLib {
     ///      `AaveUmbrellaBalanceAdapter` skips the leg; `YoVaultsMetaBalanceAdapter` drops the held leg and, as
     ///      the `min` of its pending valuation, the pending leg; `OriginARMsMetaBalanceAdapter` returns no leg;
     ///      `YieldBasisMarketsMetaBalanceAdapter` drops the gauge-staked leg), so no caller-side change is needed
-    ///      and no caller learns to trust a fabricated number. **That list is exhaustive as written; grep
-    ///      `redeemValue` before relying on it** — it has already gone stale three times as callers were added.
+    ///      and no caller learns to trust a fabricated number. **Grep `redeemValue` before relying on that list**:
+    ///      a new caller does not update it.
     ///
     ///      **Why this is a raw staticcall and not `try`/`catch`.** An earlier revision used `try`/`catch` and
     ///      justified it with "the return type is a single `uint256`, so there is no decode that can revert past

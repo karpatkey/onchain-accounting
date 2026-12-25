@@ -49,11 +49,6 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
     /// @dev Used to retrieve payloads on destination chain
     mapping(bytes32 => bytes) public messagePayloads;
 
-    /// @notice Per-route output token: the destination-chain equivalent of a source asset, keyed by
-    ///         (destinationChainId => srcAsset). Across V3's SpokePool rejects `outputToken == address(0)`, so
-    ///         `_bridge` must supply the real destination token; this map is populated per lane by the admin.
-    mapping(uint256 => mapping(address => address)) public outputTokenFor;
-
     /// @inheritdoc IAcrossBridgeAdapter
     function initialize(
         address admin_,
@@ -91,15 +86,6 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
         defaultRelayerFeePct = relayerFeePct_;
     }
 
-    /// @inheritdoc IAcrossBridgeAdapter
-    function setOutputToken(uint256 destChainId, address srcAsset, address outputToken_)
-        external
-        onlyRole(DEFAULT_ADMIN_ROLE)
-    {
-        outputTokenFor[destChainId][srcAsset] = outputToken_;
-        emit OutputTokenSet(destChainId, srcAsset, outputToken_);
-    }
-
     //
     // BridgeAdapter Implementation
     //
@@ -114,11 +100,6 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
         // native token and delivers WETH (never ETH) to contract recipients, so a native invoice could never be
         // funded on the destination. Wrapped natives are bridged as plain ERC20s.
         if (_isNativeToken(asset)) revert NativeTokenNotSupported();
-
-        // The SpokePool rejects `outputToken == address(0)`; an unconfigured lane fails here, before any pull.
-        uint256 destinationChainId = uint256(data.destinationChainId);
-        address outputToken = outputTokenFor[destinationChainId][asset];
-        if (outputToken == address(0)) revert OutputTokenNotSet(destinationChainId, asset);
 
         // Encode messagePayload carried in the V3 `message` field
         bytes memory messagePayload = InvoiceDataLib.encode(data);
@@ -143,10 +124,12 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
             address(this), // depositor
             recipient, // recipient (sibling adapter on destination)
             asset, // inputToken
-            outputToken, // outputToken (destination-chain equivalent; Across V3 rejects address(0))
+            // outputToken: the live SpokePool rejects zero (`InvalidOutputToken()`), which keeps this lane closed
+            // until output-token routing with fee and decimals handling lands.
+            address(0),
             inputAmount, // inputAmount
             outputAmount, // outputAmount (== inputAmount; amount tracked intact)
-            destinationChainId, // destinationChainId
+            uint256(data.destinationChainId), // destinationChainId
             address(0), // exclusiveRelayer (none)
             nowTs, // quoteTimestamp
             nowTs + spokePool.fillDeadlineBuffer(), // fillDeadline: max the SpokePool accepts (reverts beyond it)

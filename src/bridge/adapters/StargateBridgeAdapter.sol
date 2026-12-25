@@ -240,6 +240,10 @@ contract StargateBridgeAdapter is BridgeAdapter, IStargateBridgeAdapter {
         if (keccak256(messagePayload) != keccak256(authedPayload)) revert InvalidCompletionData();
 
         InvoiceDataLib.InvoiceData memory data = InvoiceDataLib.decode(authedPayload);
+        // `_bridge` refuses native, so a native invoice here can only be a destination registry mismatch; funding
+        // it would pay out of the adapter's LayerZero fee float.
+        address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
+        if (_isNativeToken(asset)) revert InvalidBridgeData();
         messagePayloads[data.invoiceId] = authedPayload;
 
         emit StargateBridgeCompleted(data.invoiceId, srcEid_);

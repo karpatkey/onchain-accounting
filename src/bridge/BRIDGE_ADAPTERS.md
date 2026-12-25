@@ -221,7 +221,7 @@ Adapters are **non-upgradeable**: deployed via the canonical CREATE2 deployer (`
 1. **Deploy the adapter** and run `initialize(...)`.
 2. **Authorize on the escrow:** `BridgeEscrow.authorizeAdapter(adapter)` (admin) — enables `depositAndBridge` and lets the adapter call `releaseByInvoiceId`.
 3. **Configure trusted remotes:** for each source chain, `adapter.setTrustedRemoteAdapter(sourceKey, remoteAdapterIdentity)` (admin) so inbound messages are authenticated. With CREATE2 same-address deployment the remote identity is the adapter's own address. **Skip this for `CctpBridgeAdapter`** — it never reads `trustedRemoteAdapter` (see §6.2); its provenance is the Circle attestation plus the message-body binding.
-   **Across only — set each route's output token:** `adapter.setOutputToken(destChainId, srcAsset, destToken)` (admin) for every (destination chain, asset) lane. The SpokePool rejects `outputToken == address(0)`, so an unset lane reverts `OutputTokenNotSet` before any token moves. No deploy script writes these yet.
+   **Across v1 is closed:** it sends `outputToken = 0`, which the SpokePool rejects with `InvalidOutputToken()` since across-protocol/contracts#1031, so every Across deposit reverts until output-token routing with fee and decimals handling lands (#154).
 4. **Register assets** on both source and destination escrows: `BridgeEscrow.registerAsset(symbol, assetAddress)`.
 5. **Roles:** `07_TransferAdminToSecurityCouncil` hands each adapter's `DEFAULT_ADMIN_ROLE` + `MANAGER` to the security council and renounces the deployer. The council's adapter `MANAGER` gates `completeBridge`, `recoverStuckAssets`, and (Superchain) `proveWithdrawal` — withdrawal finalization has no separate entry point of its own; it runs inside `completeBridge`.
 

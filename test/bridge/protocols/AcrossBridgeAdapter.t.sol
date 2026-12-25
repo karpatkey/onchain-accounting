@@ -4,7 +4,6 @@ pragma solidity ^0.8.0;
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "forge-std/Test.sol";
 import {UnsafeUpgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
-import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol";
 
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/bridge/adapters/AcrossBridgeAdapter.sol";
@@ -32,9 +31,6 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
     MockSpokePoolV3 public spokePool;
 
     int64 public constant DEFAULT_RELAYER_FEE_PCT = 0.01e18; // 1%
-
-    /// @dev Stand-in for the destination chain's USDC (Across's `outputToken` lives on the destination chain).
-    address public constant DEST_USDC = address(0xD057);
 
     function setUp() public override {
         super.setUp();
@@ -94,46 +90,44 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
 
     // ============ Bridge Initiation Tests ============
 
-    /// @notice An ERC20 deposit carries the configured destination token as `outputToken` (the live SpokePool
-    ///         reverts `InvalidOutputToken()` on zero), the source asset as `inputToken`, and no `msg.value`.
-    function test_bridge_initiatesAcrossDeposit() public {
+    /// @notice The Across lane is closed: an ERC20 deposit (inputToken = asset, no value, sibling recipient)
+    ///         carries `outputToken = 0`, which the SpokePool rejects, so `_bridge` reverts atomically.
+    function test_bridge_revertsInvalidOutputToken() public {
         uint256 amount = 1000 * 10 ** usdc.decimals();
-        _approveToken(address(usdc), address(bridgeEscrow), amount);
-        vm.prank(admin);
-        adapter.setOutputToken(DEST_CHAIN_ID, address(usdc), DEST_USDC);
-        // Spare ETH on the adapter: a deposit that wrongly attached value would be visible to the mock.
-        vm.deal(address(adapter), amount);
-
-        // Create invoice data
-        InvoiceDataLib.InvoiceData memory invoiceData =
-            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, USDC_SYMBOL_BYTES6, amount);
-        bytes memory messagePayload = InvoiceDataLib.encode(invoiceData);
-
-        // Transfer tokens to BridgeEscrow (simulating depositAndBridge)
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, USDC_SYMBOL_BYTES6, amount)
+        );
         vm.prank(account);
         require(usdc.transfer(address(bridgeEscrow), amount), "transfer failed");
-
-        // BridgeEscrow approves adapter (new pattern: approval instead of transfer)
         vm.prank(address(bridgeEscrow));
         usdc.approve(address(adapter), amount);
 
-        // Initiate bridge (adapter will pull tokens in _bridge() and call depositV3)
+        vm.expectCall(
+            address(spokePool),
+            0,
+            abi.encodeWithSelector(
+                MockSpokePoolV3.depositV3.selector, address(adapter), address(adapter), address(usdc), address(0)
+            )
+        );
         vm.prank(address(bridgeEscrow));
+        vm.expectRevert(MockSpokePoolV3.InvalidOutputToken.selector);
         adapter.bridge(messagePayload);
 
-        // Verify messagePayload was stored
-        bytes32 invoiceId = invoiceData.invoiceId;
-        bytes memory storedPayload = adapter.getMessagePayload(invoiceId);
-        assertEq(storedPayload.length, messagePayload.length, "MessagePayload should be stored");
+        assertEq(usdc.balanceOf(address(bridgeEscrow)), amount, "escrow keeps the tokens");
+        assertEq(usdc.balanceOf(address(adapter)), 0, "adapter holds nothing");
+    }
 
-        // Verify a V3 deposit was created with this adapter as the destination recipient
-        assertEq(spokePool.depositId(), 1, "one V3 deposit created");
-        (, address recipient, address inputToken, address outputToken,,,,) = spokePool.deposits(1);
-        assertEq(recipient, address(adapter), "recipient must be the sibling adapter, not the escrow");
-        assertEq(inputToken, address(usdc), "inputToken is the source asset");
-        assertEq(outputToken, DEST_USDC, "outputToken is the configured destination token");
-        assertEq(spokePool.lastDepositMsgValue(), 0, "ERC20 deposit carries no msg.value");
-        assertEq(address(adapter).balance, amount, "adapter ETH untouched");
+    /// @notice Through the escrow the whole deposit reverts: no invoice, nothing leaves the account.
+    function test_depositAndBridge_revertsInvalidOutputToken() public {
+        uint256 amount = 1000 * 10 ** usdc.decimals();
+        _approveToken(address(usdc), address(bridgeEscrow), amount);
+        uint256 accountBefore = usdc.balanceOf(account);
+
+        vm.prank(account);
+        vm.expectRevert(MockSpokePoolV3.InvalidOutputToken.selector);
+        bridgeEscrow.depositAndBridge(DEST_CHAIN_ID, USDC_SYMBOL, amount, address(adapter));
+
+        assertEq(usdc.balanceOf(account), accountBefore, "nothing left the account");
     }
 
     /// @notice The SpokePool rejects every native shape the adapter could send, and it delivers WETH (never ETH)
@@ -155,38 +149,12 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
             _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount)
         );
 
-        // The escrow would have forwarded the ETH; even with a route configured the deposit must be refused.
+        // Pranks the escrow to reach the guard directly (the real escrow's native forward already reverts
+        // `TransferFailed`, as the adapter has no `receive()`); the ETH it would carry is dealt in.
         vm.deal(address(adapter), amount);
-        vm.prank(admin);
-        adapter.setOutputToken(DEST_CHAIN_ID, nativeAsset, address(0xBEEF));
 
         vm.prank(address(bridgeEscrow));
         vm.expectRevert(IAcrossBridgeAdapter.NativeTokenNotSupported.selector);
-        adapter.bridge(messagePayload);
-    }
-
-    /// @notice An unconfigured route must fail loudly at the source rather than hand the SpokePool a zero
-    ///         `outputToken` (which the live SpokePool rejects for every asset).
-    function test_bridge_revertsWhenOutputTokenUnset() public {
-        uint256 amount = 1000 * 10 ** usdc.decimals();
-        bytes memory messagePayload = InvoiceDataLib.encode(
-            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, USDC_SYMBOL_BYTES6, amount)
-        );
-        vm.prank(account);
-        require(usdc.transfer(address(bridgeEscrow), amount), "transfer failed");
-        vm.prank(address(bridgeEscrow));
-        usdc.approve(address(adapter), amount);
-
-        // A route for another destination chain does not satisfy this one.
-        vm.prank(admin);
-        adapter.setOutputToken(uint256(DEST_CHAIN_ID) + 1, address(usdc), DEST_USDC);
-
-        vm.prank(address(bridgeEscrow));
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IAcrossBridgeAdapter.OutputTokenNotSet.selector, uint256(DEST_CHAIN_ID), address(usdc)
-            )
-        );
         adapter.bridge(messagePayload);
     }
 
@@ -259,47 +227,6 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
         vm.prank(manager);
         vm.expectRevert(abi.encodeWithSelector(IAcrossBridgeAdapter.InvalidBridgeData.selector));
         destAdapter.completeBridge(messagePayload, protocolData);
-    }
-
-    // ============ Realistic round-trip (source payload + delivery via genuine SpokePool fill) ============
-
-    /// @notice Full round-trip: depositAndBridge on source → payload from deposit → fill on destination
-    ///         SpokePool which delivers tokens to the adapter and calls handleV3AcrossMessage directly.
-    function test_realistic_fullRoundTrip_sourcePayloadAndDeliveryViaFillDeposit() public {
-        uint256 amount = 1000 * 10 ** usdc.decimals();
-
-        // ---------- SOURCE CHAIN ----------
-        _approveToken(address(usdc), address(bridgeEscrow), amount);
-        vm.prank(admin);
-        adapter.setOutputToken(DEST_CHAIN_ID, address(usdc), address(usdc));
-        vm.prank(account);
-        bridgeEscrow.depositAndBridge(DEST_CHAIN_ID, USDC_SYMBOL, amount, address(adapter));
-
-        // Payload must come from the deposit the adapter created (realistic: same as production)
-        bytes memory messagePayload = spokePool.getDepositMessage(spokePool.depositId());
-        uint256 portfolioBalanceBeforeRelease = usdc.balanceOf(account);
-        assertGt(messagePayload.length, 0, "messagePayload from source deposit");
-        assertEq(spokePool.depositId(), 1, "one deposit on source");
-
-        // ---------- DESTINATION CHAIN ----------
-        vm.chainId(uint256(DEST_CHAIN_ID));
-
-        BridgeEscrow destBridgeEscrow = _setupDestinationChainEscrow(DEST_CHAIN_ID);
-        MockSpokePoolV3 destSpokePool = new MockSpokePoolV3();
-        AcrossBridgeAdapter destAdapter = _deployDestAdapter(destBridgeEscrow, destSpokePool);
-
-        // Relay fill: recipient = dest adapter (the genuine protocol delivers tokens to the adapter).
-        uint256 relayDepositId = destSpokePool.addRelayDeposit(address(destAdapter), messagePayload);
-        usdc.mint(address(destSpokePool), amount);
-
-        // Delivery via the SpokePool: tokens to adapter, then handleV3AcrossMessage on the adapter.
-        destSpokePool.fillDeposit(relayDepositId, address(usdc), amount);
-
-        bytes32 expectedInvoiceHash = bytes32(uint256(uint192(InvoiceDataLib.decode(messagePayload).checksum24)));
-        assertTrue(destBridgeEscrow.isInvoiceCompleted(expectedInvoiceHash), "invoice completed");
-        assertEq(usdc.balanceOf(account) - portfolioBalanceBeforeRelease, amount, "account received bridged amount");
-        assertEq(usdc.balanceOf(address(destAdapter)), 0, "adapter balance zero after release");
-        assertEq(usdc.balanceOf(address(destBridgeEscrow)), 0, "escrow holds no standing balance");
     }
 
     function test_completeBridge_validatesChecksum() public {
@@ -529,25 +456,6 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
         vm.expectRevert(); // Should revert because fee > 1e18
         adapter.setDefaultRelayerFeePct(2e18);
         vm.stopPrank();
-    }
-
-    function test_setOutputToken_setsRouteAndEmits() public {
-        vm.expectEmit(true, true, false, true, address(adapter));
-        emit IAcrossBridgeAdapter.OutputTokenSet(DEST_CHAIN_ID, address(usdc), DEST_USDC);
-        vm.prank(admin);
-        adapter.setOutputToken(DEST_CHAIN_ID, address(usdc), DEST_USDC);
-
-        assertEq(adapter.outputTokenFor(DEST_CHAIN_ID, address(usdc)), DEST_USDC, "route set");
-        assertEq(adapter.outputTokenFor(DEST_CHAIN_ID, address(dai)), address(0), "other asset unset");
-    }
-
-    function test_setOutputToken_revertsIfNotAdmin() public {
-        bytes32 adminRole = adapter.DEFAULT_ADMIN_ROLE();
-        vm.prank(manager);
-        vm.expectRevert(
-            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, manager, adminRole)
-        );
-        adapter.setOutputToken(DEST_CHAIN_ID, address(usdc), DEST_USDC);
     }
 
     // ============ View Function Tests ============

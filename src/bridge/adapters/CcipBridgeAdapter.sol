@@ -161,11 +161,10 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
             revert UnsupportedChain(destinationChainSelector);
         }
 
-        // Pull the tokens from the escrow (it approved us in depositAndBridge) and let the router take them.
+        // Pull the tokens from the escrow (it approved us in depositAndBridge); the router takes them below.
         IERC20(asset).safeTransferFrom(bridgeEscrow, address(this), data.amount);
         Client.EVMTokenAmount[] memory tokenAmounts = new Client.EVMTokenAmount[](1);
         tokenAmounts[0] = Client.EVMTokenAmount({token: asset, amount: data.amount});
-        IERC20(asset).forceApprove(address(router), data.amount);
 
         // Recipient is the sibling adapter on the destination chain (same address via CREATE2).
         // The destination CCIP Router calls ccipReceive on it; it authenticates and funds the release.
@@ -190,6 +189,11 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
         uint256 fee = router.getFee(destinationChainSelector, message);
         bytes32 messageId;
 
+        // The Router pulls the fee and then the tokens from one allowance per token, so when the asset is the
+        // fee token this approval must cover both; the standing max fee allowance is restored after the send.
+        bool assetIsFeeToken = asset == feeToken;
+        IERC20(asset).forceApprove(address(router), assetIsFeeToken ? data.amount + fee : data.amount);
+
         if (feeToken == address(0)) {
             // Pay with native token
             messageId = router.ccipSend{value: fee}(destinationChainSelector, message);
@@ -197,6 +201,8 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
             // Pay with fee token (already approved)
             messageId = router.ccipSend(destinationChainSelector, message);
         }
+
+        if (assetIsFeeToken) IERC20(asset).forceApprove(address(router), type(uint256).max);
 
         // Store invoiceId mapping for correlation
         messageIdToInvoiceId[messageId] = data.invoiceId;
@@ -219,8 +225,8 @@ contract CcipBridgeAdapter is BridgeAdapter, ICcipBridgeAdapter {
         // one provenance vouches for.
         if (keccak256(messagePayload) != keccak256(message.data)) revert InvalidCompletionData();
         InvoiceDataLib.InvoiceData memory data = InvoiceDataLib.decode(message.data);
-        // CCIP never delivers native value as a token amount, so any ETH here is the native-fee float, not this
-        // invoice's delivery: funding a native release from it would count the amount on both chains.
+        // A CCIP sibling never sends a native invoice (`_bridge` refuses it), so any ETH this adapter holds is
+        // not this invoice's delivery: funding a native release from it would count the amount on both chains.
         address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
         if (_isNativeToken(asset)) revert InvalidBridgeData();
         messagePayloads[data.invoiceId] = message.data;

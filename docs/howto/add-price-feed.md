@@ -360,7 +360,7 @@ Use this path when an asset is already registered and you want to add a second (
 
 **Redstone Classic Push** — browse [app.redstone.finance/push-feeds](https://app.redstone.finance/push-feeds) for the asset and chain. Copy the proxy address and note the heartbeat.
 
-**API3** — find the `Api3ReaderProxyV1` proxy address for the asset on [market.api3.org](https://market.api3.org).
+**API3** — find the `Api3ReaderProxyV1` proxy address for the asset on [market.api3.org](https://market.api3.org). Check when its subscription ends: the feed stops when nobody renews it.
 
 ### C.2 Add the feed via Safe TX
 

@@ -33,6 +33,39 @@ contract MockGearboxToken {
     }
 }
 
+/// @dev Spends `amount` gas then reverts with a reason — an ANSWER that merely cost real work. `amount == 0`
+///      instead hashes one word forever, spending whatever it was forwarded steadily (no memory growth, so it does
+///      not out-of-gas early on expansion): a starved read that never answers.
+function burnThenRevert(uint256 amount) view returns (uint256) {
+    if (amount == 0) {
+        assembly {
+            for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+        }
+    }
+    uint256 start = gasleft();
+    while (start - gasleft() < amount) {
+        assembly {
+            mstore(0x00, keccak256(0x00, 0x20))
+        }
+    }
+    revert("burned");
+}
+
+/// @notice A registered collateral token whose `balanceOf` burns a configurable amount of gas and then reverts.
+contract MockBurningBalanceToken {
+    string public symbol = "HOT";
+    uint8 public decimals = 18;
+    uint256 public burnGas;
+
+    function setBurnGas(uint256 amount) external {
+        burnGas = amount;
+    }
+
+    function balanceOf(address) external view returns (uint256) {
+        return burnThenRevert(burnGas);
+    }
+}
+
 /// @notice Minimal Gearbox V3 credit account: just the `creditManager()` back-pointer the adapter resolves.
 contract MockCreditAccount {
     address public creditManager;
@@ -60,7 +93,7 @@ contract MockDirtyWordAccount {
 ///         registry, an underlying, and revert toggles to exercise the adapter's graceful-degradation paths.
 contract MockCreditManager {
     string public name;
-    address public underlying;
+    address private _underlying;
 
     mapping(uint256 mask => address token) public tokenByMask;
     mapping(address ca => address) public borrowerOf;
@@ -72,9 +105,29 @@ contract MockCreditManager {
     bool public debtReverts;
     bool public infoReverts;
 
+    /// @dev The one selector that burns `burnGas` (0 = forever) instead of answering; `bytes4(0)` = none.
+    bytes4 public burnSig;
+    uint256 public burnGas;
+    /// @dev Token bits whose `getTokenByMask` answers a full word with dirty upper 96 bits — not an address.
+    mapping(uint256 mask => bool) public dirtyTokenBit;
+
     constructor(string memory name_, address underlying_) {
         name = name_;
-        underlying = underlying_;
+        _underlying = underlying_;
+    }
+
+    function setBurn(bytes4 sig, uint256 amount) external {
+        burnSig = sig;
+        burnGas = amount;
+    }
+
+    function setDirtyTokenBit(uint256 bit) external {
+        dirtyTokenBit[bit] = true;
+    }
+
+    function underlying() external view returns (address) {
+        if (msg.sig == burnSig) burnThenRevert(burnGas);
+        return _underlying;
     }
 
     function setToken(uint256 bit, address token) external {
@@ -101,8 +154,11 @@ contract MockCreditManager {
         infoReverts = v;
     }
 
-    function getTokenByMask(uint256 mask) external view returns (address) {
-        return tokenByMask[mask];
+    /// @dev Declared `uint256` so a dirty word can be staged; ABI-identical to Gearbox's `address` return.
+    function getTokenByMask(uint256 mask) external view returns (uint256) {
+        if (msg.sig == burnSig) burnThenRevert(burnGas);
+        if (dirtyTokenBit[mask]) return type(uint256).max;
+        return uint256(uint160(tokenByMask[mask]));
     }
 
     function creditAccountInfo(address ca)
@@ -110,6 +166,7 @@ contract MockCreditManager {
         view
         returns (uint256, uint256, uint128, uint128, uint256, uint16, uint64, address)
     {
+        if (msg.sig == burnSig) burnThenRevert(burnGas);
         if (infoReverts) revert("info");
         return (0, 0, 0, 0, maskOf[ca], 0, 0, borrowerOf[ca]);
     }
@@ -119,6 +176,7 @@ contract MockCreditManager {
         view
         returns (CollateralDebtData memory cdd)
     {
+        if (msg.sig == burnSig) burnThenRevert(burnGas);
         if (debtReverts) revert("debt");
         cdd.debt = principalOf[ca];
         cdd.accruedInterest = interestOf[ca];
@@ -394,6 +452,152 @@ contract GearboxV3CreditAccountsMetaBalanceAdapterTest is Test {
             0,
             "assetFilter must not resurrect the unoffset collateral legs"
         );
+    }
+
+    // ----- starvation surfaces; a genuine revert keeps its fail-open answer -----
+
+    /// @dev Large enough that a starved read leaves the instance ~470k (1/64) to finish in — so a read that
+    ///      swallowed its own out-of-gas would RETURN with legs missing rather than run out itself. Capped so a
+    ///      forever-burn does not spend the runner's whole `gas_limit` (16 GiB under the slow profile).
+    uint256 private constant STARVE_FRAME = 30_000_000;
+
+    /// @dev External wrapper so `vm.expectRevert` / `try` apply to the adapter call at a chosen gas limit.
+    function callPositions(bytes32[] memory ins) external view returns (INAVCalculator.PositionBalance[] memory) {
+        return adapter.getAdapterPositionsForInstances(alice, ins, address(0));
+    }
+
+    function callAssets(bytes32[] memory ins) external view returns (address[] memory) {
+        return adapter.underlyingAssetsSupportedForInstances(ins);
+    }
+
+    function _expectStarvationSurfaces() internal {
+        vm.expectPartialRevert(INAVCalculator.InstanceGasExhausted.selector);
+        this.callPositions{gas: STARVE_FRAME}(_instances());
+    }
+
+    /// @notice A starved debt read must make the read fail, not drop the credit account as if it had answered.
+    /// @dev A swallowed out-of-gas here returned SUCCESSFULLY with zero legs — the account's equity silently gone,
+    ///      an over-report whenever the account is net-debt. Only the debt read is expensive enough to starve in
+    ///      practice (`calcDebtAndCollateral` walks quotas), which makes this the case that matters.
+    function test_starvedDebtRead_surfaces() public {
+        _seedAliceFullPosition();
+        cm.setBurn(MockCreditManager.calcDebtAndCollateral.selector, 0);
+        _expectStarvationSurfaces();
+    }
+
+    function test_starvedAccountInfoRead_surfaces() public {
+        _seedAliceFullPosition();
+        cm.setBurn(MockCreditManager.creditAccountInfo.selector, 0);
+        _expectStarvationSurfaces();
+    }
+
+    /// @dev The `_debtReportable` gate: a starved `underlying()` read as "unreportable" dropped the whole account.
+    function test_starvedUnderlyingRead_surfaces() public {
+        _seedAliceFullPosition();
+        cm.setBurn(MockCreditManager.underlying.selector, 0);
+        _expectStarvationSurfaces();
+    }
+
+    /// @dev One collateral token, so the swallowed read leaves enough gas to finish: the old code then returned the
+    ///      debt leg alone — the collateral silently missing from a successful read.
+    function test_starvedTokenByMaskRead_surfaces() public {
+        cm.setAccount(address(ca), alice, BIT_WETH, 1500e6);
+        weth.setBalance(address(ca), 2e18);
+        cm.setBurn(MockCreditManager.getTokenByMask.selector, 0);
+        _expectStarvationSurfaces();
+    }
+
+    function test_starvedCollateralBalanceRead_surfaces() public {
+        MockBurningBalanceToken hot = new MockBurningBalanceToken();
+        nav.registerAsset(address(hot), 18, "HOT");
+        uint256 bitHot = 1 << 9;
+        cm.setToken(bitHot, address(hot));
+        cm.setAccount(address(ca), alice, bitHot, 1500e6);
+        _expectStarvationSurfaces();
+    }
+
+    /// @dev The asset-coverage path shares the reads, and a silently shorter `underlyingAssetsSupported` list reads
+    ///      as "nobody reports this token" — the direction that invites a double count.
+    function test_starvedTokenByMaskRead_assetsPath_surfaces() public {
+        _seedAliceFullPosition();
+        cm.setBurn(MockCreditManager.getTokenByMask.selector, 0);
+        vm.expectPartialRevert(INAVCalculator.InstanceGasExhausted.selector);
+        this.callAssets{gas: STARVE_FRAME}(_instances());
+    }
+
+    /// @notice Sweeping a `balanceOf` that burns-then-reverts across the starvation threshold: every read either
+    ///         returns the genuine-revert answer in full or raises — never succeeds with legs missing.
+    /// @dev What this pins is the COMPOSITION of the adapter's collateral path with `StaticCallLib.probeWordMetered`
+    ///      (which classifies the `balanceOf` read) under the base fan-out: that the adapter routes the read through
+    ///      a frame-classified probe and turns `starved` into a revert, rather than swallowing it or hand-rolling a
+    ///      stipend-relative check. It does not exercise the adapter's own `_revertIfStarved`; that one guards the
+    ///      multi-word reads, where no leg count can observe its operand (see its NatSpec).
+    ///
+    ///      Observable here because the genuine-revert answer — "skip that token, keep the rest" — differs from the
+    ///      whole-instance drop the fan-out applies to a benign revert. A guard that fired BELOW the fan-out's
+    ///      threshold (against its forwarded stipend rather than its frame, ~0.861 vs 0.875) would show up as a
+    ///      successful read with zero legs. At frame 8,000,000 that band is ~100,000 of burn wide around ~6,700,000;
+    ///      the 25,000 step cannot step over it. The two `saw*` flags keep the sweep from passing vacuously on one
+    ///      side of the threshold.
+    function test_collateralBalanceBurnSweep_neverSilentlyDropsLegs() public {
+        MockBurningBalanceToken hot = new MockBurningBalanceToken();
+        nav.registerAsset(address(hot), 18, "HOT");
+        uint256 bitHot = 1 << 9;
+        cm.setToken(bitHot, address(hot));
+        cm.setAccount(address(ca), alice, BIT_WETH | bitHot, 1500e6);
+        weth.setBalance(address(ca), 2e18);
+
+        bool sawGenuine;
+        bool sawStarved;
+        for (uint256 burn = 6_300_000; burn <= 7_500_000; burn += 25_000) {
+            hot.setBurnGas(burn);
+            try this.callPositions{gas: 8_000_000}(_instances()) returns (INAVCalculator.PositionBalance[] memory pos) {
+                assertEq(pos.length, 2, "a genuine revert skips only that token: WETH collateral + USDC debt");
+                sawGenuine = true;
+            } catch (bytes memory err) {
+                assertEq(bytes4(err), INAVCalculator.InstanceGasExhausted.selector, "starvation must surface");
+                sawStarved = true;
+            }
+        }
+        assertTrue(sawGenuine, "sweep must include genuine reverts");
+        assertTrue(sawStarved, "sweep must cross into starvation");
+    }
+
+    /// @notice A `getTokenByMask` that answers a non-address word skips THAT token; the debt and other collateral
+    ///         still report.
+    /// @dev The typed decode reverted outside `catch`, dropping the whole account — removing its equity, which
+    ///      over-reports an account whose debt exceeds its collateral. Skipping the token can only under-report.
+    function test_dirtyTokenWord_skipsThatTokenOnly() public {
+        _seedAliceFullPosition(); // WETH + WBTC collateral, 1500 USDC debt
+        cm.setDirtyTokenBit(BIT_WBTC);
+
+        INAVCalculator.PositionBalance[] memory pos =
+            adapter.getAdapterPositionsForInstances(alice, _instances(), address(0));
+        assertEq(pos.length, 2, "WETH collateral + USDC debt survive");
+        assertEq(pos[0].balanceAsset.asset, address(weth));
+        assertEq(pos[1].balanceAsset.asset, address(usdc));
+        assertTrue(pos[1].isDebt);
+    }
+
+    /// @notice `underlying()` is read once: a later, different answer cannot strip the debt leg while the
+    ///         collateral stays.
+    /// @dev The gate used to read `underlying()` and `_appendBorrow` read it again after the collateral loop. Any
+    ///      second answer that is unreportable — a revert, or (as staged here, since a view cannot count its own
+    ///      calls) an unregistered address — took the same `return n` branch, emitting the collateral basket with
+    ///      no offsetting debt: equity overstated by the whole borrow.
+    function test_underlyingReadOnce_secondAnswerCannotDropDebt() public {
+        _seedAliceFullPosition();
+        bytes[] memory answers = new bytes[](2);
+        answers[0] = abi.encode(address(usdc));
+        answers[1] = abi.encode(makeAddr("unregistered underlying"));
+        vm.mockCalls(address(cm), abi.encodeWithSelector(MockCreditManager.underlying.selector), answers);
+
+        INAVCalculator.PositionBalance[] memory pos =
+            adapter.getAdapterPositionsForInstances(alice, _instances(), address(0));
+        assertEq(pos.length, 3, "two collateral legs + the debt leg");
+        assertEq(pos[2].balanceAsset.asset, address(usdc));
+        assertEq(pos[2].amount, 1500e6);
+        assertTrue(pos[2].isDebt, "collateral must never be reported without its debt");
     }
 }
 

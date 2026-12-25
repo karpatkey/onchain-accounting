@@ -6,6 +6,7 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LabelLib} from "src/balances/LabelLib.sol";
 import {StaticCallLib} from "src/utils/StaticCallLib.sol";
+import {GasStipendLib} from "src/utils/GasStipendLib.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 
@@ -39,17 +40,31 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 ///      collateral alone would overstate equity. Collateral tokens that are unregistered/unpriced in NAVCalculator
 ///      are likewise dropped while the full debt is still counted, so the position can only **under**-report.
 ///
+///      **Starvation is not an answer.** Every fail-open protocol read on the NAV path tells a read that ran out of
+///      gas apart from one that reverted: a revert keeps the fail-open answer above, a starved read reverts
+///      {CreditAccountReadGasExhausted}, which the base fan-out surfaces as `InstanceGasExhausted`. Swallowing it
+///      instead would return successfully with the account (or a collateral token) silently missing — invisible to
+///      every outer guard (see `GasStipendLib`'s "What this cannot see at all").
+///
 ///      **Valuation note.** Collateral is valued at instantaneous on-chain token balances priced by NAVCalculator's
 ///      external oracles (the basket includes leveraged positions) — not a manipulation-resistant mark; acceptable
 ///      under the asynchronous NAV-consumer model (see ADR 0017), same as the AMM-LP adapters.
 contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
+    /// @notice A Gearbox read on the NAV path consumed essentially its whole frame instead of answering.
+    /// @dev Raised so the instance FAILS rather than returning with a leg missing; the base fan-out re-raises it
+    ///      as `INAVCalculator.InstanceGasExhausted`. `budget` is the frame the read was classified against —
+    ///      the frame, not the stipend it forwarded, so this guard never fires below the fan-out's own threshold
+    ///      (see `StaticCallLib.probeWordMetered`).
+    error CreditAccountReadGasExhausted(address target, uint256 budget, uint256 consumed);
+
     /// @param navCalculator_ The NAVCalculator contract for asset-registry access.
     constructor(address navCalculator_) MetaBalanceAdapter(navCalculator_) {}
 
     /// @inheritdoc MetaBalanceAdapter
-    /// @dev `instance` is the credit account address. Returns an empty array (never reverts) when: the credit
-    ///      manager can't be resolved, the account is not the credit account's borrower, or the debt can't be valued
-    ///      (whole-account drop, so collateral is never reported without its offsetting debt).
+    /// @dev `instance` is the credit account address. Returns an empty array when: the credit manager can't be
+    ///      resolved, the account is not the credit account's borrower, or the debt can't be valued or reported
+    ///      (whole-account drop, so collateral is never reported without its offsetting debt). Reverts
+    ///      {CreditAccountReadGasExhausted} when any protocol read on this path is starved.
     function _instancePositions(address account, bytes32 instance, address assetFilter)
         internal
         view
@@ -71,11 +86,17 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
         if (!debtOk) return new INAVCalculator.PositionBalance[](0);
 
         // Same reasoning one step further: a debt that is READ but cannot be REPORTED — `underlying()`
-        // unreadable, or the underlying not a registered NAV asset — is dropped by `_appendBorrow` while the
-        // collateral legs below are still emitted, which overstates equity exactly as an unreadable debt would.
-        // Checked on registration only, not the assetFilter: a filtered view showing collateral while hiding an
-        // unreportable debt over-reports the same way.
-        if (debt > 0 && !_debtReportable(cm)) return new INAVCalculator.PositionBalance[](0);
+        // unreadable, or the underlying not a registered NAV asset — would leave the collateral legs below
+        // standing alone, which overstates equity exactly as an unreadable debt would. Checked on registration
+        // only, not the assetFilter: a filtered view showing collateral while hiding an unreportable debt
+        // over-reports the same way. The asset resolved here is the one the Borrowed leg is emitted in — read
+        // once, so no later read can disagree with the gate.
+        INAVCalculator.Asset memory debtAsset;
+        if (debt > 0) {
+            bool reportable;
+            (reportable, debtAsset) = _debtReportable(cm);
+            if (!reportable) return new INAVCalculator.PositionBalance[](0);
+        }
 
         // Upper bound: one Collateral leg per enabled token + one Borrowed leg. Over-allocate and resize (a tighter
         // count would mean re-reading balances/registry twice). `enabledMask` is bounded by the manager's allowed-token
@@ -83,7 +104,7 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
         INAVCalculator.PositionBalance[] memory temp = new INAVCalculator.PositionBalance[](_popcount(enabledMask) + 1);
         uint256 n;
         n = _appendCollateral(ca, cm, enabledMask, assetFilter, temp, n);
-        n = _appendBorrow(ca, cm, debt, assetFilter, temp, n);
+        n = _appendBorrow(ca, debtAsset, debt, assetFilter, temp, n);
 
         INAVCalculator.PositionBalance[] memory positions = new INAVCalculator.PositionBalance[](n);
         for (uint256 i = 0; i < n; i++) {
@@ -94,8 +115,9 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
 
     /// @dev Appends one `Collateral` leg per enabled token the credit account holds a balance of. Unregistered or
     ///      asset-filtered-out tokens, and zero balances, are skipped (the account can only under-report). Iterates
-    ///      only the set bits of `mask`; a per-token read that reverts skips that token. Extracted from
-    ///      `_instancePositions` to keep its frame under the via_ir stack limit.
+    ///      only the set bits of `mask`; a per-token read that reverts or answers an unusable word skips that token,
+    ///      one that is starved reverts. Extracted from `_instancePositions` to keep its frame under the via_ir
+    ///      stack limit.
     function _appendCollateral(
         address ca,
         address cm,
@@ -108,25 +130,15 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
             uint256 bit = mask & (~mask + 1); // lowest set bit
             mask ^= bit;
 
-            address token;
-            try ICreditManagerV3(cm).getTokenByMask(bit) returns (address t) {
-                token = t;
-            } catch {
-                continue;
-            }
-            if (token == address(0)) continue;
+            (bool tokenOk, address token) = _tokenByMask(cm, bit);
+            if (!tokenOk || token == address(0)) continue;
             if (assetFilter != address(0) && assetFilter != token) continue;
 
             (INAVCalculator.Asset memory info, bool found) = _getAssetInfo(token);
             if (!found) continue;
 
-            uint256 bal;
-            try IERC20(token).balanceOf(ca) returns (uint256 b) {
-                bal = b;
-            } catch {
-                continue;
-            }
-            if (bal == 0) continue;
+            (bool balOk, uint256 bal) = _probeWord(token, abi.encodeCall(IERC20.balanceOf, (ca)));
+            if (!balOk || bal == 0) continue;
 
             temp[n++] = _leg(info, bal, false, abi.encode(ca), PositionKind.Collateral);
         }
@@ -134,7 +146,8 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     }
 
     /// @notice True iff a non-zero debt on `cm` can actually be emitted as a leg: its `underlying()` is readable
-    ///         and that asset is registered on the NAV.
+    ///         and that asset is registered on the NAV. Also returns that asset, which {_appendBorrow} emits the
+    ///         debt in.
     /// @dev Deliberately ignores `assetFilter`, unlike {_appendBorrow}, and the asymmetry is the point — the
     ///      two cases look alike and differ in kind:
     ///
@@ -152,59 +165,42 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     ///      `NAVCalculator.getAccountPositionsForAsset` / `…ForAssetVerbose`, which return `Position[]`. The
     ///      residual risk is a CONSUMER summing a filtered position list as if it were a net position — a
     ///      contract stated on those entrypoints, not something this adapter fixes by hiding a requested leg.
-    function _debtReportable(address cm) private view returns (bool) {
-        address underlying;
-        try ICreditManagerV3(cm).underlying() returns (address u) {
-            underlying = u;
-        } catch {
-            return false;
-        }
-        (, bool found) = _getAssetInfo(underlying);
-        return found;
+    function _debtReportable(address cm) private view returns (bool reportable, INAVCalculator.Asset memory debtAsset) {
+        (bool ok, address underlying) = _underlyingOf(cm);
+        if (!ok) return (false, debtAsset);
+        (debtAsset, reportable) = _getAssetInfo(underlying);
     }
 
-    /// @dev Appends the single `Borrowed` leg (the total owed in the pool's underlying) if `debt > 0` and the
-    ///      underlying is registered (and matches `assetFilter`, if set). Extracted to relieve stack.
+    /// @dev Appends the single `Borrowed` leg (the total owed in the pool's underlying) if `debt > 0` and it
+    ///      matches `assetFilter`, if set. `debtAsset` is the registered underlying {_debtReportable} resolved —
+    ///      not re-read here, which is what keeps the debt from being dropped while the collateral stays.
+    ///      Extracted to relieve stack.
     function _appendBorrow(
         address ca,
-        address cm,
+        INAVCalculator.Asset memory debtAsset,
         uint256 debt,
         address assetFilter,
         INAVCalculator.PositionBalance[] memory temp,
         uint256 n
     ) private view returns (uint256) {
         if (debt == 0) return n;
-
-        address underlying;
-        try ICreditManagerV3(cm).underlying() returns (address u) {
-            underlying = u;
-        } catch {
-            return n;
-        }
-        if (assetFilter != address(0) && assetFilter != underlying) return n;
-
-        (INAVCalculator.Asset memory info, bool found) = _getAssetInfo(underlying);
-        if (!found) return n;
-
-        temp[n++] = _leg(info, debt, true, abi.encode(ca), PositionKind.Borrowed);
+        if (assetFilter != address(0) && assetFilter != debtAsset.asset) return n;
+        temp[n++] = _leg(debtAsset, debt, true, abi.encode(ca), PositionKind.Borrowed);
         return n;
     }
 
     /// @inheritdoc MetaBalanceAdapter
     /// @dev The credit account's assets: the pool underlying (debt) + currently-enabled collateral tokens. Used by the
     ///      non-NAV `underlyingAssetsSupported` view; returns an empty array if the credit manager can't be resolved
-    ///      or the pool `underlying()` read reverts.
+    ///      or the pool `underlying()` read fails. Shares the position path's readers, so a starved read reverts
+    ///      here too: a silently shorter list reads as "nobody reports this asset".
     function _instanceAssets(bytes32 instance) internal view override returns (address[] memory assets) {
         address ca = _toAddress(instance);
         address cm = _creditManagerOf(ca);
         if (cm == address(0)) return new address[](0);
 
-        address underlying;
-        try ICreditManagerV3(cm).underlying() returns (address u) {
-            underlying = u;
-        } catch {
-            return new address[](0);
-        }
+        (bool ok, address underlying) = _underlyingOf(cm);
+        if (!ok) return new address[](0);
 
         (uint256 mask,) = _accountInfo(cm, ca);
         assets = new address[](1 + _popcount(mask));
@@ -213,9 +209,8 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
         while (mask != 0) {
             uint256 bit = mask & (~mask + 1);
             mask ^= bit;
-            try ICreditManagerV3(cm).getTokenByMask(bit) returns (address t) {
-                assets[k++] = t;
-            } catch {}
+            (bool tokenOk, address t) = _tokenByMask(cm, bit);
+            if (tokenOk) assets[k++] = t;
         }
         if (k < assets.length) {
             address[] memory trimmed = new address[](k);
@@ -243,11 +238,10 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     ///      and `underlying()` while leaving the symbol read on `try`/`catch` would have left the whole function
     ///      revert-able and gas-unbounded through a one-line gap.
     ///
-    ///      Note the deliberate asymmetry inside this file: `underlying()` is read through {StaticCallLib.safeAddr}
-    ///      here, but still through `try`/`catch` on the NAV path (`_debtReportable`, `_instanceAssets`,
-    ///      `_appendBorrow`). Those callers already treat a failed read as "drop the leg", so their failure mode is a
-    ///      caught revert, not an over-report — and putting a gas cap on a NAV-path read is a separate decision from
-    ///      a label fix.
+    ///      Note the deliberate asymmetry inside this file: `underlying()` is read through the capped
+    ///      {StaticCallLib.safeAddr} here, but through the frame-metered {_underlyingOf} on the NAV path. A label
+    ///      must never revert, so it absorbs starvation behind a fixed cap; a NAV-path read must never absorb it,
+    ///      so it forwards a share of the frame and reverts when starved.
     function positionLabels(bytes calldata pid) external view override returns (string[] memory) {
         (address ca, bool ok) = _pidAddress(pid);
         if (!ok) return new string[](0);
@@ -284,7 +278,8 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     }
 
     //
-    // Internal — Gearbox reads (all try/catch'd by callers or here, so a non-Gearbox/stale instance degrades to empty)
+    // Internal — Gearbox reads. A revert or unusable reply fails open (a non-Gearbox/stale instance degrades to
+    // empty); a starved read reverts {CreditAccountReadGasExhausted}.
     //
 
     /// @dev Resolves the CreditManager that owns a credit account; `address(0)` if `ca` does not answer with one
@@ -304,19 +299,28 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     ///      here is a MEANINGFUL sentinel the callers branch on (drop the account / collapse the label), so
     ///      inventing an address from garbage would change the answer rather than lose it. The probe is also gas-
     ///      bounded, which the typed call was not.
+    /// @dev The fixed {StaticCallLib.PROBE_GAS} cap is the one NAV-path read here that is not frame-metered, and it
+    ///      does not reopen the silent drop. A real credit account answers `creditManager()` from an immutable for
+    ///      a few thousand gas, so it starves only in an instance frame too small for anything after it to finish;
+    ///      a contract that needs more than the cap answers "not a credit account" identically at every gas
+    ///      limit — a property of the instance, not of the reader's budget. The cap also has to stay for
+    ///      {positionLabels}, which must never revert.
     function _creditManagerOf(address ca) private view returns (address cm) {
         (, cm,) = StaticCallLib.safeAddrStrict(ca, abi.encodeWithSelector(ICreditAccountV3.creditManager.selector));
     }
 
     /// @dev Reads `(enabledTokensMask, borrower)` from the manager's `creditAccountInfo`. `(0, address(0))` on revert
-    ///      — a zero borrower fails the ownership check in the caller, so the account is dropped.
+    ///      — a zero borrower fails the ownership check in the caller, so the account is dropped. Reverts when
+    ///      starved (see {_revertIfStarved}).
     function _accountInfo(address cm, address ca) private view returns (uint256 enabledTokensMask, address borrower) {
-        try ICreditManagerV3(cm).creditAccountInfo(ca) returns (
+        uint256 available = gasleft();
+        try ICreditManagerV3(cm).creditAccountInfo{gas: GasStipendLib.stipendFrom(available)}(ca) returns (
             uint256, uint256, uint128, uint128, uint256 mask, uint16, uint64, address b
         ) {
             enabledTokensMask = mask;
             borrower = b;
         } catch {
+            _revertIfStarved(cm, available);
             return (0, address(0));
         }
     }
@@ -324,14 +328,61 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     /// @dev Total debt owed (principal + accrued interest + accrued fees) in the pool underlying, via
     ///      `calcDebtAndCollateral(ca, DEBT_ONLY)` (no price reads, so it does not need the oracle). Returns
     ///      `ok = false` on revert so the caller drops the whole credit account rather than reporting collateral with
-    ///      no offsetting debt.
+    ///      no offsetting debt. Reverts when starved: the one read here costly enough (it walks the account's quotas)
+    ///      to starve in practice, and reading that as "no account" would erase a net-debt account's negative equity.
     function _debtOf(address cm, address ca) private view returns (bool ok, uint256 debt) {
-        try ICreditManagerV3(cm).calcDebtAndCollateral(ca, CollateralCalcTask.DEBT_ONLY) returns (
+        uint256 available = gasleft();
+        try ICreditManagerV3(cm).calcDebtAndCollateral{gas: GasStipendLib.stipendFrom(available)}(
+            ca, CollateralCalcTask.DEBT_ONLY
+        ) returns (
             CollateralDebtData memory cdd
         ) {
             return (true, cdd.debt + cdd.accruedInterest + cdd.accruedFees);
         } catch {
+            _revertIfStarved(cm, available);
             return (false, 0);
+        }
+    }
+
+    /// @dev The pool underlying; `ok = false` when it cannot be read as one clean address word.
+    function _underlyingOf(address cm) private view returns (bool ok, address underlying) {
+        return _probeAddress(cm, abi.encodeCall(ICreditManagerV3.underlying, ()));
+    }
+
+    /// @dev The collateral token at single-bit `bit`; `ok = false` when it cannot be read as one clean address word.
+    function _tokenByMask(address cm, uint256 bit) private view returns (bool ok, address token) {
+        return _probeAddress(cm, abi.encodeCall(ICreditManagerV3.getTokenByMask, (bit)));
+    }
+
+    /// @dev {_probeWord}, accepting the word only as a clean address. A word with bits above 160 is not an address,
+    ///      and masking it could name a real token, so it is treated exactly as a revert would be.
+    function _probeAddress(address target, bytes memory data) private view returns (bool ok, address a) {
+        (bool hasWord, uint256 word) = _probeWord(target, data);
+        if (!hasWord || word >> 160 != 0) return (false, address(0));
+        return (true, address(uint160(word)));
+    }
+
+    /// @dev One-word NAV-path read through {StaticCallLib.probeWordMetered}: `ok = false` on a revert or a short
+    ///      reply (the caller's fail-open answer), revert {CreditAccountReadGasExhausted} when starved.
+    function _probeWord(address target, bytes memory data) private view returns (bool ok, uint256 word) {
+        bool starved;
+        uint256 budget;
+        uint256 consumed;
+        (, ok, word, starved, budget, consumed) = StaticCallLib.probeWordMetered(target, data);
+        if (starved) revert CreditAccountReadGasExhausted(target, budget, consumed);
+    }
+
+    /// @dev The catch-arm half of a multi-word typed read forwarded `GasStipendLib.stipendFrom(available)`:
+    ///      reverts if the failed call consumed essentially the whole frame. Classified against `available`, never
+    ///      the forwarded stipend, so it cannot fire below the fan-out's own threshold — see
+    ///      `StaticCallLib.probeWordMetered` for the band a stipend-relative test opens. No behaviour test can tell
+    ///      the two operands apart at its two call sites: the genuine-revert answer of `creditAccountInfo` and
+    ///      `calcDebtAndCollateral` (drop the whole account) is exactly what the fan-out's benign catch produces, so
+    ///      the operand rests on this reasoning and the shared {GasStipendLib} rule, not on a test.
+    function _revertIfStarved(address target, uint256 available) private view {
+        uint256 consumed = available - gasleft();
+        if (GasStipendLib.exhausted(available, consumed)) {
+            revert CreditAccountReadGasExhausted(target, available, consumed);
         }
     }
 

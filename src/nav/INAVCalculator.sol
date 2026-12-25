@@ -416,11 +416,11 @@ interface INAVCalculator is IBalances {
     ///        `isDebt == true` leg from behind ANY fail-open read.** "Any" is load-bearing — a gas CAP makes this
     ///        worse, not better, because an uncapped read can at least be rescued by supplying more gas whereas a
     ///        capped one (`StaticCallLib.PROBE_GAS`) is starved by the cap and drops unconditionally.
-    ///        **Three shipped adapters currently break it** — `EulerVaultsMetaBalanceAdapter._safeDebt` (capped
-    ///        probe, supply leg survives), `FluidVaultLib.aggregate` (uncapped, drops one NFT's supply and borrow),
-    ///        and `GearboxV3CreditAccountsMetaBalanceAdapter._appendBorrow` (narrowly mitigated by a
-    ///        `_debtReportable` gate evaluated before the gas is drained). None is introduced or fixed here, and the
-    ///        first two over-report the COMPLETE read as much as a slice. See `docs/howto/read-nav-in-slices.md`.
+    ///        **Two shipped adapters currently break it** — `EulerVaultsMetaBalanceAdapter._safeDebt` (frame-metered
+    ///        probe: starvation raises, but a genuine `debtOf` revert drops the debt leg while the supply leg
+    ///        survives) and `FluidVaultLib.aggregate` (an unreadable, not starved, position drops one NFT's supply
+    ///        and borrow). Neither is introduced or fixed here, and both over-report the COMPLETE read as much as a
+    ///        slice. See `docs/howto/read-nav-in-slices.md`.
     /// @param quoteAsset Quote currency; `address(0)` denotes USD. Identical in every slice (it is the caller's
     ///        argument), so a reassembler can assert it rather than combine it.
     /// @param timestamp Block timestamp of THIS call. A reassembler MUST check that every slice carries the same

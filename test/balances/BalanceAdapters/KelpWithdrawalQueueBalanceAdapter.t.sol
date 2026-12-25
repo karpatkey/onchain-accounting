@@ -13,9 +13,14 @@ import {aa} from "test/helpers/AdapterArray.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/errors.sol";
 
-/// @notice Minimal mock of Kelp's LRTConfig — only exposes the supported-asset registry.
+/// @notice Minimal mock of Kelp's LRTConfig — the supported-asset registry plus the contract registry the manager
+///         resolves its oracle from (`getContract(keccak256("LRT_ORACLE"))`).
+/// @dev `getContract` returns a raw word so a test can plant a malformed (dirty high bits) or zero oracle address; it
+///      answers only Kelp's `LRT_ORACLE` key, so a wrong key reads as the zero address.
 contract MockLRTConfig {
     address[] private _assets;
+    bytes32 private _oracleWord;
+    bool public burnAll;
 
     function setSupportedAssetList(address[] memory assets) external {
         _assets = assets;
@@ -23,6 +28,72 @@ contract MockLRTConfig {
 
     function getSupportedAssetList() external view returns (address[] memory) {
         return _assets;
+    }
+
+    function setOracle(address oracle) external {
+        _oracleWord = bytes32(uint256(uint160(oracle)));
+    }
+
+    function setOracleWord(bytes32 word) external {
+        _oracleWord = word;
+    }
+
+    /// @notice Make `getContract` burn every unit of gas forwarded — the registry never answers.
+    function setBurnAll(bool v) external {
+        burnAll = v;
+    }
+
+    function getContract(bytes32 contractId) external view returns (bytes32) {
+        if (burnAll) {
+            assembly {
+                for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+            }
+        }
+        return contractId == keccak256("LRT_ORACLE") ? _oracleWord : bytes32(0);
+    }
+}
+
+/// @notice Minimal mock of Kelp's LRTOracle — only `paused()`, settable or failing in one of three ways.
+contract MockLRTOracle {
+    bool public isPaused;
+    bool public shouldRevert;
+    bool public burnAll;
+    uint256 public burnThenRevert;
+
+    function setPaused(bool v) external {
+        isPaused = v;
+    }
+
+    /// @notice Cheap revert — the callee answered, with a failure.
+    function setShouldRevert(bool v) external {
+        shouldRevert = v;
+    }
+
+    /// @notice Burn every unit of gas forwarded — the callee never answers.
+    function setBurnAll(bool v) external {
+        burnAll = v;
+    }
+
+    /// @notice Burn `v` gas, then revert — an expensive but genuine revert (or starvation when `v` exceeds the
+    ///         stipend). Used to sweep the read across the gas classifier.
+    function setBurnThenRevert(uint256 v) external {
+        burnThenRevert = v;
+    }
+
+    function paused() external view returns (bool) {
+        if (burnAll) {
+            assembly {
+                for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+            }
+        }
+        uint256 burn = burnThenRevert;
+        if (burn != 0) {
+            uint256 start = gasleft();
+            while (start - gasleft() < burn) {}
+            revert("expensive revert");
+        }
+        require(!shouldRevert, "oracle revert");
+        return isPaused;
     }
 }
 
@@ -173,6 +244,7 @@ contract KelpWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
     KelpWithdrawalQueueBalanceAdapter public adapter;
     MockLRTWithdrawalManager public manager;
     MockLRTConfig public config;
+    MockLRTOracle public lrtOracle;
 
     // A second registered LST asset (stand-in for stETH) plus an unregistered queue asset.
     Mock_ERC20 public steth;
@@ -191,6 +263,8 @@ contract KelpWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
         supported[1] = address(steth);
         supported[2] = address(unregistered);
         config.setSupportedAssetList(supported);
+        lrtOracle = new MockLRTOracle();
+        config.setOracle(address(lrtOracle));
 
         manager = new MockLRTWithdrawalManager(address(config));
         adapter = new KelpWithdrawalQueueBalanceAdapter(address(manager), address(balances));
@@ -402,6 +476,120 @@ contract KelpWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
 
         vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.ExpectedAssetAmountGasExhausted.selector);
         adapter.getAdapterBalances{gas: 10_000_000}(alice);
+    }
+
+    // ---- Pending requests: Kelp's oracle pause gate ----
+
+    /// @dev steth: nonce 0 unlocked (3e18) + nonce 1 pending (1e18); weth: one pending request (2e18).
+    function _pushUnlockedAndPending() internal {
+        manager.pushRequest(address(steth), alice, 3e18);
+        manager.pushRequest(address(steth), alice, 1e18);
+        manager.setNextLockedNonce(address(steth), 1);
+        manager.pushRequest(address(weth), alice, 2e18);
+    }
+
+    /// @dev On all three getters: only the unlocked steth request (3e18) survives; every pending request is 0.
+    function _assertOnlyUnlockedSurvives() internal view {
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(steth));
+        assertEq(amount, 3e18, "steth: pending excluded, unlocked kept");
+        (amount,) = adapter.getAdapterBalanceForAsset(alice, address(weth));
+        assertEq(amount, 0, "weth: pending-only asset reads 0");
+
+        (address[] memory assets, uint256[] memory amounts,) = adapter.getAdapterBalances(alice);
+        assertEq(assets.length, 1, "the pending-only asset drops out of getAdapterBalances");
+        assertEq(assets[0], address(steth));
+        assertEq(amounts[0], 3e18);
+
+        INAVCalculator.PositionBalance[] memory positions = adapter.getAdapterPositions(alice, address(0));
+        assertEq(positions.length, 1, "pending legs omitted");
+        assertEq(positions[0].balanceAsset.asset, address(steth));
+        assertEq(positions[0].amount, 3e18);
+        assertFalse(positions[0].isLocked, "the surviving leg is the unlocked one");
+    }
+
+    /// @notice While Kelp's oracle is paused its stored rsETH price is the stale pre-drop value, so the live cap would
+    ///         overstate: every pending request reads 0 and its leg is omitted, the unlocked request keeps its exact
+    ///         stored amount. No live `getExpectedAssetAmount` read happens either (a burning one would revert).
+    function test_oraclePaused_pendingOmitted_unlockedSurvives() public {
+        _pushUnlockedAndPending();
+        lrtOracle.setPaused(true);
+        manager.setBurnAll(true);
+        _assertOnlyUnlockedSurvives();
+    }
+
+    /// @notice A `paused()` read that genuinely reverts leaves the pause state unknown — treated as paused.
+    function test_oraclePausedReadReverts_pendingValuedZero() public {
+        _pushUnlockedAndPending();
+        lrtOracle.setShouldRevert(true);
+        _assertOnlyUnlockedSurvives();
+    }
+
+    /// @notice An oracle address that is malformed (bits above 160) or zero leaves the pause state unknown — treated
+    ///         as paused — rather than being truncated into some other address and read.
+    function test_oracleAddressUnusable_pendingValuedZero() public {
+        _pushUnlockedAndPending();
+        config.setOracleWord(bytes32((uint256(1) << 160) | uint256(uint160(address(lrtOracle)))));
+        _assertOnlyUnlockedSurvives();
+        config.setOracleWord(bytes32(0));
+        _assertOnlyUnlockedSurvives();
+    }
+
+    /// @notice A starved oracle-path read must fail the whole read on every surface rather than silently zero the
+    ///         pending requests.
+    function test_oracleReadStarved_reverts() public {
+        _pushUnlockedAndPending();
+        lrtOracle.setBurnAll(true);
+
+        vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.OracleReadGasExhausted.selector);
+        adapter.getAdapterPositions{gas: 10_000_000}(alice, address(0));
+        vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.OracleReadGasExhausted.selector);
+        adapter.getAdapterBalanceForAsset{gas: 10_000_000}(alice, address(steth));
+        vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.OracleReadGasExhausted.selector);
+        adapter.getAdapterBalances{gas: 10_000_000}(alice);
+
+        // Same for a starved registry read one hop earlier.
+        lrtOracle.setBurnAll(false);
+        config.setBurnAll(true);
+        vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.OracleReadGasExhausted.selector);
+        adapter.getAdapterPositions{gas: 10_000_000}(alice, address(0));
+        vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.OracleReadGasExhausted.selector);
+        adapter.getAdapterBalanceForAsset{gas: 10_000_000}(alice, address(steth));
+        vm.expectPartialRevert(KelpWithdrawalQueueBalanceAdapter.OracleReadGasExhausted.selector);
+        adapter.getAdapterBalances{gas: 10_000_000}(alice);
+    }
+
+    /// @notice An account with no pending request never touches the oracle path — not the registry, not `paused()`.
+    function test_noPendingRequests_noOracleRead() public {
+        manager.pushRequest(address(steth), alice, 3e18);
+        manager.setNextLockedNonce(address(steth), 1);
+
+        vm.expectCall(address(config), abi.encodeCall(MockLRTConfig.getContract, (keccak256("LRT_ORACLE"))), 0);
+        vm.expectCall(address(lrtOracle), abi.encodeCall(MockLRTOracle.paused, ()), 0);
+        (uint256 amount,) = adapter.getAdapterBalanceForAsset(alice, address(steth));
+        assertEq(amount, 3e18);
+        (, uint256[] memory amounts,) = adapter.getAdapterBalances(alice);
+        assertEq(amounts[0], 3e18);
+        assertEq(adapter.getAdapterPositions(alice, address(0)).length, 1);
+        (amount,) = adapter.getAdapterBalanceForAsset(bob, address(steth));
+        assertEq(amount, 0);
+        assertEq(adapter.getAdapterPositions(bob, address(0)).length, 0);
+    }
+
+    /// @notice The pause state is read at most once per top-level call, however many pending requests and assets.
+    function test_oraclePausedReadOncePerCall() public {
+        _pushUnlockedAndPending();
+        manager.pushRequest(address(weth), alice, 1e18); // a second pending weth request
+
+        vm.expectCall(address(lrtOracle), abi.encodeCall(MockLRTOracle.paused, ()), 1);
+        adapter.getAdapterBalances(alice);
+    }
+
+    function test_oraclePausedReadOncePerCall_positions() public {
+        _pushUnlockedAndPending();
+        manager.pushRequest(address(weth), alice, 1e18);
+
+        vm.expectCall(address(lrtOracle), abi.encodeCall(MockLRTOracle.paused, ()), 1);
+        adapter.getAdapterPositions(alice, address(0));
     }
 
     // ---- getAdapterBalances ----
@@ -650,6 +838,7 @@ contract KelpWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
 contract KelpWithdrawalQueueNAVBandTest is SuperTest {
     KelpWithdrawalQueueBalanceAdapter internal adapter;
     MockLRTWithdrawalManager internal manager;
+    MockLRTOracle internal lrtOracle;
 
     /// @dev The fixed gas limit of every read in the sweep.
     uint256 internal constant BUDGET = 3_000_000;
@@ -668,6 +857,8 @@ contract KelpWithdrawalQueueNAVBandTest is SuperTest {
         // `weth` is registered and priced on the SuperTest NAV.
         supported[0] = address(weth);
         config.setSupportedAssetList(supported);
+        lrtOracle = new MockLRTOracle();
+        config.setOracle(address(lrtOracle));
         manager = new MockLRTWithdrawalManager(address(config));
         adapter = new KelpWithdrawalQueueBalanceAdapter(address(manager), address(nav));
         vm.prank(navCalculatorManager);
@@ -682,10 +873,23 @@ contract KelpWithdrawalQueueNAVBandTest is SuperTest {
     /// @dev The two `saw*` assertions keep the sweep honest: it must reach both regimes, or it is not bracketing
     ///      anything.
     function test_expensiveLiveReadSweep_neverDropsTheUnlockedLeg() public {
+        _sweep(false);
+    }
+
+    /// @notice The same guarantee for the oracle `paused()` read that gates the pending requests: a genuine
+    ///         (expensive) revert values them 0 and keeps the unlocked leg; starvation surfaces as
+    ///         `AdapterGasExhausted`.
+    function test_expensivePausedReadSweep_neverDropsTheUnlockedLeg() public {
+        _sweep(true);
+    }
+
+    /// @dev Sweeps a burn-then-revert on the live cap read (`onPausedRead == false`) or on `paused()`.
+    function _sweep(bool onPausedRead) internal {
         bool sawUnlockedLeg;
         bool sawAdapterExhausted;
         for (uint256 burn = BURN_FROM; burn <= BURN_TO; burn += BURN_STEP) {
-            manager.setBurnThenRevert(burn);
+            if (onPausedRead) lrtOracle.setBurnThenRevert(burn);
+            else manager.setBurnThenRevert(burn);
             try nav.getAccountPositions{gas: BUDGET}(safe, address(0)) returns (INAVCalculator.Position[] memory p) {
                 uint256 legs;
                 uint256 amount;

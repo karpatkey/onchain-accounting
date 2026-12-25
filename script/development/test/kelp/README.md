@@ -20,7 +20,8 @@ carried in `balanceAsset.asset`) and distinguished by the request's `userNonce` 
 `positionInstanceId`. Each leg's `isLocked` flag uses the two-gate claimability predicate (matching
 `LRTWithdrawalManager.completeWithdrawal`). A request the cursor has passed holds the exact payout
 Kelp rewrote at unlock; a pending one is capped at what Kelp would pay if it unlocked now, because
-unlock pays `min(expectedAssetAmount, rsETHUnstaked * rsETHPrice / assetPrice)`:
+unlock pays `min(expectedAssetAmount, rsETHUnstaked * rsETHPrice / assetPrice)` — unless Kelp's
+oracle is paused (its price frozen at the pre-drop value), in which case every pending request reads 0:
 
 ```text
 (begin, end) = WITHDRAWAL_MANAGER.userAssociatedNonces(asset, account)   # OZ DoubleEndedQueue cursors
@@ -31,8 +32,11 @@ pid    = abi.encode(WITHDRAWAL_MANAGER)   # static; payout asset is in balanceAs
 for i in 0 .. count-1:
     (rsETH, owed, startBlock, userNonce) = getUserWithdrawalRequest(asset, account, i)
     if owed == 0: continue
-    if userNonce >= cursor:                                                  # pending: live cap
-        owed = min(owed, getExpectedAssetAmount(asset, rsETH))               # failed read → 0 (leg dropped); starved → revert
+    if userNonce >= cursor:                                                  # pending
+        # paused gate, read lazily once per getter call (only if a pending request exists):
+        # lrtConfig() → getContract(keccak256("LRT_ORACLE")) → paused(); unreadable/bad address → paused; starved → revert
+        if oraclePaused: continue                                            # pending reads 0 (leg dropped)
+        owed = min(owed, getExpectedAssetAmount(asset, rsETH))               # live cap; failed read → 0 (leg dropped); starved → revert
         if owed == 0: continue
     unlocked = (userNonce < cursor) && (block.number >= startBlock + delay)   # BOTH gates
     emit PositionBalance(asset, owed, Supplied, positionId=pid,
@@ -66,7 +70,7 @@ Plus this evidence pack and a **per-request-id drill-down** in the dev dashboard
 
 ## 4. Adapter formula recap
 
-See §1. One `Supplied` leg per open request, for every supported + NAV-registered asset; each leg's `amount` is the request's `expectedAssetAmount` once the cursor has passed it, else `min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHAmount))`, and the per-asset legs sum over the account's live requests for that asset (no count cap — the full open-request set is summed).
+See §1. One `Supplied` leg per open request, for every supported + NAV-registered asset; each leg's `amount` is the request's `expectedAssetAmount` once the cursor has passed it, else `min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHAmount))` — or 0 (leg omitted) while Kelp's oracle reports `paused()` — and the per-asset legs sum over the account's live requests for that asset (no count cap — the full open-request set is summed).
 
 ## 5. Cherry-picked accounts
 

@@ -41,9 +41,15 @@ import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 ///      (`userNonce < nextLockedNonce(asset)`) holds its exact payout and is reported as is, while a request still
 ///      behind the cursor holds only an upper bound that an rsETH price drop pushes above what Kelp will pay — it is
 ///      reported at `min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHUnstaked))`, the live
-///      re-conversion (see {_cappedPending}). Known limit: if Kelp's oracle pauses itself on a drop beyond its
-///      price-change limit, the stored rsETH price stays at its pre-drop value and so does the cap — but Kelp's own
-///      unlock reads that same stored price, so the cap still tracks what Kelp would pay.
+///      re-conversion (see {_cappedPending}).
+///
+///      **Oracle pause → pending reads 0.** On a drop beyond its price-change limit Kelp's LRTOracle pauses itself
+///      (and the manager) WITHOUT storing the new price, so `rsETHPrice()` stays frozen at the pre-drop value and the
+///      live cap would overstate. Kelp may still unlock at that frozen price if an admin unpauses the manager alone
+///      (observed on mainnet 2026-05-14/15: requests unlocked at block 25_095_115 while the oracle stayed paused until
+///      block 25_101_232), or may push a lower price first. So while the oracle reports `paused()` — or its pause state
+///      cannot be read — every pending request reads 0 (leg omitted; under-report) until Kelp unpauses the oracle.
+///      Unlocked requests are exact and never read the oracle (see {_oracleUnpaused}).
 contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     //
     // Constants
@@ -68,9 +74,23 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     ///      `INAVCalculator.AdapterGasExhausted` rather than as a benign revert that drops every leg of the adapter.
     error ExpectedAssetAmountGasExhausted(address manager, uint256 budget, uint256 consumed);
 
+    /// @notice Thrown when a read on the oracle pause path (`lrtConfig`, `getContract(LRT_ORACLE)`, `paused`) ran out
+    ///         of the gas it was given rather than answering.
+    /// @dev Same reasoning and frame discipline as {ExpectedAssetAmountGasExhausted}: an unread pause state would zero
+    ///      every pending request of a read that still succeeds. `target` is the contract whose read starved.
+    error OracleReadGasExhausted(address target, uint256 budget, uint256 consumed);
+
     /// @dev `buildPositionsSelf`'s per-leg marker for a request the lock cursor has passed: its amount is exact and
     ///      takes no live cap. Any other value is the pending request's `rsETHUnstaked`, to be re-converted.
     uint256 private constant NOT_PENDING = type(uint256).max;
+
+    /// @dev Kelp's LRTConfig registry key for its oracle (`LRTConstants.LRT_ORACLE`), as the manager resolves it.
+    bytes32 private constant LRT_ORACLE = keccak256("LRT_ORACLE");
+
+    /// @dev Lazy per-call oracle pause gate: not read yet / oracle readable and unpaused / paused or unreadable.
+    uint256 private constant GATE_UNREAD = 0;
+    uint256 private constant GATE_OPEN = 1;
+    uint256 private constant GATE_CLOSED = 2;
 
     //
     // State
@@ -104,8 +124,11 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     //
 
     /// @notice Sums what Kelp will pay across all of `account`'s open requests for `asset`: `expectedAssetAmount`
-    ///         for a request the lock cursor has passed, the live-capped {_cappedPending} for one still behind it.
-    /// @dev `userAssociatedNonces` is the public getter of an OZ `DoubleEndedQueue.Uint256Deque`; the
+    ///         for a request the lock cursor has passed, the live-capped {_cappedPending} for one still behind it —
+    ///         or 0 for it while the oracle pause gate is closed.
+    /// @dev `gate` is the caller's lazy pause-gate state ({GATE_UNREAD} until the first pending request resolves it via
+    ///      {_resolveGate}); the resolved state is returned so a multi-asset caller reads the oracle at most once.
+    ///      `userAssociatedNonces` is the public getter of an OZ `DoubleEndedQueue.Uint256Deque`; the
     ///      number of open requests is `end - begin`. `getUserWithdrawalRequest(asset, account, i)`
     ///      resolves to the deque's `.at(i)` for `i ∈ [0, end-begin)` — claimed requests are popped
     ///      off the front, so this only ever counts live claims. No out-of-bounds probing is needed.
@@ -114,15 +137,19 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     ///      account's queue — a large count is self-inflicted, and reading it fully is always the honest
     ///      answer (a cap would silently truncate a real balance). See the Stader sibling's
     ///      `docs/operations/stader-withdrawal-queue-griefing.md` for the fail-open-NAV reasoning.
-    function _owedForAsset(address asset, address account) internal view returns (uint256 total) {
+    function _owedForAsset(address asset, address account, uint256 gate)
+        internal
+        view
+        returns (uint256 total, uint256)
+    {
         if (account == address(0)) {
-            return 0;
+            return (0, gate);
         }
 
         (uint128 begin, uint128 end) = WITHDRAWAL_MANAGER.userAssociatedNonces(asset, account);
         uint256 count = end - begin;
         if (count == 0) {
-            return 0;
+            return (0, gate);
         }
         uint256 cursor = WITHDRAWAL_MANAGER.nextLockedNonce(asset);
         for (uint256 i = 0; i < count; i++) {
@@ -131,8 +158,53 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
             if (expectedAssetAmount == 0) {
                 continue;
             }
-            total += userNonce < cursor ? expectedAssetAmount : _cappedPending(asset, rsETHAmount, expectedAssetAmount);
+            if (userNonce < cursor) {
+                total += expectedAssetAmount;
+                continue;
+            }
+            gate = _resolveGate(gate);
+            if (gate == GATE_OPEN) {
+                total += _cappedPending(asset, rsETHAmount, expectedAssetAmount);
+            }
         }
+        return (total, gate);
+    }
+
+    /// @dev Resolves the lazy pause gate on first use: reads the oracle only while `gate` is still {GATE_UNREAD}.
+    function _resolveGate(uint256 gate) private view returns (uint256) {
+        if (gate != GATE_UNREAD) return gate;
+        return _oracleUnpaused() ? GATE_OPEN : GATE_CLOSED;
+    }
+
+    /// @notice Whether Kelp's LRTOracle is readable and NOT paused — the precondition for valuing pending requests.
+    /// @dev Resolves the oracle live, as the manager does: `WITHDRAWAL_MANAGER.lrtConfig()` →
+    ///      `getContract(LRT_ORACLE)` → `paused()`. Anything short of a clean `false` — a failed read, a short reply,
+    ///      an address word with bits above 160, a zero address, or a non-zero `paused` word — reads as paused, so
+    ///      pending requests fall to 0 (under-report). A starved read reverts {OracleReadGasExhausted}; like the cap,
+    ///      every caller runs in this adapter's top-level frame.
+    function _oracleUnpaused() private view returns (bool) {
+        address config = _probeAddress(address(WITHDRAWAL_MANAGER), abi.encodeCall(ILRTWithdrawalManager.lrtConfig, ()));
+        if (config == address(0)) return false;
+        address lrtOracle = _probeAddress(config, abi.encodeCall(ILRTConfig.getContract, (LRT_ORACLE)));
+        if (lrtOracle == address(0)) return false;
+        (bool hasWord, uint256 word) = _probeOracleRead(lrtOracle, abi.encodeCall(ILRTOracle.paused, ()));
+        return hasWord && word == 0;
+    }
+
+    /// @dev One metered oracle-path read; reverts {OracleReadGasExhausted} when starved.
+    function _probeOracleRead(address target, bytes memory data) private view returns (bool hasWord, uint256 word) {
+        bool starved;
+        uint256 budget;
+        uint256 consumed;
+        (, hasWord, word, starved, budget, consumed) = StaticCallLib.probeWordMetered(target, data);
+        if (starved) revert OracleReadGasExhausted(target, budget, consumed);
+    }
+
+    /// @dev {_probeOracleRead} decoded as an address; `address(0)` when there is no word or it has bits above 160.
+    function _probeAddress(address target, bytes memory data) private view returns (address) {
+        (bool hasWord, uint256 word) = _probeOracleRead(target, data);
+        if (!hasWord || word >> 160 != 0) return address(0);
+        return address(uint160(word));
     }
 
     /// @notice Conservative amount owed for a request still behind the lock cursor:
@@ -207,7 +279,7 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
         if (asset == address(0)) {
             return (0, false);
         }
-        return (_owedForAsset(asset, account), false);
+        (amount,) = _owedForAsset(asset, account, GATE_UNREAD);
     }
 
     /// @inheritdoc IBalanceAdapter
@@ -225,9 +297,11 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
         address[] memory tmpAssets = new address[](supported.length);
         uint256[] memory tmpAmounts = new uint256[](supported.length);
         uint256 count;
+        uint256 gate = GATE_UNREAD;
 
         for (uint256 i = 0; i < supported.length; i++) {
-            uint256 owed = _owedForAsset(supported[i], account);
+            uint256 owed;
+            (owed, gate) = _owedForAsset(supported[i], account, gate);
             if (owed > 0) {
                 tmpAssets[count] = supported[i];
                 tmpAmounts[count] = owed;
@@ -251,10 +325,10 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     /// @dev All legs share `positionId = abi.encode(withdrawalManager)`; the payout asset is in `balanceAsset.asset`,
     ///      so it is not duplicated in the positionId. For each supported+registered asset, the account's open
     ///      requests are each emitted as a separate `Supplied` leg: `expectedAssetAmount` once the lock cursor has
-    ///      passed the request, else live-capped by {_cappedPending} (a pending leg it values at 0 is dropped, and a
-    ///      starved live read reverts — see {_capPendingLegs}). A request is claimable (`isLocked = false`) only when
-    ///      BOTH gates pass: the asset's lock cursor has advanced past its
-    ///      nonce (`userNonce < nextLockedNonce(asset)`) AND the per-request block delay has elapsed
+    ///      passed the request, else live-capped by {_cappedPending}, or 0 while the oracle is paused (a pending leg
+    ///      valued at 0 is dropped, and a starved read reverts — see {_capPendingLegs}). A request is claimable
+    ///      (`isLocked = false`) only when BOTH gates pass: the asset's lock cursor has advanced past its nonce
+    ///      (`userNonce < nextLockedNonce(asset)`) AND the per-request block delay has elapsed
     ///      (`block.number >= withdrawalStartBlock + withdrawalDelayBlocks()`) — matching `LRTWithdrawalManager`'s own
     ///      `completeWithdrawal` checks. Either gate failing → pending (`isLocked = true`). The per-asset legs sum to
     ///      `_owedForAsset`'s total for that asset; across assets they sum to `getAdapterBalances`. The request id
@@ -297,18 +371,24 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
         _capPendingLegs(positions, pendingRsETH);
     }
 
-    /// @dev Applies {_cappedPending} to every leg `buildPositionsSelf` marked pending and drops the legs it values at
-    ///      0, compacting `positions` in place. Runs HERE, in the adapter's top-level frame, not in the self-call: a
-    ///      starved live read raised inside the self-call would reach `PriceFeedLib`'s guard having consumed only
-    ///      ~0.861 of its stipend — below its 7/8 — and be scored a benign revert that drops every leg.
+    /// @dev Values every leg `buildPositionsSelf` marked pending — 0 while the oracle pause gate is closed (read once,
+    ///      on the first pending leg), else {_cappedPending} — and drops the legs valued at 0, compacting `positions`
+    ///      in place. Runs HERE, in the adapter's top-level frame, not in the self-call: a starved read raised inside
+    ///      the self-call would reach `PriceFeedLib`'s guard having consumed only ~0.861 of its stipend — below its
+    ///      7/8 — and be scored a benign revert that drops every leg.
     function _capPendingLegs(INAVCalculator.PositionBalance[] memory positions, uint256[] memory pendingRsETH)
         private
         view
     {
         uint256 n;
+        uint256 gate = GATE_UNREAD;
         for (uint256 i = 0; i < positions.length; i++) {
             uint256 rsETHAmount = pendingRsETH[i];
             if (rsETHAmount != NOT_PENDING) {
+                gate = _resolveGate(gate);
+                if (gate != GATE_OPEN) {
+                    continue;
+                }
                 INAVCalculator.PositionBalance memory leg = positions[i];
                 uint256 amount = _cappedPending(leg.balanceAsset.asset, rsETHAmount, leg.amount);
                 if (amount == 0) {
@@ -474,4 +554,15 @@ interface ILRTWithdrawalManager {
 interface ILRTConfig {
     /// @notice The list of assets Kelp supports (and therefore can pay out from the exit queue).
     function getSupportedAssetList() external view returns (address[] memory);
+
+    /// @notice Kelp's contract registry; `getContract(keccak256("LRT_ORACLE"))` is the LRTOracle the manager prices
+    ///         against.
+    function getContract(bytes32 contractId) external view returns (address);
+}
+
+/// @notice Minimal interface for Kelp DAO's LRTOracle.
+interface ILRTOracle {
+    /// @notice True while the oracle is paused — set by itself on an rsETH drop beyond its price-change limit, which
+    ///         leaves `rsETHPrice()` frozen at the pre-drop value.
+    function paused() external view returns (bool);
 }

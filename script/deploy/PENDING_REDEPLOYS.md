@@ -19,7 +19,7 @@ Assistants have no drift entry. Their own code is unchanged; only their `ADAPTER
 | 1A | Nested gas guards classify against the frame, not the forwarded stipend | `ERC4626RedeemLib` → MorphoVaultsMeta, SymbioticVaultsMeta, YoVaultsMeta, OriginARMsMeta, YieldBasisMarketsMeta, AaveUmbrella. `FluidVaultLib` → FluidVaultsMeta. `AssistedCoordCache` → all four assisted adapters |
 | 1B | EtherFi / StakeWise valuation reads no longer swallow their own out-of-gas | EtherFiWithdrawalQueueAssisted, StakeWiseV3ExitQueueAssisted |
 | 2 | Lido / Stader pending requests: 0 on a failed live read (was the request-time upper bound), revert on starvation | LidoWithdrawalQueue, StaderWithdrawalQueue |
-| 2 (review) | Kelp pending requests: capped at the live conversion of their rsETH (was the request-time upper bound, with no live read at all), 0 on a failed read, revert on starvation | KelpWithdrawalQueue |
+| 2 (review) | Kelp pending requests: capped at the live conversion of their rsETH (was the request-time upper bound, with no live read at all), 0 on a failed read, revert on starvation, 0 while Kelp's oracle is paused | KelpWithdrawalQueue |
 | 3 | Gearbox credit accounts: starved reads revert | GearboxV3CreditAccountsMeta — **not deployed, nothing to do** |
 | 4 | Bridge v1: CCIP / Across refuse native (CCIP and Stargate also on the MANAGER `completeBridge` path), CCIP `setRouter` moves the fee allowance and can bridge its own fee token; Across stays closed until fee- and decimals-aware routing lands | CcipBridgeAdapter, AcrossBridgeAdapter, StargateBridgeAdapter — **not deployed, nothing to do** (`BridgeEscrowImplementation` is unchanged) |
 

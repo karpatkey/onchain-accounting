@@ -12,7 +12,10 @@ interface IERC4626Redeemable {
 ///         not be silently dropped.
 /// @dev Declared file-local rather than in `src/errors.sol`: both pinned libraries plain-import that file, so
 ///      adding to it would pull this symbol into both CREATE2 compilation closures for no benefit.
-error RedeemValueGasExhausted(address vault, uint256 stipend, uint256 consumed);
+/// @param budget The gas `redeemValue`'s frame held before the read (`gasleft()` sampled once) — the quantity
+///        starvation is classified against, not the 63/64 stipend forwarded to `previewRedeem`.
+/// @param consumed Gas the failed read cost that frame.
+error RedeemValueGasExhausted(address vault, uint256 budget, uint256 consumed);
 
 /// @title ERC4626RedeemLib
 /// @author KPK
@@ -60,9 +63,10 @@ library ERC4626RedeemLib {
     ///      behaviour it replaces was an invisible over-report. Every caller already treats 0 as "no leg"
     ///      (`MorphoVaultsMetaBalanceAdapter` and `SymbioticVaultsMetaBalanceAdapter` return an empty array;
     ///      `AaveUmbrellaBalanceAdapter` skips the leg; `YoVaultsMetaBalanceAdapter` drops the held leg and, as
-    ///      the `min` of its pending valuation, the pending leg), so no caller-side change is needed and no caller
-    ///      learns to trust a fabricated number. **That list is exhaustive as written; grep `redeemValue` before
-    ///      relying on it** — it has already gone stale twice, when a third and a fourth caller were added.
+    ///      the `min` of its pending valuation, the pending leg; `OriginARMsMetaBalanceAdapter` returns no leg;
+    ///      `YieldBasisMarketsMetaBalanceAdapter` drops the gauge-staked leg), so no caller-side change is needed
+    ///      and no caller learns to trust a fabricated number. **That list is exhaustive as written; grep
+    ///      `redeemValue` before relying on it** — it has already gone stale three times as callers were added.
     ///
     ///      **Why this is a raw staticcall and not `try`/`catch`.** An earlier revision used `try`/`catch` and
     ///      justified it with "the return type is a single `uint256`, so there is no decode that can revert past
@@ -97,12 +101,18 @@ library ERC4626RedeemLib {
     ///      would be unrecoverable by supplying more gas. That is also why this does not simply call
     ///      {StaticCallLib.probeWord}, which is otherwise the right shape.
     ///
+    ///      Starvation is classified against `available` — the frame — NOT against that forwarded stipend. Every
+    ///      caller sits under an outer classifier (`MetaBalanceAdapter`'s per-instance guard, or `PriceFeedLib`'s
+    ///      per-adapter guard for `AaveUmbrellaBalanceAdapter`) that raises at `7/8` of ITS frame; testing the
+    ///      stipend here would fire lower, and a raise in between is scored a cheap revert that drops the read's
+    ///      healthy sibling legs in silence. See {StaticCallLib.probeWordMetered} for the full argument.
+    ///
     ///      The 32-byte output window means the reply size cannot be charged to this frame, which the
     ///      `try`/`catch` form could not claim either.
     function redeemValue(address vault, uint256 shares) internal view returns (uint256) {
         bytes memory cd = abi.encodeCall(IERC4626Redeemable.previewRedeem, (shares));
 
-        // One sample, used both to derive the stipend and to measure against it — see GasStipendLib.exhausted.
+        // One sample: derives the stipend AND is the frame `consumed` is classified against.
         uint256 available = gasleft();
         uint256 stipend = GasStipendLib.stipendFrom(available);
 
@@ -123,8 +133,9 @@ library ERC4626RedeemLib {
 
         // The read did not produce a value. Which KIND of failure decides what happens next.
         uint256 consumed = available - gasleft();
-        if (GasStipendLib.exhausted(stipend, consumed)) {
-            revert RedeemValueGasExhausted(vault, stipend, consumed);
+        // Against `available`, not `stipend`: see the classification paragraph above.
+        if (GasStipendLib.exhausted(available, consumed)) {
+            revert RedeemValueGasExhausted(vault, available, consumed);
         }
         return 0;
     }

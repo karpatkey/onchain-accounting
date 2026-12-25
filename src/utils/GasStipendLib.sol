@@ -53,7 +53,18 @@ library GasStipendLib {
     ///      That single-sample discipline is what fixes the sign of the slack: the caller-side overhead the
     ///      callee never spends lands on the `consumed` side, so a genuine out-of-gas always clears the
     ///      threshold. Re-sampling nearer the call inverts it and a real exhaustion reads as a benign revert.
-    /// @param stipend The value returned by {stipendFrom} and passed as `{gas: …}`.
+    ///
+    ///      **Only a guard whose raise is honoured upstream may pass the stipend.**
+    ///      `PriceFeedLib._getAdapterPositions` is outermost. `MetaBalanceAdapter`'s per-instance fan-out sits
+    ///      beneath it, and is safe passing the stipend only because `PriceFeedLib._reraiseIfInstanceExhausted`
+    ///      re-raises `InstanceGasExhausted` by selector whatever the gas figures say. Any other guard nested
+    ///      beneath either must pass the frame `available` it derived its stipend from instead. Tested against its
+    ///      own stipend it fires at 7/8 · 63/64 ≈ 0.861 of its frame, below the outer guard's 7/8, and a raise in
+    ///      that gap is scored by the outer `catch` as a cheap benign revert that drops every sibling leg in
+    ///      silence. See `StaticCallLib.probeWordMetered`, `ERC4626RedeemLib.redeemValue`,
+    ///      `FluidVaultLib.aggregate` and `AssistedCoordCache._collect`.
+    /// @param stipend For a guard whose raise is honoured upstream, the value returned by {stipendFrom} and passed
+    ///        as `{gas: …}`; for any other nested guard, the `available` that stipend was derived from.
     /// @param consumed `available - gasleft()`, measured after the call returned.
     function exhausted(uint256 stipend, uint256 consumed) internal pure returns (bool) {
         return consumed >= stipend - stipend / SLACK_DIVISOR;

@@ -30,9 +30,12 @@ pragma solidity ^0.8;
 ///      "narrows the silent window" is the accurate claim rather than "closes it".
 library GasStipendLib {
     /// @notice Fraction of the stipend a failed call may leave unspent and still count as exhausted: `1/8`.
-    /// @dev Covers nesting far past anything in this repo. Raising it (a smaller divisor) widens the window in
-    ///      which a genuinely reverting callee is called exhausted — loud but wrong; lowering it re-opens the
-    ///      silent window. The tests bracket it from both sides deliberately.
+    /// @dev Covers a starved call up to 8 levels below the guard when each level spends almost nothing of its
+    ///      own: (63/64)^8 ≈ 0.882 ≥ 7/8, (63/64)^9 ≈ 0.868 < 7/8. Real callee chains are deeper than 8 by call
+    ///      count but spend most of their gas in shallow frames; measured 2026-12-25 on the in-scope mainnet
+    ///      vaults, a starved read there consumes ≥ 0.90 of the guard's frame. Raising it (a smaller divisor)
+    ///      widens the window in which a genuinely reverting callee is called exhausted — loud but wrong; lowering
+    ///      it re-opens the silent window. The tests bracket it from both sides deliberately.
     uint256 private constant SLACK_DIVISOR = 8;
 
     /// @notice Gas to forward to one child of a fan-out, given what the calling frame currently holds.

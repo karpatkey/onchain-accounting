@@ -193,7 +193,8 @@ contract GearboxV3CreditAccountsMetaBalanceAdapter is MetaBalanceAdapter {
     /// @dev The credit account's assets: the pool underlying (debt) + currently-enabled collateral tokens. Used by the
     ///      non-NAV `underlyingAssetsSupported` view; returns an empty array if the credit manager can't be resolved
     ///      or the pool `underlying()` read fails. Shares the position path's readers, so a starved read reverts
-    ///      here too: a silently shorter list reads as "nobody reports this asset".
+    ///      here too. That is loud only to a direct caller: `NAVRegistryLib.getAdaptersForAsset` catches the revert
+    ///      and skips the whole adapter.
     function _instanceAssets(bytes32 instance) internal view override returns (address[] memory assets) {
         address ca = _toAddress(instance);
         address cm = _creditManagerOf(ca);

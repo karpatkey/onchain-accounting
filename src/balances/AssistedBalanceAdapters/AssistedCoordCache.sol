@@ -409,6 +409,14 @@ abstract contract AssistedCoordCache is IAssistedBalanceAdapter, AccessControl {
     ///      7/8 · S + X/8 (X = what the adapter spent before sampling), so the outer guard always surfaces it.
     ///      Same reasoning as `StaticCallLib.probeWordMetered`; the predicate itself is {GasStipendLib}'s.
     ///
+    ///      **The trade this makes, accepted knowingly.** The inner trigger moves from ≈ 0.861 to 0.875 of the
+    ///      frame, so a failure costing between the two is now scored a genuine revert and drops only its own
+    ///      coordinate. Under the old operand it dropped every leg of the adapter silently when X was small, but
+    ///      raised loudly when X ≥ ~6-11% of the frame (the outer guard then saw ≥ 7/8 · S): that sub-case is now a
+    ///      silent single-coordinate omission. It needs a starved read ~9 levels deep that spends nearly all its
+    ///      gas at the bottom; closing it outright needs the outer guards to honour this selector, which they
+    ///      cannot without a NAV upgrade.
+    ///
     ///      Direction note, so the severity is not overstated: this family emits credit legs only
     ///      (`isDebt = false` throughout), so swallowing a coordinate under-reports rather than over-reports. That
     ///      is a property of today's three members, not of this base — a future member emitting a debt leg would

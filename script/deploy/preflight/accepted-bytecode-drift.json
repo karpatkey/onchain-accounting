@@ -281,6 +281,13 @@
       "recorded": "2026-12-25",
       "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
       "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x136439b0ca2ff5e9ec8dc472222248e3a57cef43": {
+      "key": "KelpWithdrawalQueue",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 2 class, found in review: pending-request live cap): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
     }
   }
 }

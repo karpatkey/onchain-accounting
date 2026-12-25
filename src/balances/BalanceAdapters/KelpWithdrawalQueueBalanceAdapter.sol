@@ -10,19 +10,21 @@ import {RegisteredAssetLib} from "src/balances/RegisteredAssetLib.sol";
 import {InvalidArguments, NotAuthorized} from "src/errors.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
+import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 
 /// @title Kelp DAO rsETH Withdrawal Queue Balance Adapter
 /// @author KPK
 /// @notice Reports assets owed to an account from open requests in Kelp DAO's rsETH exit queue
 ///         (the `LRTWithdrawalManager`).
-/// @dev When a user unstakes rsETH, the rsETH is burned and a per-(asset, user) withdrawal request
-///      is recorded denominated in the asset the user chose to receive (stETH, ETHx or native ETH).
-///      Until claimed, that value is invisible to wallet/receipt-token adapters — it only lives as a
-///      pending claim on the manager. This adapter surfaces it: for every asset Kelp supports it emits
-///      **one position per open request** under a single static positionId (`abi.encode(withdrawalManager)`),
-///      valued at the request's `expectedAssetAmount`. The payout asset lives in `balanceAsset.asset` (so it
-///      is not duplicated in the positionId); each request's `isLocked` reflects its own state — `false` for a
-///      claimable request, `true` for a locked/pending one — and its stable `userNonce` rides in the typed
+/// @dev When a user unstakes rsETH, the rsETH is transferred to the manager (it is burned later, when the
+///      request is unlocked) and a per-(asset, user) withdrawal request is recorded denominated in the asset the
+///      user chose to receive (stETH, ETHx or native ETH). Until claimed, that value is invisible to
+///      wallet/receipt-token adapters — it only lives as a pending claim on the manager. This adapter surfaces it:
+///      for every asset Kelp supports it emits **one position per open request** under a single static positionId
+///      (`abi.encode(withdrawalManager)`), valued at what Kelp will pay (see below). The payout asset lives in
+///      `balanceAsset.asset` (so it is not duplicated in the positionId); each request's `isLocked` reflects its own
+///      state — `false` for a claimable request, `true` for a locked/pending one — and its stable `userNonce` rides
+///      in the typed
 ///      `positionInstanceId`, never in `positionId` (multiple requests share the static positionId and are
 ///      distinguished by their `positionInstanceId`; the verbose-only `positionLabels` carry just
 ///      `["Withdrawal Queue", "rsETH"]`). A request
@@ -31,6 +33,17 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 ///      total. The supported-asset set is discovered at runtime from
 ///      `lrtConfig().getSupportedAssetList()` rather than hardcoded, mirroring the dynamic-discovery
 ///      pattern in `AaveUmbrellaBalanceAdapter.sol`.
+///
+///      **Valuation — min at unlock.** `initiateWithdrawal` fixes `expectedAssetAmount =
+///      getExpectedAssetAmount(asset, rsETHUnstaked)` at request time; when `unlockQueue` later passes the request it
+///      pays `min(expectedAssetAmount, rsETHUnstaked * rsETHPrice / assetPrice)` at the then-current prices and
+///      rewrites `expectedAssetAmount` to that payout. So a request the lock cursor has passed
+///      (`userNonce < nextLockedNonce(asset)`) holds its exact payout and is reported as is, while a request still
+///      behind the cursor holds only an upper bound that an rsETH price drop pushes above what Kelp will pay — it is
+///      reported at `min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHUnstaked))`, the live
+///      re-conversion (see {_cappedPending}). Known limit: if Kelp's oracle pauses itself on a drop beyond its
+///      price-change limit, the stored rsETH price stays at its pre-drop value and so does the cap — but Kelp's own
+///      unlock reads that same stored price, so the cap still tracks what Kelp would pay.
 contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     //
     // Constants
@@ -39,6 +52,25 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     bytes32 private constant PROTOCOL_BRAND = ProtocolIds.KELP;
     bytes32 private constant PROTOCOL_ID = ProtocolIds.KELP;
     bytes32 private constant PROTOCOL_SUB_ID = ProtocolIds.KELP_WITHDRAWAL;
+
+    //
+    // Errors
+    //
+
+    /// @notice Thrown when the live `getExpectedAssetAmount` read ran out of the gas it was given rather than
+    ///         answering.
+    /// @dev Valuing a starved read at 0 would return successfully with a pending request missing, and a read that
+    ///      succeeds is invisible to `PriceFeedLib._getAdapterPositions`'s per-adapter gas guard, which only
+    ///      classifies calls that fail. The read must fail instead. It is raised in this adapter's top-level frame
+    ///      (never inside the `buildPositionsSelf` self-call, whose 63/64 slice would score it at ~0.861 of the
+    ///      guard's stipend, below the guard's 7/8) and classified against that frame by
+    ///      `StaticCallLib.probeWordMetered`, so the per-adapter guard always re-scores it as
+    ///      `INAVCalculator.AdapterGasExhausted` rather than as a benign revert that drops every leg of the adapter.
+    error ExpectedAssetAmountGasExhausted(address manager, uint256 budget, uint256 consumed);
+
+    /// @dev `buildPositionsSelf`'s per-leg marker for a request the lock cursor has passed: its amount is exact and
+    ///      takes no live cap. Any other value is the pending request's `rsETHUnstaked`, to be re-converted.
+    uint256 private constant NOT_PENDING = type(uint256).max;
 
     //
     // State
@@ -71,7 +103,8 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     // Balance computation
     //
 
-    /// @notice Sums the `expectedAssetAmount` across all of `account`'s open requests for `asset`.
+    /// @notice Sums what Kelp will pay across all of `account`'s open requests for `asset`: `expectedAssetAmount`
+    ///         for a request the lock cursor has passed, the live-capped {_cappedPending} for one still behind it.
     /// @dev `userAssociatedNonces` is the public getter of an OZ `DoubleEndedQueue.Uint256Deque`; the
     ///      number of open requests is `end - begin`. `getUserWithdrawalRequest(asset, account, i)`
     ///      resolves to the deque's `.at(i)` for `i ∈ [0, end-begin)` — claimed requests are popped
@@ -88,10 +121,50 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
 
         (uint128 begin, uint128 end) = WITHDRAWAL_MANAGER.userAssociatedNonces(asset, account);
         uint256 count = end - begin;
-        for (uint256 i = 0; i < count; i++) {
-            (, uint256 expectedAssetAmount,,) = WITHDRAWAL_MANAGER.getUserWithdrawalRequest(asset, account, i);
-            total += expectedAssetAmount;
+        if (count == 0) {
+            return 0;
         }
+        uint256 cursor = WITHDRAWAL_MANAGER.nextLockedNonce(asset);
+        for (uint256 i = 0; i < count; i++) {
+            (uint256 rsETHAmount, uint256 expectedAssetAmount,, uint256 userNonce) =
+                WITHDRAWAL_MANAGER.getUserWithdrawalRequest(asset, account, i);
+            if (expectedAssetAmount == 0) {
+                continue;
+            }
+            total += userNonce < cursor ? expectedAssetAmount : _cappedPending(asset, rsETHAmount, expectedAssetAmount);
+        }
+    }
+
+    /// @notice Conservative amount owed for a request still behind the lock cursor:
+    ///         `min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHAmount))`.
+    /// @dev The request-time `expectedAssetAmount` caps the payout from above; `getExpectedAssetAmount` is the same
+    ///      expression Kelp's unlock evaluates (`rsETHUnstaked * rsETHPrice / assetPrice`) at current prices. While
+    ///      rsETH accrues, the min picks `expectedAssetAmount` (no value change); after a drop it tracks the live
+    ///      re-conversion down.
+    ///
+    ///      **A failed live read is 0, not `expectedAssetAmount`.** The request-time amount is an upper bound that an
+    ///      rsETH price drop can push above what Kelp will pay, so it cannot stand in for a missing live value;
+    ///      reporting nothing errs in the only safe direction (as the Lido/Stader queue siblings and
+    ///      `ERC4626RedeemLib.redeemValue` do) and the leg is omitted.
+    ///
+    ///      **A starved live read reverts.** Valued at 0 it would vanish from a read that still succeeds, which no
+    ///      outer gas guard can see. `StaticCallLib.probeWordMetered` runs inline in the calling frame and classifies
+    ///      starvation against it; every caller runs in this adapter's top-level frame (the positions path applies
+    ///      the cap after the `buildPositionsSelf` self-call returns, see {_capPendingLegs}), so the raise always
+    ///      reaches `PriceFeedLib`'s per-adapter guard as an out-of-gas (`AdapterGasExhausted`), never as a benign
+    ///      revert that drops every leg.
+    function _cappedPending(address asset, uint256 rsETHAmount, uint256 expectedAssetAmount)
+        private
+        view
+        returns (uint256)
+    {
+        (, bool hasWord, uint256 live, bool starved, uint256 budget, uint256 consumed) = StaticCallLib.probeWordMetered(
+            address(WITHDRAWAL_MANAGER),
+            abi.encodeCall(ILRTWithdrawalManager.getExpectedAssetAmount, (asset, rsETHAmount))
+        );
+        if (starved) revert ExpectedAssetAmountGasExhausted(address(WITHDRAWAL_MANAGER), budget, consumed);
+        if (!hasWord) return 0;
+        return live < expectedAssetAmount ? live : expectedAssetAmount;
     }
 
     /// @notice Returns the set of assets Kelp's exit queue can pay out, discovered from LRTConfig.
@@ -177,14 +250,16 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     ///         (claimable → `false`, pending → `true`) and its `userNonce` is the leg's typed `positionInstanceId`.
     /// @dev All legs share `positionId = abi.encode(withdrawalManager)`; the payout asset is in `balanceAsset.asset`,
     ///      so it is not duplicated in the positionId. For each supported+registered asset, the account's open
-    ///      requests are each emitted as a separate `Supplied` leg valued at `expectedAssetAmount`. A request is
-    ///      claimable (`isLocked = false`) only when BOTH gates pass: the asset's lock cursor has advanced past its
+    ///      requests are each emitted as a separate `Supplied` leg: `expectedAssetAmount` once the lock cursor has
+    ///      passed the request, else live-capped by {_cappedPending} (a pending leg it values at 0 is dropped, and a
+    ///      starved live read reverts — see {_capPendingLegs}). A request is claimable (`isLocked = false`) only when
+    ///      BOTH gates pass: the asset's lock cursor has advanced past its
     ///      nonce (`userNonce < nextLockedNonce(asset)`) AND the per-request block delay has elapsed
     ///      (`block.number >= withdrawalStartBlock + withdrawalDelayBlocks()`) — matching `LRTWithdrawalManager`'s own
     ///      `completeWithdrawal` checks. Either gate failing → pending (`isLocked = true`). The per-asset legs sum to
     ///      `_owedForAsset`'s total for that asset; across assets they sum to `getAdapterBalances`. The request id
-    ///      (`userNonce`) rides in the typed `positionInstanceId`, NOT in `positionId`. A zero-amount leg is omitted. Only
-    ///      assets registered in NAVCalculator (and matching `assetFilter`, if set) are emitted.
+    ///      (`userNonce`) rides in the typed `positionInstanceId`, NOT in `positionId`. A zero-amount leg is omitted.
+    ///      Only assets registered in NAVCalculator (and matching `assetFilter`, if set) are emitted.
     function getAdapterPositions(address account, address assetFilter)
         external
         view
@@ -217,7 +292,38 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
             assetsToProcess[0] = assetFilter;
         }
 
-        positions = this.buildPositionsSelf(account, assetsToProcess);
+        uint256[] memory pendingRsETH;
+        (positions, pendingRsETH) = this.buildPositionsSelf(account, assetsToProcess);
+        _capPendingLegs(positions, pendingRsETH);
+    }
+
+    /// @dev Applies {_cappedPending} to every leg `buildPositionsSelf` marked pending and drops the legs it values at
+    ///      0, compacting `positions` in place. Runs HERE, in the adapter's top-level frame, not in the self-call: a
+    ///      starved live read raised inside the self-call would reach `PriceFeedLib`'s guard having consumed only
+    ///      ~0.861 of its stipend — below its 7/8 — and be scored a benign revert that drops every leg.
+    function _capPendingLegs(INAVCalculator.PositionBalance[] memory positions, uint256[] memory pendingRsETH)
+        private
+        view
+    {
+        uint256 n;
+        for (uint256 i = 0; i < positions.length; i++) {
+            uint256 rsETHAmount = pendingRsETH[i];
+            if (rsETHAmount != NOT_PENDING) {
+                INAVCalculator.PositionBalance memory leg = positions[i];
+                uint256 amount = _cappedPending(leg.balanceAsset.asset, rsETHAmount, leg.amount);
+                if (amount == 0) {
+                    continue;
+                }
+                leg.amount = amount;
+            }
+            if (n != i) {
+                positions[n] = positions[i];
+            }
+            n++;
+        }
+        assembly ("memory-safe") {
+            mstore(positions, n)
+        }
     }
 
     /// @notice Builds the per-request legs for `account` across the pre-filtered `assets`. Split out of
@@ -226,10 +332,12 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     ///         via_ir stack limit.
     /// @dev External (not internal) ON PURPOSE: an internal call inlines, re-merging the frames and re-introducing the
     ///      overflow. Guarded so only this contract can invoke it — it is an implementation detail, not a public API.
+    ///      Pending legs carry the request-time `expectedAssetAmount`; `pendingRsETH[i]` is their `rsETHUnstaked` (or
+    ///      {NOT_PENDING}) and the caller applies the live cap in its own frame (see {_capPendingLegs}).
     function buildPositionsSelf(address account, address[] calldata assets)
         external
         view
-        returns (INAVCalculator.PositionBalance[] memory positions)
+        returns (INAVCalculator.PositionBalance[] memory positions, uint256[] memory pendingRsETH)
     {
         if (msg.sender != address(this)) revert NotAuthorized();
 
@@ -254,7 +362,8 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
         // `balanceAsset.asset` (part of the identity key), so it is NOT duplicated in the positionId; per-request
         // legs are distinguished for display by their `userNonce` (in `positionInstanceId`).
         bytes memory positionId = abi.encode(address(WITHDRAWAL_MANAGER));
-        INAVCalculator.PositionBalance[] memory temp = new INAVCalculator.PositionBalance[](cap);
+        positions = new INAVCalculator.PositionBalance[](cap);
+        pendingRsETH = new uint256[](cap);
         uint256 n;
         for (uint256 a = 0; a < nAssets; a++) {
             if (counts[a] == 0) {
@@ -267,19 +376,24 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
             }
             // Append this asset's per-request legs (extracted to keep this loop under the stack limit).
             // `counts[a]` (open-request count) is reused from the sizing pre-pass — no second nonce-range read.
-            n = _appendAssetLegs(account, asset, underlying, counts[a], delayBlocks, positionId, temp, n);
+            n = _appendAssetLegs(
+                account, asset, underlying, counts[a], delayBlocks, positionId, positions, pendingRsETH, n
+            );
         }
 
-        positions = new INAVCalculator.PositionBalance[](n);
-        for (uint256 i = 0; i < n; i++) {
-            positions[i] = temp[i];
+        // Trim both scratch arrays to the legs actually written (zero-amount requests drop below `cap`).
+        assembly ("memory-safe") {
+            mstore(positions, n)
+            mstore(pendingRsETH, n)
         }
     }
 
     /// @dev Appends one `Supplied` leg per open request of `(asset, account)` into `temp` (starting at `n`), returning
     ///      the new count. Holds the inner per-request loop of `buildPositionsSelf`; extracted so the outer per-asset
     ///      scope stays within the via_ir stack limit. `c` is the open-request count from the sizing pre-pass (reused
-    ///      here rather than re-reading `userAssociatedNonces`); zero-amount requests are skipped.
+    ///      here rather than re-reading `userAssociatedNonces`); zero-amount requests are skipped. Each leg carries
+    ///      `expectedAssetAmount`; `pendingRsETH[n]` records the request's `rsETHUnstaked` when it is still behind the
+    ///      lock cursor (live-capped by the caller), else {NOT_PENDING}.
     function _appendAssetLegs(
         address account,
         address asset,
@@ -288,16 +402,18 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
         uint256 delayBlocks,
         bytes memory positionId,
         INAVCalculator.PositionBalance[] memory temp,
+        uint256[] memory pendingRsETH,
         uint256 n
     ) private view returns (uint256) {
         uint256 cursor = WITHDRAWAL_MANAGER.nextLockedNonce(asset);
 
         for (uint256 i = 0; i < c; i++) {
-            (, uint256 owed, uint256 startBlock, uint256 userNonce) =
+            (uint256 rsETHAmount, uint256 owed, uint256 startBlock, uint256 userNonce) =
                 WITHDRAWAL_MANAGER.getUserWithdrawalRequest(asset, account, i);
             if (owed == 0) {
                 continue;
             }
+            pendingRsETH[n] = userNonce < cursor ? NOT_PENDING : rsETHAmount;
             // Claimable only when the lock cursor has passed AND the block delay has elapsed.
             bool unlocked = (userNonce < cursor) && (block.number >= startBlock + delayBlocks);
             temp[n++] = INAVCalculator.PositionBalance({
@@ -330,8 +446,9 @@ interface ILRTWithdrawalManager {
 
     /// @notice Returns the `userIndex`-th open withdrawal request for `(asset, user)`.
     /// @param userIndex Relative index into the user's deque, `0 ..= (end - begin - 1)`.
-    /// @return rsETHAmount rsETH burned to create the request.
-    /// @return expectedAssetAmount Amount of `asset` the user will receive on claim (the owed value).
+    /// @return rsETHAmount rsETH unstaked into the request (held by the manager until unlock burns it).
+    /// @return expectedAssetAmount Request-time upper bound on the payout while the request is behind the lock cursor;
+    ///         the exact payout once `unlockQueue` has passed it (rewritten to the min at unlock).
     /// @return withdrawalStartBlock Block at which the request was created.
     /// @return userNonce Absolute nonce of the request within the asset's queue.
     function getUserWithdrawalRequest(address asset, address user, uint256 userIndex)
@@ -346,6 +463,11 @@ interface ILRTWithdrawalManager {
     /// @notice Global block delay that must elapse after `withdrawalStartBlock` before a request is claimable.
     /// @dev Second claimability gate alongside the lock cursor (both required), per `completeWithdrawal`.
     function withdrawalDelayBlocks() external view returns (uint256);
+
+    /// @notice `amount` rsETH re-converted to `asset` at the oracle's current stored prices:
+    ///         `amount * rsETHPrice() / getAssetPrice(asset)` — the expression that fixes a request's
+    ///         `expectedAssetAmount` at request time and that `unlockQueue` evaluates for the payout cap at unlock.
+    function getExpectedAssetAmount(address asset, uint256 amount) external view returns (uint256);
 }
 
 /// @notice Minimal interface for Kelp DAO's LRTConfig.

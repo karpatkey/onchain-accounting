@@ -388,13 +388,23 @@
       "Stablecoin"
     ],
     "pegToleranceBps": 100,
+    "divergenceToleranceBps": 150,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0xfF30586cD0F29eD462364C7e81375FC0C71219b1",
         "heartbeat": 82800
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x6C3C2A615Ea3c592487b3e06ecAF01D9a3181f47",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 1% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-05: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 150 bps: the sum of the two deviation thresholds is 130 (0.3% primary, 1% monitor). Largest gap in any block of the 45 days to 2026-12-25: 5 bps."
   },
   "USDT": {
     "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
@@ -579,13 +589,23 @@
       "Maple",
       "Savings"
     ],
+    "divergenceToleranceBps": 100,
     "priceFeeds": [
       {
         "type": "Custom",
         "feed": "syrupUSDC",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "Redstone",
+        "address": "0xDFc8f9406E3a5CBe22Fa59B415125852bB9CF9e8",
+        "heartbeat": 21600,
+        "$comment": "RedStone push feed syrupUSDC_FUNDAMENTAL, 8 decimals, 0.5% deviation, 21600 s (ethereumMultiFeed manifest). Verified on-chain 2026-12-25."
+      }
+    ],
+    "$monitorComment": "A WEAK CHECK. RedStone's syrupUSDC_FUNDAMENTAL follows the vault's own convertToAssets rate, the same one the primary reads, up to 6 hours late and in USDC, not USD. A wrong vault rate therefore moves both feeds, and a market depeg is not detected. It only flags a sudden jump of the rate until RedStone follows, a unit error, and a USDC/USD move of more than 1%. It is also unhealthy for about one block every 6 hours: RedStone pushes about 12 seconds after its declared 21600 s heartbeat, which ADR 0025 keeps without margin. In that block the NAV lists syrupUSDC in monitorsUnhealthyPriceAssets and a mandate settlement reverts. Tolerance 100 bps: 50 for RedStone plus 25 for the Chainlink USDC/USD leg, rounded up. Largest gap since the feed went live on 2026-11-17, read every 30 minutes: 3 bps."
   },
   "spUSDC": {
     "address": "0x28B3a8fb53B741A8Fd78c0fb9A6B2393d896a43d",
@@ -709,13 +729,23 @@
       "Uniswap",
       "Governance"
     ],
+    "divergenceToleranceBps": 700,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0x553303d460EE0afB37EdFf9bE42922D8FF63220e",
         "heartbeat": 3600
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x9871FB53FFB5a7d38ef094390E450b90d705C83B",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 2.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 700 bps, above the largest gap between the two feeds in any block of the 45 days to 2026-12-25: 577 bps, on 2026-12-04, in a fast market with both feeds working. In calm markets they can sit 350 bps apart, the sum of their deviation thresholds (1% primary, 2.5% monitor). It catches a frozen or wrong feed, not a small error."
   },
   "LDO": {
     "address": "0x5A98FcBEA516Cf06857215779Fd812CA3beF1B32",
@@ -739,13 +769,23 @@
       "Compound",
       "Governance"
     ],
+    "divergenceToleranceBps": 500,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0xdbd020CAeF83eFd542f4De03e3cF0C28A4428bd5",
         "heartbeat": 3600
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0xeBD595af56BeC336aA0F5233E82965c692B9599d",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 2.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 500 bps, above the largest gap between the two feeds in any block of the 45 days to 2026-12-25: 392 bps, on 2026-12-05, in a fast market with both feeds working. In calm markets they can sit 350 bps apart, the sum of their deviation thresholds (1% primary, 2.5% monitor). It catches a frozen or wrong feed, not a small error."
   },
   "WBTC": {
     "address": "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599",
@@ -944,6 +984,7 @@
     ],
     "$comment": "THE SECOND HALF OF THE SAME AAVE V4 TRIPWIRE as USDG above, and the last borrowable one: frxUSD is borrowable on Gold reserve 4, Bluechip reserve 8 and Main reserve 12. With USDG and frxUSD both registered, EVERY borrowable underlying on the three carried Spokes is a registered NAV asset, so the whole-Spoke drop is unreachable there rather than merely unlikely. The only remaining unregistered underlying, LINK (Main reserve 6), is collateral-only and so can never trigger it -- it is registered below for wallet coverage, not for this.",
     "pegToleranceBps": 100,
+    "divergenceToleranceBps": 100,
     "priceFeeds": [
       {
         "type": "Chainlink",
@@ -952,7 +993,15 @@
         "heartbeat": 86400
       }
     ],
-    "$monitorComment": "NO monitorFeeds. RedStone carries frxUSD on Fraxtal (252), Optimism (10), Sei (1329) and Stable (988) but NOT on chain 1 -- verified by the same 116-manifest sweep on 2026-09-16. Chainlink lists one frxUSD/USD proxy on mainnet and one legacy FRAX/USD (0xB9E1E3A9feFf48998E45Fa90847ed4D467E8BcfD); FRAX/USD is deliberately NOT wired as a monitor, because after the FRAX->frxUSD redenomination the two feeds no longer track the same instrument and a stale legacy feed would raise divergence on a healthy asset."
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x8BF42811876e1B692d0E70F61b80e1fbc68Ef1bf",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 0.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-02-21: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 100 bps: the sum of the two deviation thresholds (0.5% each). Largest gap in any block since the feed went live on 2026-11-24: 6 bps. RedStone still has no frxUSD feed on Ethereum (manifests read 2026-12-25), and Chainlink's old FRAX/USD tracks another token."
   },
   "LINK": {
     "address": "0x514910771AF9Ca656af840dff83E8264EcF986CA",

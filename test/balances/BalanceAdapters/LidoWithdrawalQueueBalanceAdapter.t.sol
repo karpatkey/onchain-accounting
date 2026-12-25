@@ -543,7 +543,7 @@ contract LidoWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
 ///      slice it forwards (~0.861 of the frame) — a burn between the two would reach the guard as a benign revert
 ///      and drop every leg from a read that succeeds with clean flags. Real NAVCalculator rather than a copy of its
 ///      guard, so the test follows the guard if it moves.
-contract LidoWithdrawalQueueNavBandTest is SuperTest {
+contract LidoWithdrawalQueueNAVBandTest is SuperTest {
     LidoWithdrawalQueueBalanceAdapter internal adapter;
     MockStETH internal steth;
 

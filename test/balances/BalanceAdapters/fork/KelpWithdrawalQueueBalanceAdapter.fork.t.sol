@@ -3,12 +3,26 @@ pragma solidity ^0.8.0;
 
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.sol";
 import {BalancesHarnessForFork} from "test/TestSetupHelpers.sol";
-import {KelpWithdrawalQueueBalanceAdapter} from "src/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.sol";
+import {
+    KelpWithdrawalQueueBalanceAdapter,
+    ILRTWithdrawalManager
+} from "src/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.sol";
 import {IBalanceAdapter} from "src/balances/IBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
+
+/// @notice Kelp's LRTConfig address registry — only the getter the manager uses to resolve its oracle.
+interface IKelpLRTConfigRegistry {
+    function getContract(bytes32 contractId) external view returns (address);
+}
+
+/// @notice Kelp's LRTOracle — the two prices the manager's `getExpectedAssetAmount` divides.
+interface IKelpLRTOracle {
+    function rsETHPrice() external view returns (uint256);
+    function getAssetPrice(address asset) external view returns (uint256);
+}
 
 /// @title KelpWithdrawalQueueBalanceAdapterForkTest
 /// @notice Fork tests against Kelp DAO's rsETH exit queue (LRTWithdrawalManager) on mainnet.
@@ -277,5 +291,108 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
         assertEq(amounts[0], STETH_EXPECTED);
         assertEq(assets[1], NATIVE_ETH);
         assertEq(amounts[1], NETH_EXPECTED);
+    }
+
+    // ---- Live cap against the REAL manager: an rsETH price drop lowers pending requests ----
+
+    /// @dev Kelp's own registry key for its oracle (`LRTConstants.LRT_ORACLE`).
+    bytes32 internal constant LRT_ORACLE = keccak256("LRT_ORACLE");
+
+    /// @dev Resolves Kelp's oracle on the fork exactly as the manager does (`lrtConfig.getContract(LRT_ORACLE)`) and
+    ///      mocks its `rsETHPrice()` to 90% of the real value, leaving every asset price real. Returns the oracle and
+    ///      the mocked price.
+    function _dropRsETHPrice() internal returns (IKelpLRTOracle lrtOracle, uint256 mockedPrice) {
+        address config = ILRTWithdrawalManager(WITHDRAWAL_MANAGER).lrtConfig();
+        lrtOracle = IKelpLRTOracle(IKelpLRTConfigRegistry(config).getContract(LRT_ORACLE));
+        uint256 realPrice = lrtOracle.rsETHPrice();
+        mockedPrice = realPrice * 9 / 10;
+        vm.mockCall(address(lrtOracle), abi.encodeCall(IKelpLRTOracle.rsETHPrice, ()), abi.encode(mockedPrice));
+        assertEq(lrtOracle.rsETHPrice(), mockedPrice, "oracle price mocked");
+    }
+
+    /// @dev Raw request read plus the live payout cap Kelp's unlock would apply at the mocked price, computed here from
+    ///      the oracle's own prices (`rsETHUnstaked * rsETHPrice / assetPrice`) — NOT via `getExpectedAssetAmount`, so
+    ///      the expectation does not depend on the adapter's chosen source.
+    function _request(IKelpLRTOracle lrtOracle, uint256 mockedPrice, address asset, uint256 index)
+        internal
+        view
+        returns (uint256 stored, uint256 live, uint256 userNonce)
+    {
+        uint256 rsETH;
+        (rsETH, stored,, userNonce) =
+            ILRTWithdrawalManager(WITHDRAWAL_MANAGER).getUserWithdrawalRequest(asset, HOLDER, index);
+        live = rsETH * mockedPrice / lrtOracle.getAssetPrice(asset);
+    }
+
+    /// @dev The adapter's leg for `(asset, userNonce)` from `positions`; fails if it is missing.
+    function _legAmount(INAVCalculator.PositionBalance[] memory positions, address asset, uint256 userNonce)
+        internal
+        pure
+        returns (uint256)
+    {
+        for (uint256 i = 0; i < positions.length; i++) {
+            if (positions[i].balanceAsset.asset == asset && positions[i].positionInstanceId == bytes32(userNonce)) {
+                return positions[i].amount;
+            }
+        }
+        revert("leg missing");
+    }
+
+    /// @notice With rsETH's oracle price dropped 10% at the pinned block, every one of HOLDER's PENDING requests (all
+    ///         three sit at or past their asset's lock cursor here) reports the live re-conversion Kelp would pay at
+    ///         unlock — strictly below its request-time `expectedAssetAmount` — on both the positions path and the
+    ///         per-asset balance getter.
+    function test_rsETHPriceDrop_capsPendingRequestsAtLiveValue() public {
+        ILRTWithdrawalManager manager = ILRTWithdrawalManager(WITHDRAWAL_MANAGER);
+        uint256 stethCursor = manager.nextLockedNonce(MAINNET_STETH);
+        uint256 nethCursor = manager.nextLockedNonce(NATIVE_ETH);
+        (IKelpLRTOracle lrtOracle, uint256 mockedPrice) = _dropRsETHPrice();
+
+        (uint256 stored0, uint256 live0, uint256 nonce0) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 0);
+        (uint256 stored1, uint256 live1, uint256 nonce1) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 1);
+        (uint256 storedE, uint256 liveE, uint256 nonceE) = _request(lrtOracle, mockedPrice, NATIVE_ETH, 0);
+        assertGe(nonce0, stethCursor, "precondition: stETH request 7177 is pending");
+        assertGe(nonce1, stethCursor, "precondition: stETH request 7203 is pending");
+        assertGe(nonceE, nethCursor, "precondition: native-ETH request 5937 is pending");
+        assertLt(live0, stored0, "the drop pushes the live value below the request-time amount");
+        assertLt(live1, stored1);
+        assertLt(liveE, storedE);
+
+        INAVCalculator.PositionBalance[] memory positions = oracle.getAdapterPositions(HOLDER, address(0));
+        assertEq(positions.length, 3);
+        assertEq(_legAmount(positions, MAINNET_STETH, nonce0), live0, "stETH 7177 leg = live cap");
+        assertEq(_legAmount(positions, MAINNET_STETH, nonce1), live1, "stETH 7203 leg = live cap");
+        assertEq(_legAmount(positions, NATIVE_ETH, nonceE), liveE, "native-ETH 5937 leg = live cap");
+
+        (uint256 steth,) = oracle.getAdapterBalanceForAsset(HOLDER, MAINNET_STETH);
+        assertEq(steth, live0 + live1, "stETH balance = sum of the live caps");
+        assertLt(steth, STETH_EXPECTED);
+        (uint256 neth,) = oracle.getAdapterBalanceForAsset(HOLDER, NATIVE_ETH);
+        assertEq(neth, liveE, "native-ETH balance = live cap");
+    }
+
+    /// @notice A request the lock cursor has passed holds the exact payout Kelp rewrote at unlock, so the same price
+    ///         drop leaves it at its stored amount while its pending sibling is capped. HOLDER has no unlocked request at
+    ///         the pin, so the cursor is mocked one past request 7177 (the manager and oracle are otherwise real).
+    function test_rsETHPriceDrop_unlockedRequestKeepsStoredAmount() public {
+        (IKelpLRTOracle lrtOracle, uint256 mockedPrice) = _dropRsETHPrice();
+        (uint256 stored0, uint256 live0, uint256 nonce0) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 0);
+        (uint256 stored1, uint256 live1, uint256 nonce1) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 1);
+        vm.mockCall(
+            WITHDRAWAL_MANAGER,
+            abi.encodeCall(ILRTWithdrawalManager.nextLockedNonce, (MAINNET_STETH)),
+            abi.encode(nonce0 + 1)
+        );
+        assertGe(nonce1, nonce0 + 1, "request 7203 is still pending");
+        assertLt(live0, stored0, "a cap on the unlocked request would be visible");
+
+        INAVCalculator.PositionBalance[] memory positions = oracle.getAdapterPositions(HOLDER, MAINNET_STETH);
+        assertEq(positions.length, 2);
+        assertEq(_legAmount(positions, MAINNET_STETH, nonce0), stored0, "unlocked leg keeps its stored amount");
+        assertEq(_legAmount(positions, MAINNET_STETH, nonce1), live1, "pending leg = live cap");
+        assertLt(live1, stored1);
+
+        (uint256 steth,) = oracle.getAdapterBalanceForAsset(HOLDER, MAINNET_STETH);
+        assertEq(steth, stored0 + live1);
     }
 }

@@ -275,7 +275,7 @@ contract AssistedCoordCacheGasExhaustionTest is Test {
 }
 
 /// @notice Runs `getAccountPositions` on the real NAVCalculator under a fixed gas budget and reports how it ended.
-contract NavBandHarness {
+contract NAVBandHarness {
     INAVCalculator private immutable NAV;
 
     constructor(address nav_) {
@@ -308,9 +308,9 @@ contract NavBandHarness {
 ///      Real NAVCalculator rather than a re-implementation of its guard, so the test follows the guard if it
 ///      moves. The burning coordinate is cached FIRST: the band shrinks as the loop's prologue grows, so the
 ///      first iteration is where it is widest.
-contract AssistedCoordCacheNavBandTest is SuperTest {
+contract AssistedCoordCacheNAVBandTest is SuperTest {
     Mock_AssistedAdapter internal adapter;
-    NavBandHarness internal harness;
+    NAVBandHarness internal harness;
 
     uint256 internal constant HEALTHY = 1;
     uint256 internal constant BURN_THEN_REVERT = 5;
@@ -336,7 +336,7 @@ contract AssistedCoordCacheNavBandTest is SuperTest {
         adapter.submit(BURN_THEN_REVERT);
         adapter.submit(HEALTHY);
         vm.stopPrank();
-        harness = new NavBandHarness(address(nav));
+        harness = new NAVBandHarness(address(nav));
     }
 
     /// @notice For every burn at a fixed gas limit, the NAV read either reverts or carries the healthy leg.

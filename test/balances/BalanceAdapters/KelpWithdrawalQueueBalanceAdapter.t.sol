@@ -647,7 +647,7 @@ contract KelpWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
 ///      below its 7/8, and a burn between the two would reach the guard as a benign revert and drop every leg
 ///      from a read that succeeds with clean flags. Real NAVCalculator rather than a copy of its guard, so the
 ///      test follows the guard if it moves.
-contract KelpWithdrawalQueueNavBandTest is SuperTest {
+contract KelpWithdrawalQueueNAVBandTest is SuperTest {
     KelpWithdrawalQueueBalanceAdapter internal adapter;
     MockLRTWithdrawalManager internal manager;
 

@@ -35,6 +35,7 @@ Onchain accounting infrastructure for portfolio NAV: **balances** (per-protocol 
 | Read a NAV too large for one `eth_call` | `docs/howto/read-nav-in-slices.md` (`getAccountNavForAdapters`; the caller contract — same block, cover `getAllAdapters()` once, **union the health flags**) |
 | Add a new bridge adapter | `src/bridge/BRIDGE_ADAPTERS.md` (full design + how-to in one file) |
 | Change deployment scripts | `script/DEPLOYMENT_SUMMARY.md` and `script/deploy/README.md` |
+| Change the code of a deployed contract, or redeploy one whose fix already merged | `script/deploy/PENDING_REDEPLOYS.md` — the per-chain queue of contracts to redeploy and swap into the NAV, kept in step with `script/deploy/preflight/accepted-bytecode-drift.json` |
 | Understand why a design is the way it is | `docs/decisions/` (numbered ADRs) |
 | Get a quick local environment going | `QUICKSTART.md` |
 | Understand the whole repo at a glance | `README.md` (this file is a *deeper* index — README is the elevator pitch) |

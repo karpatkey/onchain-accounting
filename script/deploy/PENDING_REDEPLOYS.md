@@ -1,0 +1,85 @@
+# Pending redeploys
+
+Contracts whose code on `main` no longer matches the code at their recorded address, and which therefore have to be redeployed and swapped into the NAV Calculator. Adapters are immutable, so a merged fix changes nothing on chain until this happens.
+
+**This file is the human checklist.** Its machine-enforced counterpart is `script/deploy/preflight/accepted-bytecode-drift.json`: every adapter row below has an entry there, and the daily `Bytecode drift` workflow checks those entries both ways. Until the redeploy, the old address reads STALE and is accepted. After it, the deployment record names the new address, the old entry is no longer audited, and the job fails until the entry is deleted. That failure is the reminder to delete the row here too.
+
+Assistants have no drift entry. Their own code is unchanged; only their `ADAPTER` immutable is stale, and the audit masks immutables. Their pointer check (`bytecode_audit.py check_immutable_pointers`) keeps passing until the adapter swap, then fails until the new Assistant is recorded. So the assistant rows here are the only record that they must move.
+
+## Rules
+
+- A PR that changes the code of a deployed contract adds its rows here and its drift entries in the same PR, and re-pins any CREATE2 address in `test/nav/Create2FleetWideAddresses.t.sol`.
+- When a row is done (swapped on the NAV and recorded): update `script/deploy/DEPLOYED_ADDRESSES.md`, delete the drift entry, and delete the row. Delete a wave's section when it is empty.
+
+## Wave 1 — security-report fixes (issue #384)
+
+| Item | Change | Contracts whose code changed |
+|---|---|---|
+| 1A | Nested gas guards classify against the frame, not the forwarded stipend | `ERC4626RedeemLib` → MorphoVaultsMeta, SymbioticVaultsMeta, YoVaultsMeta, OriginARMsMeta, YieldBasisMarketsMeta, AaveUmbrella. `FluidVaultLib` → FluidVaultsMeta. `AssistedCoordCache` → all four assisted adapters |
+| 1B | EtherFi / StakeWise valuation reads no longer swallow their own out-of-gas | EtherFiWithdrawalQueueAssisted, StakeWiseV3ExitQueueAssisted |
+| 2 | Lido / Stader pending requests: 0 on a failed live read (was the request-time upper bound), revert on starvation | LidoWithdrawalQueue, StaderWithdrawalQueue |
+| 3 | Gearbox credit accounts: starved reads revert | GearboxV3CreditAccountsMeta — **not deployed, nothing to do** |
+| 4 | Bridge v1: CCIP / Across refuse native, CCIP `setRouter` moves the fee allowance, Across output-token routes | CcipBridgeAdapter, AcrossBridgeAdapter — **not deployed, nothing to do** (`BridgeEscrowImplementation` is unchanged) |
+
+"Registered" was read from the live NAV (`getAllAdapters`, `getMetaInstances`) on 2026-12-25. Arc (5042) was not reachable from the triage machine, so its status is the deployment record's.
+
+### Ethereum (1)
+
+| Deployments key | Kind | Live address | Registered | Deploy | Successor address |
+|---|---|---|---|---|---|
+| `balanceAdapters.MorphoVaultsMeta` | meta, 13 instances | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` | yes | CREATE2, NAV-only | `0x9E0B211cd81f0119E4faA08e345B7fc18fdAFBDc` |
+| `balanceAdapters.SymbioticVaultsMeta` | meta, 1 instance | `0x320699dE0693d71C28f5559a68635495AdA0826c` | yes | CREATE2, NAV-only | `0xF736fCE59B83B3aD2f5BD8930e88d71125017CC9` |
+| `balanceAdapters.YoVaultsMeta` | meta, 1 instance | `0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3` | yes | CREATE2, NAV-only | `0x3225007768075497497F858a6634b7533D743536` |
+| `balanceAdapters.OriginARMsMeta` | meta, 1 instance | `0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179` | yes | CREATE2, NAV-only | `0x8A1Fbc52FC6E5D0BCc828F8dfb00536A73E36220` |
+| `balanceAdapters.YieldBasisMarketsMeta` | meta, 1 instance | `0x8A301651eD393029E75eDC8383A90bF79332c2d3` | yes | CREATE2, NAV-only | `0x9255AD908b0bd1966183EdE1E9e60Be9C6293f1b` |
+| `balanceAdapters.FluidVaultsMeta` | meta, 3 instances | `0x161EB6952Ffc4319a05bd8FEBB1B90283F267005` | yes | CREATE2, `(vaultResolver, NAV)` | `0x7c7658E2F43809b9C05FA4FeF483E81B67023a41` |
+| `balanceAdapters.AaveUmbrella` | plain | `0x7299757E188000ca576c4197E1Ed1c53A04AC995` | yes | CREATE | assigned at deploy |
+| `balanceAdapters.LidoWithdrawalQueue` | plain | `0xD32d7db9c94E0A08ef354D73d618B86b8215A2cF` | yes | CREATE | assigned at deploy |
+| `balanceAdapters.StaderWithdrawalQueue` | plain | `0xCB975897AfA295C8fAEB0C33B333C77B95195094` | yes | CREATE | assigned at deploy |
+| `balanceAdapters.EtherFiWithdrawalQueueAssisted` | assisted | `0xd074FAf8D8f2909BE3E6D51c219916065c5d870A` | yes | CREATE | assigned at deploy |
+| `balanceAdapters.NexusMutualStakingPoolsAssisted` | assisted | `0x535861D4f3AE8eC84d0aEd11134fF5F992b47F8D` | yes | CREATE | assigned at deploy |
+| `balanceAdapters.StakeWiseV3ExitQueueAssisted` | assisted | `0x662F43D46b10D57C5F1970684BD0e35CD3e5DFa7` | yes | CREATE | assigned at deploy |
+| `balanceAdapters.OriginARMWithdrawalQueueAssisted` | assisted | `0x87fEECcF22B9CE436E71c3921d6124957abc119F` | yes | CREATE2, `(arm, underlying, NAV, council)` | `0xe715caDE30924b7DA7D0252358E67a2407Ad8f21` |
+
+Assistants (not registered on the NAV; they pin `ADAPTER` as an immutable, so each moves with its adapter):
+
+| Deployments key | Live address | Deploy | Successor address |
+|---|---|---|---|
+| `EtherFiWithdrawalQueueAssistant` | `0xD2EA372e6c1bA08cE3d20F4Ce69d68f13E1F92c4` | CREATE | assigned at deploy |
+| `NexusMutualStakingPoolsAssistant` | `0x35cd6EA4e28001FCA5E718De1D1c70Ac3A79E3DE` | CREATE | assigned at deploy |
+| `StakeWiseV3ExitQueueAssistant` | `0xc020E93CA7BFB23E63aDeE13b2bB97ABc78db13d` | CREATE | assigned at deploy |
+| `OriginARMWithdrawalQueueAssistant` | `0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E` | CREATE2, `(adapter)` | `0x0544DA1A7d29F186C9b9755d8Ab9d53b033615e4` |
+
+### Gnosis (100)
+
+| Deployments key | Kind | Live address | Registered | Deploy | Successor address |
+|---|---|---|---|---|---|
+| `balanceAdapters.StakeWiseV3ExitQueueAssisted` | assisted | `0x6E23b1f1447c95E50e06c0F40C64F3f7ff717Eea` | **no** | CREATE | assigned at deploy |
+| `StakeWiseV3ExitQueueAssistant` | assistant | `0xF044b3C75DA32b3D5C6e31a911E420CBC97A546a` | n/a | CREATE | assigned at deploy |
+
+**The ADR 0030 swap has not executed on Gnosis.** The NAV still reads the previous generation, `retiredAssistedAdapters.StakeWiseV3ExitQueueAssisted` = `0xE1e163663961237C0955b665188864f0fD281020`, and the recorded adapter above was never registered. Do not execute the pending swap to `0x6E23…`: if that operation is already scheduled on the NAV timelock, `cancel` it (the Council holds the canceller role; the executor role is open, so anyone could otherwise run it). Then deploy the fixed adapter and Assistant and swap `0xE1e1…` straight to the new one: `0xE1e1…` is what `removeBalanceAdapters` and `seed_assisted.py --old` take, so leave its `retiredAssistedAdapters` key untouched. The temporary drift entry for `100:0xf044b3c75da32b3d5c6e31a911e420cbc97a546a` (the ADR 0030 Assistant) is deleted together with this row.
+
+### Arbitrum (42161) and Arc (5042)
+
+| Chain | Deployments key | Kind | Live address | Registered | Deploy | Successor address |
+|---|---|---|---|---|---|---|
+| 42161 | `balanceAdapters.MorphoVaultsMeta` | meta, 2 instances | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` | yes | CREATE2, NAV-only | `0x9E0B211cd81f0119E4faA08e345B7fc18fdAFBDc` |
+| 5042 | `balanceAdapters.MorphoVaultsMeta` | meta | `0x72a012B30b240458C3f79fd20E5c2A907d77e54f` | per record | CREATE2, NAV-only | `0x9E0B211cd81f0119E4faA08e345B7fc18fdAFBDc` |
+
+No other chain records any contract this wave changed.
+
+### Procedure per chain
+
+1. **Free the record keys BEFORE deploying.** `04_DeployBalanceAdapters` skips any adapter whose `balanceAdapters.<key>` is recorded, and any Assistant whose top-level `<Name>Assistant` key is recorded, so a run over an unchanged record deploys nothing.
+   - First copy the whole record to `deployments/<chainId>.pre-swap.json`: `SwapMetaAdapter.plan()` reads the OLD meta addresses from it.
+   - Then blank only this wave's keys. Do not use `snapshot_and_clear_meta.py --apply`: it clears every enabled meta key on the chain, and `04` would then redeploy adapters this wave did not change.
+   - Move each outgoing assisted adapter and Assistant to `retiredAssistedAdapters` under a dated key (`<Key>@<swap date>`, the `retiredCustomPriceFeeds.rsETHCrossRate@2026-12-15` convention). The undated keys already hold the ADR 0030 predecessors, and on Gnosis that predecessor is still the registered adapter.
+2. **Deploy** with `04`. CREATE2 adapters must land at the successor address above; the pin test asserts it. For CREATE adapters, record the address the run prints.
+3. **Swap on the NAV in one operation by the NAV's `MANAGER`: remove, then add.** The `MANAGER` is the `TimelockController` recorded in `deployments/<chainId>.json` once the ADR 0029 handover has run on that chain. Removing first leaves an under-report window; having both registered at once double-counts.
+   - Meta adapters: `SwapMetaAdapter.plan()` pairs OLD (`.pre-swap.json`) with NEW (the record) by config key and emits `removeMetaInstances` + `removeBalanceAdapters([old])` + `addMetaBalanceAdapter(new, set)` per moved adapter, reading each set live from `getMetaInstances(old)`. Unchanged keys are skipped. Do not use `run()`: it broadcasts from the deployer EOA, which holds no NAV role after ADR 0029. The counts above must hold after the swap.
+   - Plain and assisted adapters: `removeBalanceAdapters([old])`, then `addBalanceAdapters([new])`, in the same batch.
+   - Wrap the batch with `script/deploy/preflight/timelock_wrap.py` (Council `scheduleBatch`, then `executeBatch` after the delay), planned as the timelock (`--sender <TimelockController>`).
+4. **Assisted only.** Point each owner Safe's Roles permissions at the new Assistant, then feed the new adapter's coordinate cache (`REDEPLOY_RUNBOOK.md` §2.1).
+   - `seed_assisted.py --member etherfi|nexus|stakewise --old <live> --new <successor>` covers three members. Origin ARM has no seeder, so its owners (or a keeper via `submitFor`) submit their request ids directly.
+   - The new adapter starts with an empty cache, so its positions read 0 until fed. Feed it before the swap executes; the timelock delay leaves time.
+5. **Records and checks.** Update `DEPLOYED_ADDRESSES.md`, delete this wave's drift entries and rows, verify the new contracts on the explorers, then after a clean build run `python3 script/deploy/preflight/bytecode_audit.py <chainId> --baseline script/deploy/preflight/accepted-bytecode-drift.json --require-current`. Without `--require-current` a STALE result does not fail.

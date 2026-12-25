@@ -22,7 +22,8 @@ pragma solidity ^0.8;
 ///      Being wrong the other way is cheap: a busy callee that reverts after real work gets read as exhausted
 ///      and produces a loud, retryable failure instead of a wrong number.
 ///
-///      **What this cannot see at all.** The question is only asked when the callee BUBBLES its out-of-gas. A
+///      **What this cannot see at all.** The two fan-outs only ask when the callee BUBBLES its out-of-gas
+///      (`PriceFeedLib._readFeedWords` asks after a successful feed read too). A
 ///      callee that wraps its own read in `try`/`catch` — or in a fail-open low-level staticcall — absorbs the
 ///      out-of-gas itself, carries on with the ~1/64 the EVM handed back, and RETURNS SUCCESSFULLY with a leg
 ///      missing. No classifier upstream is reached, because nothing failed from where it is standing. That

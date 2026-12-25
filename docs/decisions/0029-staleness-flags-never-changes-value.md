@@ -18,12 +18,26 @@ Concretely, in `PriceFeedLib._selectFeedCore` every registered feed of an asset 
 |---|---|---|
 | **Fresh** | not self-reported stale, and younger than its heartbeat | counted in `healthyFeedCount`; always outranks any stale feed |
 | **Usable-stale** | positive price, past its heartbeat (or a Custom feed reporting itself stale), last update younger than `MAX_STALE_PRICE_AGE` | used only when no feed is fresh; the asset is flagged stale |
-| **Unusable** | the read reverts; a non-positive or out-of-range price; an API3 answer scaling to 0; a stale rate-only Custom feed (no timestamp to age); a last update at least `MAX_STALE_PRICE_AGE` old | never used |
+| **Unusable** | the read fails (see below); a non-positive or out-of-range price; an API3 answer scaling to 0; a stale rate-only Custom feed (no timestamp to age); a last update at least `MAX_STALE_PRICE_AGE` old | never used |
 
 Ranking is unchanged within a tier: a real-timestamp feed beats a rate-only one, then the larger `effectiveTime`
 wins, and ties keep the earliest-registered feed. A fresh feed therefore wins exactly as before; the only new
 behaviour is what happens when **no** feed is fresh. `price == 0` with `stale == true` now means "no feed has a
 usable price at all", and only then does the asset contribute 0.
+
+**A failed read.** A feed that reverts, has no code, uses more than 3,000,000 gas, or answers with a short or
+out-of-range reply has failed. Extra data after the expected words is ignored. Every failure has the effect of a revert: a
+primary is unusable, a monitor is not counted, and a sequencer feed means the sequencer is down. Registration makes the same
+read and refuses a feed that fails it.
+
+**Too little gas is not a failed read.** If the caller could not give a feed 3,000,000 gas and the call used at least 7/8 of
+what it got, the read reverts `IPrices.FeedReadOutOfGas(feed)`, because pricing the asset at 0 or skipping a monitor would
+report a wrong NAV. This also applies when the call succeeded: a NAV-sourced feed catches its own starved base read and answers
+"stale, 0". The revert first spends the gas that is left, so a feed that catches it still looks starved to the outer read. The
+cost is that a caller must leave a feed about 1/7 more gas than it uses.
+
+Before 2026-12-25's change only a revert was contained; the other cases stopped every NAV read of an account
+holding the asset ([rollout](../../script/deploy/BOUNDED_FEED_READS_ROLLOUT.md)).
 
 Three further rules:
 

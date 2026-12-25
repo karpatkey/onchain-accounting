@@ -61,7 +61,7 @@ flowchart TD
     INIT --> LOOP[for each feed i<br/>in _priceOracles]
 
     LOOP --> TRY{try read feed i}
-    TRY -- revert --> SKIP[unusable: skip feed i]
+    TRY -- "failed (revert, no code,<br/>malformed reply, over 3M gas)" --> SKIP[unusable: skip feed i]
     SKIP --> NEXT
 
     TRY -- ok --> CUSTOM{priceType<br/>== Custom?}
@@ -93,6 +93,11 @@ flowchart TD
     WINNER -- no --> NONE([return price=0<br/>firstFeed.decimals<br/>stale=true])
     WINNER -- yes --> RETURN([return winner price<br/>winner decimals<br/>stale = !winner.fresh])
 ```
+
+A feed must answer `getLatestPrice()` and `governingFeedFreshness()` with at least two words and `latestRoundData()` with
+at least five, within 3,000,000 gas each (`PriceFeedLib.FEED_READ_GAS`; the most expensive live feed uses 486k). Extra data is
+ignored; anything else is a failed read, treated like a revert (ADR 0029). Registration refuses a feed whose price or round
+read fails this way. A caller that sends too little gas gets `FeedReadOutOfGas(feed)`, never a missing price or monitor.
 
 ---
 
@@ -129,7 +134,7 @@ Internal API (used by NAVCalculator):
 - `_removePriceFeed(asset, priceFeed)` — locates feed by address, calls `_removePriceFeedAt`. Reverts with `PriceFeedNotFound` if not registered.
 - `_removeAllPriceFeeds(asset)` — `delete _priceOracles[asset]`, used by `unregisterAsset` only.
 - `_priceFeedCount(asset)` — returns array length.
-- `checkPriceOracleSupport(asset, priceFeed, priceType)` — public; for Custom: ERC165 check, **plus an asset-binding check** — the feed's own `underlyingAssetSupported()` must equal `asset`, else it reverts `CustomFeedAssetMismatch(asset, feed, feedAsset)` — **plus a circularity check** on `INavSourcedPriceFeed.BASE_ASSET()` (see §5.2); for Chainlink/Redstone/API3: rejects `ICustomPriceFeed`-shaped feeds and calls `latestRoundData()` as a sanity check. The same validator backs `registerAsset`, `addOrModifyPriceFeed` and `addMonitorFeed`, so both checks are enforced everywhere a Custom feed can be attached to an asset — this view is the transaction-free way to pre-flight it.
+- `checkPriceOracleSupport(asset, priceFeed, priceType)` — public; for Custom: ERC165 check, **plus an asset-binding check** — the feed's own `underlyingAssetSupported()` must equal `asset`, else it reverts `CustomFeedAssetMismatch(asset, feed, feedAsset)` — **plus a circularity check** on `INavSourcedPriceFeed.BASE_ASSET()` (see §5.2) — **plus the NAV's own bounded reads** of `getLatestPrice()` and `latestRoundData()`; for Chainlink/Redstone/API3: rejects `ICustomPriceFeed`-shaped feeds and makes the bounded `latestRoundData()` read. A read that fails reverts `InvalidPriceOracle`, not the feed's own error. The same validator backs `registerAsset`, `addOrModifyPriceFeed` and `addMonitorFeed`, so both checks are enforced everywhere a Custom feed can be attached to an asset — this view is the transaction-free way to pre-flight it.
 
 External view API:
 

@@ -86,7 +86,7 @@ bytecode_hash = "none"
 #                      that adapter under EIP-170 (ADR 0031). Not deployed by 01_2: it must be CREATE2-deployed at this
 #                      address (salt "DeriveRecordReader", 1) before the adapter.
 libraries = [
-  "src/prices/PriceFeedLib.sol:PriceFeedLib:0xaBCC2526a6ebCFE637EB2B660410adff60eCFB73",
+  "src/prices/PriceFeedLib.sol:PriceFeedLib:0x64a304aD72Cac17CC79AC54a11a8692f5D238f43",
   "src/nav/NAVRegistryLib.sol:NAVRegistryLib:0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D",
   "src/balances/AttestedBalanceAdapters/derive/DeriveRecordReader.sol:DeriveRecordReader:0xB4d11C79592B9a704b25e0E5c493e9850d65695C",
 ]

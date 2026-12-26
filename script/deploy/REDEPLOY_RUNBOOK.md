@@ -1909,7 +1909,7 @@ PR #141; do not let it slip again.
 
 ```bash
 python3 script/deploy/preflight/bytecode_audit.py 1 100
-# every entry must be CURRENT; no CURRENT_CODE_STALE_POINTER, no ORPHAN
+# every entry must be CURRENT; no CURRENT_CODE_STALE_POINTER, no CURRENT_CODE_ORPHAN_POINTER
 ```
 
 The audit resolves `ADAPTER()` on each assistant and checks **two** things — that it is in the

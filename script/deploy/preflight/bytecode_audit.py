@@ -200,30 +200,49 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
     # an arm built from the constant under test passes whatever the constant holds.
     # Both key kinds: every real entry is for a live key, and the retired path has its own exemption branch.
     for st in ("RETIRED_BUT_REGISTERED", "RETIRED_REGISTRATION_UNKNOWN", "NO_CODE", "RPC_ERROR",
-               "CURRENT_UNEXPECTED_NAME", "A_VERDICT_ADDED_LATER"):
+               "CURRENT_UNEXPECTED_NAME", "CURRENT_CODE_STALE_POINTER", "A_VERDICT_ADDED_LATER"):
         for key in ("retiredCustomPriceFeeds.OETH", "K"):
             bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, key))], {"1:0xaaaa": {"reason": "r"}})
             check(f"a baseline entry does not excuse {st} at {key}", len(unacc) == 1 and hits == [])
-    bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "CURRENT_CODE_STALE_POINTER", "K"))], {"1:0xaaaa": {"reason": "r"}})
-    check("a baseline entry excuses CURRENT_CODE_STALE_POINTER", (bl_ok, unacc) == ([], []) and len(hits) == 1)
-    # The audit hands `evaluate_drift` the status AFTER `check_immutable_pointers`, so run that too: an Assistant whose
-    # ADAPTER pointer is unrecorded, offline (no NAV proxy in the stub record, so no registration call).
-    saved = c.deployment, c.rpc_batch
-    c.deployment = lambda _cid: {"NAVCalculatorProxy": "", "balanceAdapters": {}}
-    c.rpc_batch = lambda _url, calls: ["0x" + "0" * 24 + "1" * 40 for _ in calls]
+    bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "CURRENT_CODE_ORPHAN_POINTER", "K"))], {"1:0xaaaa": {"reason": "r"}})
+    check("a baseline entry excuses CURRENT_CODE_ORPHAN_POINTER", (bl_ok, unacc) == ([], []) and len(hits) == 1)
+    # The audit hands `evaluate_drift` the status AFTER `check_immutable_pointers`, so run that too, offline: an
+    # Assistant whose ADAPTER() is P, against a record that does or does not hold P and a registration read that
+    # answers false or fails.
+    P, NO = "0x" + "1" * 40, "0x" + "0" * 64
+    saved = c.deployment, c.rpc_batch, c.eth_call
+
+    def _reply(r):
+        def call(*_args):
+            if isinstance(r, Exception):
+                raise r
+            return r
+        return call
+
+    c.rpc_batch = lambda _url, calls: ["0x" + "0" * 24 + P[2:] for _ in calls]
     try:
-        for st, want in (("CURRENT", "CURRENT_CODE_STALE_POINTER"),
-                         ("CURRENT_UNEXPECTED_NAME", "CURRENT_UNEXPECTED_NAME")):
+        for recorded, reg, st, pc, want in (
+                (False, NO, "CURRENT", "STALE_ADAPTER", "CURRENT_CODE_STALE_POINTER"),
+                (True, NO, "CURRENT", "ORPHAN", "CURRENT_CODE_ORPHAN_POINTER"),
+                (True, RuntimeError("rpc"), "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
+                (True, NO, "CURRENT_UNEXPECTED_NAME", "ORPHAN", "CURRENT_UNEXPECTED_NAME")):
+            c.deployment = lambda _cid, r=recorded: {"NAVCalculatorProxy": "0x" + "2" * 40,
+                                                     "balanceAdapters": {"X": P} if r else {}}
+            c.eth_call = _reply(reg)
             res = _res(1, (A, st, "EtherFiWithdrawalQueueAssistant"))
             check_immutable_pointers(1, "stub", res)
             e = res["entries"][0]
-            check(f"a stale pointer turns {st} into {want}",
-                  e["status"] == want and e["pointerCheck"].startswith("STALE_ADAPTER"))
-        bl_ok, unacc, hits = evaluate_drift([res], {"1:0xaaaa": {"reason": "r"}})
-        check("a baseline entry does not excuse an unexpected name behind a stale pointer",
-              len(unacc) == 1 and hits == [])
+            check(f"{st} behind a {pc} pointer reads {want}",
+                  e["status"] == want and e["pointerCheck"].startswith(pc))
+            # Only the ORPHAN window is excusable: an entry written for it must not hide the other pointer verdicts
+            # or a wrong contract under the key.
+            bl_ok, unacc, hits = evaluate_drift([res], {"1:0xaaaa": {"reason": "r"}})
+            if want == "CURRENT_CODE_ORPHAN_POINTER":
+                check(f"a baseline entry excuses {st} behind an ORPHAN pointer", unacc == [] and len(hits) == 1)
+            else:
+                check(f"a baseline entry does not excuse {st} behind a {pc} pointer", len(unacc) == 1 and hits == [])
     finally:
-        c.deployment, c.rpc_batch = saved
+        c.deployment, c.rpc_batch, c.eth_call = saved
     # Once the swap has executed the retired address is exempt, so an entry left behind for it fails as redundant.
     bl_ok, unacc, hits = evaluate_drift(
         [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
@@ -495,9 +514,12 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
         # an `N/A` exemption to THIS condition, which was dead code: the comment claimed the exemption
         # would otherwise be inert, but the `continue` already skipped this line entirely.
         # Only plain CURRENT: escalating CURRENT_UNEXPECTED_NAME would overwrite a name verdict that fails everywhere
-        # with one `BASELINE_ACCEPTS` excuses. `pointerCheck` still records the pointer verdict.
+        # with one `BASELINE_ACCEPTS` excuses. `pointerCheck` still records the pointer verdict. ORPHAN keeps a status
+        # of its own because it is the one pointer state a baseline entry may declare (a successor Assistant recorded
+        # before its adapter's swap executes); STALE_NAV, STALE_ADAPTER and UNKNOWN share one no entry excuses.
         if e["pointerCheck"] != "OK" and e["status"] == "CURRENT":
-            e["status"] = "CURRENT_CODE_STALE_POINTER"
+            e["status"] = ("CURRENT_CODE_ORPHAN_POINTER" if e["pointerCheck"].startswith("ORPHAN")
+                           else "CURRENT_CODE_STALE_POINTER")
 
 
 def _feed_addresses(ret_hex: str) -> set[str]:
@@ -601,12 +623,14 @@ def audit_chain(chain_id: int, index: Index) -> dict:
 # Deployment-record section holding retired custom feeds (see `retire_custom_feeds.py`); its STALE verdicts are
 # expected and never fail the gate.
 RETIRED_SECTION = "retiredCustomPriceFeeds"
-# The only verdicts a baseline entry can accept: code one generation behind (STALE), and an assisted adapter's
-# Assistant whose own code is current but whose `ADAPTER` pointer is stale (CURRENT_CODE_STALE_POINTER). An allow-list,
-# so every other verdict fails even at a baselined address: NO_CODE, an RPC error, an unexpected contract name, and
-# `check_retired_registration`'s RETIRED_* verdicts, which an entry written while the feed was live would otherwise
-# accept, hiding a swap that never executed. A verdict added later fails until someone decides it belongs here.
-BASELINE_ACCEPTS = ("STALE", "CURRENT_CODE_STALE_POINTER")
+# The only verdicts a baseline entry can accept: code one generation behind (STALE), and an Assistant whose own code is
+# current but whose recorded adapter is not registered on the NAV yet (CURRENT_CODE_ORPHAN_POINTER: a successor recorded
+# before its swap executes). An allow-list, so every other verdict fails even at a baselined address: NO_CODE, an RPC
+# error, an unexpected contract name, a pointer at the old NAV or an unrecorded adapter or one whose registration could
+# not be read (CURRENT_CODE_STALE_POINTER), and `check_retired_registration`'s RETIRED_* verdicts, which an entry
+# written while the feed was live would otherwise accept, hiding a swap that never executed. A verdict added later
+# fails until someone decides it belongs here.
+BASELINE_ACCEPTS = ("STALE", "CURRENT_CODE_ORPHAN_POINTER")
 
 
 def _retired_exempt(key: str, status: str) -> bool:

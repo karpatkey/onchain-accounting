@@ -455,7 +455,8 @@ contract DeployBalanceAdapters is BaseDeployScript {
         if (bytes(navCalculatorStr).length > 0 && vm.parseAddress(navCalculatorStr) != address(0)) {
             navCalculator = vm.parseAddress(navCalculatorStr);
         } else {
-            navCalculator = readDeployedAddress("NAVCalculatorProxy");
+            // A recorded-but-blank proxy reverts rather than skipping every adapter that needs the NAV (see 07).
+            navCalculator = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "NAVCalculatorProxy");
         }
 
         if (navCalculator == address(0)) {

@@ -27,8 +27,10 @@ contract Configure is BaseDeployScript {
 
         console2.log("\n=== Post-Deployment Configuration (EOA broadcast) ===");
 
-        address navProxy = readDeployedAddress("NAVCalculatorProxy");
-        address bridgeProxy = readDeployedAddress("BridgeEscrowProxy");
+        // A recorded-but-blank proxy is a redeploy that was not persisted; reading it as "not deployed" would skip
+        // the whole configuration and exit 0, so it reverts (as in 07).
+        address navProxy = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "NAVCalculatorProxy");
+        address bridgeProxy = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "BridgeEscrowProxy");
 
         if (navProxy == address(0)) {
             console2.log("WARNING: NAVCalculator not deployed, skipping NAV configuration");

@@ -397,9 +397,11 @@ contract DeploymentTest is TestEnvConfigurator {
         assertEq(deployed.code.length > 0, true, "Contract not deployed");
     }
 
-    /// @notice Every network the fork tests use forks the chain its name says. `getAlchemyUrl` returns the
-    ///         `foundry.toml` `[rpc_endpoints]` alias, so this is what checks each hand-written endpoint.
+    /// @notice Every network the fork tests use forks the chain its name says. Without `*_URL` overrides (as in CI)
+    ///         `getAlchemyUrl` returns the `foundry.toml` `[rpc_endpoints]` alias, so this checks each hand-written
+    ///         endpoint. Skipped without `ALCHEMY_API_KEY`: overrides alone do not cover every network.
     function test_GetAlchemyUrlForksTheNamedChain() public {
+        vm.skip(!_hasAlchemyKey());
         string[7] memory networks = [
             "eth-mainnet",
             "arb-mainnet",
@@ -417,8 +419,9 @@ contract DeploymentTest is TestEnvConfigurator {
     }
 
     /// @notice A network with no `[rpc_endpoints]` alias reverts instead of forking from a raw URL with forge's
-    ///         default retries. `RpcUrlNotSet` (no `ALCHEMY_API_KEY`) would be a different revert, so it fails here.
+    ///         default retries. Skipped without `ALCHEMY_API_KEY`, where every network reverts `RpcUrlNotSet`.
     function test_GetAlchemyUrlRevertsWithoutAlias() public {
+        vm.skip(!_hasAlchemyKey());
         try this.alchemyUrl("unaliased-mainnet") returns (string memory) {
             fail();
         } catch (bytes memory reason) {
@@ -428,6 +431,10 @@ contract DeploymentTest is TestEnvConfigurator {
 
     function alchemyUrl(string calldata network) external view returns (string memory) {
         return getAlchemyUrl(network);
+    }
+
+    function _hasAlchemyKey() private view returns (bool) {
+        return bytes(vm.envOr("ALCHEMY_API_KEY", string(""))).length != 0;
     }
 }
 

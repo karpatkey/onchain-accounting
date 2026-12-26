@@ -198,11 +198,12 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
     # ...and a baseline entry cannot excuse it: the entry was written while the feed was live, and accepting the
     # retired-but-registered verdict would hide a swap that never executed. Literal statuses, not BASELINE_ACCEPTS:
     # an arm built from the constant under test passes whatever the constant holds.
+    # Both key kinds: every real entry is for a live key, and the retired path has its own exemption branch.
     for st in ("RETIRED_BUT_REGISTERED", "RETIRED_REGISTRATION_UNKNOWN", "NO_CODE", "RPC_ERROR",
                "CURRENT_UNEXPECTED_NAME", "A_VERDICT_ADDED_LATER"):
-        bl_ok, unacc, hits = evaluate_drift(
-            [_res(1, (A, st, "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
-        check(f"a baseline entry does not excuse {st}", len(unacc) == 1 and hits == [])
+        for key in ("retiredCustomPriceFeeds.OETH", "K"):
+            bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, key))], {"1:0xaaaa": {"reason": "r"}})
+            check(f"a baseline entry does not excuse {st} at {key}", len(unacc) == 1 and hits == [])
     for st in ("STALE", "CURRENT_CODE_STALE_POINTER"):
         bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, "K"))], {"1:0xaaaa": {"reason": "r"}})
         check(f"a baseline entry excuses {st}", (bl_ok, unacc) == ([], []) and len(hits) == 1)

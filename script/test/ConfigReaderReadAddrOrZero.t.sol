@@ -12,6 +12,10 @@ contract ConfigReaderHarness {
     function readAddrOrZero(string memory json, string memory ptr) external view returns (address) {
         return ConfigReader.readAddrOrZero(VM, json, ptr);
     }
+
+    function readAddrOrZeroIfMissing(string memory json, string memory ptr) external view returns (address) {
+        return ConfigReader.readAddrOrZeroIfMissing(VM, json, ptr);
+    }
 }
 
 /// @notice Every deploy and manage script reads record addresses through `ConfigReader.readAddrOrZero`, and
@@ -60,5 +64,21 @@ contract ConfigReaderReadAddrOrZeroTest is Test {
         string memory bad = '{"balanceAdapters":{"Typo":"0x123"}}';
         vm.expectRevert();
         h.readAddrOrZero(bad, ".balanceAdapters.Typo");
+    }
+
+    /// @dev `07` reads the proxies this way: a recorded key that reads as zero is a redeploy that was not persisted,
+    ///      and skipping its handoff would leave the deployer EOA admin while the script reports it stripped.
+    function test_ifMissing_recordedBlankReverts() public {
+        string[3] memory keys = ["Blanked", "Placeholder", "Zero"];
+        for (uint256 i; i < keys.length; ++i) {
+            string memory path = string.concat(".balanceAdapters.", keys[i]);
+            vm.expectRevert(abi.encodeWithSelector(ConfigReader.RecordedAddressBlank.selector, path));
+            h.readAddrOrZeroIfMissing(RECORD, path);
+        }
+    }
+
+    function test_ifMissing_absentIsZeroAndAddressDecodes() public view {
+        assertEq(h.readAddrOrZeroIfMissing(RECORD, ".balanceAdapters.Absent"), address(0));
+        assertEq(h.readAddrOrZeroIfMissing(RECORD, ".balanceAdapters.Live"), address(0xaA));
     }
 }

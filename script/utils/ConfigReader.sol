@@ -29,6 +29,8 @@ import {IPrices} from "../../src/prices/IPrices.sol";
 library ConfigReader {
     using stdJson for string;
 
+    error RecordedAddressBlank(string jsonPath);
+
     struct ChainConfig {
         uint256 chainId;
         string name;
@@ -181,6 +183,17 @@ library ConfigReader {
         return readAddrOrZero(vm, json, jsonPath);
     }
 
+    /// @notice `readDeployedAddress`, but zero only when the record lacks the key: a recorded key that reads as zero
+    ///         (blank or placeholder) reverts. For a caller that skips a contract read as zero.
+    function readDeployedAddressOrZeroIfMissing(Vm vm, uint256 chainId, string memory contractName)
+        internal
+        view
+        returns (address)
+    {
+        string memory json = _readOrEmpty(vm, _deploymentsPath(vm, chainId));
+        return readAddrOrZeroIfMissing(vm, json, string(abi.encodePacked(".", contractName)));
+    }
+
     /// @notice Writes a top-level deployed contract address to the deployments file.
     function writeDeployedAddress(Vm vm, uint256 chainId, string memory contractName, address contractAddress)
         internal
@@ -223,6 +236,16 @@ library ConfigReader {
         string memory addrStr = json.readString(jsonPath);
         if (bytes(addrStr).length == 0 || _isPlaceholder(addrStr)) return address(0);
         return vm.parseAddress(addrStr);
+    }
+
+    /// @notice `readAddrOrZero`, except a key that is present but reads as zero (blank or placeholder) reverts.
+    function readAddrOrZeroIfMissing(Vm vm, string memory json, string memory jsonPath)
+        internal
+        view
+        returns (address addr)
+    {
+        addr = readAddrOrZero(vm, json, jsonPath);
+        if (addr == address(0) && vm.keyExists(json, jsonPath)) revert RecordedAddressBlank(jsonPath);
     }
 
     // -------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 {
   "$comment": "ACCEPTED bytecode drift: deployed addresses whose on-chain runtime code (immutables masked) is NOT reproduced by a clean build of this tree. Every entry needs a reason, because an exemption without one is not a decision. Enforced BOTH ways by bytecode_audit.py --baseline: an un-listed STALE address fails, AND a listed address that has become CURRENT fails so the file cannot rot into a rubber stamp. Delete an entry the moment its address is redeployed - do not leave it 'just in case', because it would then silently accept a FUTURE drift at that address. TWO KINDS OF ENTRY ARE LISTED, and the difference matters more than the count. The 23 BridgeEscrowImplementation rows are OUT OF SCOPE by decision (2026-08-27) - accepted, not pursued, and undiagnosed. Every other row is IN SCOPE: a real open item with a known cause and a known fix (redeploy), and each such redeploy is listed in script/deploy/PENDING_REDEPLOYS.md. Do not let the bridge rows make the others look routine - check every entry's 'scope' field before appending to this file.",
-  "$howToAdd": "Run `forge clean && forge build` then `python3 script/deploy/preflight/bytecode_audit.py <chainId>`. Anything reported [STALE] is either something to redeploy or something to declare here. Prefer redeploying.",
+  "$howToAdd": "Run `forge clean && forge build` then `python3 script/deploy/preflight/bytecode_audit.py <chainId>`. Anything reported [STALE] is either something to redeploy or something to declare here. Prefer redeploying. An entry accepts only the status it declares in `status` (default STALE); the only other declarable one is CURRENT_CODE_ORPHAN_POINTER, for a successor Assistant recorded before its swap executes.",
   "accepted": {
     "1:0xe2237d9776041514b1ac66856407ed344b480de0": {
       "key": "BridgeEscrowImplementation",
@@ -165,6 +165,7 @@
     },
     "100:0xf044b3c75da32b3d5c6e31a911e420cbc97a546a": {
       "key": "StakeWiseV3ExitQueueAssistant",
+      "status": "CURRENT_CODE_ORPHAN_POINTER",
       "reason": "IN SCOPE, TEMPORARY (ADR 0030, deployed 2026-11-04): this NEW Assistant's code is current, but it points at the new assisted adapter, which is registered on the NAV only when the ADR 0030 swap (one timelocked Council operation: remove old + add new) executes - so the audit reads ORPHAN -> CURRENT_CODE_ORPHAN_POINTER until then. Expected, not a defect. DELETE this entry right after the swap executes: the audit then reads CURRENT and the two-way baseline check fails until it is removed. SUPERSEDED PLAN (issue #384, 2026-12-25): the adapter this Assistant points at is itself one generation behind main and will not be swapped in; Gnosis swaps the registered predecessor straight to the issue #384 successor instead (script/deploy/PENDING_REDEPLOYS.md, Wave 1, Gnosis).",
       "recorded": "2026-11-04",
       "action": "Delete together with the Gnosis rows of script/deploy/PENDING_REDEPLOYS.md Wave 1, when the successor adapter and Assistant are recorded - NOT on the (superseded) ADR 0030 swap.",

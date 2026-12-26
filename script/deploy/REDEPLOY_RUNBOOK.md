@@ -749,8 +749,9 @@ endpoints do not answer** — including **polygon (137), a configured chain**.
 **That is endpoint availability, not Foundry reachability, and conflating the two is a trap.**
 `ConfigReader` assigns the resolved URL to `chainConfig.rpc` (`ConfigReader.sol:163`) and
 `BaseDeployScript.setUp` loads it (`BaseDeployScript.sol:28`) — but **nothing reads it after that**.
-There is no production read of `chainConfig.rpc` anywhere under `script/`, and `foundry.toml` declares
-neither `[rpc_endpoints]` nor `eth_rpc_url`, so Foundry never sees these URLs at all. The practical
+There is no production read of `chainConfig.rpc` anywhere under `script/`, and `foundry.toml` sets no
+`eth_rpc_url`, so Foundry never sees these URLs at all. (Its `[rpc_endpoints]` table holds Alchemy aliases
+for the fork tests; an alias applies only where it is named, e.g. `--rpc-url eth-mainnet`.) The practical
 consequence is **stronger** than "19 chains are unreachable": a broadcast needs an explicit
 `--rpc-url` on **every** chain, including the five where Alchemy does answer. A resolvable `rpc`
 field is not a substitute on any of them.

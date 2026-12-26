@@ -3,7 +3,7 @@ pragma solidity ^0.8;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ConfigReader} from "../../script/utils/ConfigReader.sol";
+import {ConfigReader} from "../utils/ConfigReader.sol";
 
 /// @dev External wrapper so a revert inside the library surfaces as a call `expectRevert` can catch.
 contract ConfigReaderHarness {
@@ -17,15 +17,15 @@ contract ConfigReaderHarness {
 /// @notice Every deploy and manage script reads record addresses through `ConfigReader.readAddrOrZero`, and
 ///         `SwapMetaAdapter.plan()` reads both the record and its `.pre-swap.json` copy through it. The mainnet and
 ///         Arbitrum records blank a disabled adapter as `""`; a reader that reverts on a blank makes those scripts
-///         revert before doing anything. JSON `null` and placeholders must read as absent too, so a hand-edited or
-///         future record cannot make them revert either.
+///         revert before doing anything. Anything else that is not an address must revert: scripts act on a zero
+///         (deploy again, skip a step), so reading a corrupt entry as absent would fail open.
 contract ConfigReaderReadAddrOrZeroTest is Test {
     ConfigReaderHarness internal h;
 
     // `Blanked` is the shape the real records hold (`1.json` / `42161.json` carry `RenzoRestakedEthWalletMeta: ""`).
-    // `Disabled` (JSON null) and `Placeholder` (`YOUR_` prefix) guard hand-edited or future records.
+    // `Placeholder` (`YOUR_` prefix) is the template shape; `Null` is a hand edit no record writer produces.
     string internal constant RECORD = '{"balanceAdapters":{"Live":"0x00000000000000000000000000000000000000aA",'
-        '"Blanked":"","Disabled":null,"Placeholder":"YOUR_ADAPTER_ADDRESS",'
+        '"Blanked":"","Null":null,"Placeholder":"YOUR_ADAPTER_ADDRESS",'
         '"Zero":"0x0000000000000000000000000000000000000000"}}';
 
     function setUp() public {
@@ -40,8 +40,10 @@ contract ConfigReaderReadAddrOrZeroTest is Test {
         assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Blanked"), address(0));
     }
 
-    function test_jsonNull_isZero() public view {
-        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Disabled"), address(0));
+    /// @dev `07` would skip the admin handoff of a proxy read as absent and still report success.
+    function test_jsonNull_reverts() public {
+        vm.expectRevert();
+        h.readAddrOrZero(RECORD, ".balanceAdapters.Null");
     }
 
     function test_placeholder_isZero() public view {

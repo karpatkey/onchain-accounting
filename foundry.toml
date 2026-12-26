@@ -191,7 +191,8 @@ memory_limit = 68719476736
 
 
 # Fork tests create their forks by these aliases (`TestEnvConfigurator.getAlchemyUrl` returns the alias when no
-# chain-specific *_URL override is set). A fork created from a raw URL gets forge's default 8 retries at 800 ms, and
+# chain-specific *_URL override is set, and reverts for a network missing here; `test_GetAlchemyUrlForksTheNamedChain`
+# checks each one forks its chain). A fork created from a raw URL gets forge's default 8 retries at 800 ms, and
 # `--fork-retries` never reaches cheatcode forks (foundry-rs/foundry#18071); only an alias carries its entry's
 # `retries` / `retry_backoff`. CI's Alchemy key refuses bursts with HTTP 429, which failed one or two random fork
 # tests per run before this. RPC settings only: they cannot move bytecode or the library pins.

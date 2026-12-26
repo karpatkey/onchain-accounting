@@ -214,15 +214,14 @@ library ConfigReader {
         vm.writeJson(vm.toString(deployedAddress), _deploymentsPath(vm, chainId), jsonPath);
     }
 
-    /// @notice Reads an address at `jsonPath`, or zero when the key is missing, blank (`""`), JSON `null` or a
-    ///         placeholder. Records blank disabled entries this way (e.g. `RenzoRestakedEthWalletMeta: ""`), and a
-    ///         malformed non-blank value still reverts rather than reading as absent.
+    /// @notice Reads an address at `jsonPath`, or zero when the key is missing, blank (`""`) or a placeholder.
+    ///         Records blank disabled entries this way (e.g. `RenzoRestakedEthWalletMeta: ""`). Any other value that
+    ///         is not an address reverts, JSON `null` included: no record writer emits `null`, and reading it as
+    ///         absent would let `04` deploy a duplicate or `07` skip an admin handoff on a hand-edited record.
     function readAddrOrZero(Vm vm, string memory json, string memory jsonPath) internal view returns (address) {
         if (!vm.keyExists(json, jsonPath)) return address(0);
-        string memory addrStr = json.readString(jsonPath); // JSON null reads as the string "null"
-        if (bytes(addrStr).length == 0 || keccak256(bytes(addrStr)) == keccak256("null") || _isPlaceholder(addrStr)) {
-            return address(0);
-        }
+        string memory addrStr = json.readString(jsonPath);
+        if (bytes(addrStr).length == 0 || _isPlaceholder(addrStr)) return address(0);
         return vm.parseAddress(addrStr);
     }
 

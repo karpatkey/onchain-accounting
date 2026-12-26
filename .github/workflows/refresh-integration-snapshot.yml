@@ -47,6 +47,8 @@ jobs:
   refresh:
     name: Refresh
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Bounds an RPC outage: each failing fork retries ~30 s (foundry.toml `[rpc_endpoints]`). Healthy runs take ~20 min.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

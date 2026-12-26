@@ -196,11 +196,16 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
     bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "RETIRED_BUT_REGISTERED", "retiredCustomPriceFeeds.OETH"))], {})
     check("a retired feed still registered on the live NAV fails", len(unacc) == 1)
     # ...and a baseline entry cannot excuse it: the entry was written while the feed was live, and accepting the
-    # retired-but-registered verdict would hide a swap that never executed.
-    for st in NEVER_BASELINED:
+    # retired-but-registered verdict would hide a swap that never executed. Literal statuses, not BASELINE_ACCEPTS:
+    # an arm built from the constant under test passes whatever the constant holds.
+    for st in ("RETIRED_BUT_REGISTERED", "RETIRED_REGISTRATION_UNKNOWN", "NO_CODE", "RPC_ERROR",
+               "CURRENT_UNEXPECTED_NAME", "A_VERDICT_ADDED_LATER"):
         bl_ok, unacc, hits = evaluate_drift(
             [_res(1, (A, st, "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
         check(f"a baseline entry does not excuse {st}", len(unacc) == 1 and hits == [])
+    for st in ("STALE", "CURRENT_CODE_STALE_POINTER"):
+        bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, "K"))], {"1:0xaaaa": {"reason": "r"}})
+        check(f"a baseline entry excuses {st}", (bl_ok, unacc) == ([], []) and len(hits) == 1)
     # Once the swap has executed the retired address is exempt, so an entry left behind for it fails as redundant.
     bl_ok, unacc, hits = evaluate_drift(
         [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
@@ -507,7 +512,7 @@ def check_retired_registration(chain_id: int, url: str, res: dict) -> None:
     """
     proxy = (c.deployment(chain_id).get("NAVCalculatorProxy") or "").lower()
     for e in res["entries"]:
-        if e["status"] != "STALE" or not e["key"].startswith(f"{RETIRED_SECTION}."):
+        if not _retired_exempt(e["key"], e["status"]):
             continue
         try:
             if not c.is_address(proxy):
@@ -576,10 +581,12 @@ def audit_chain(chain_id: int, index: Index) -> dict:
 # Deployment-record section holding retired custom feeds (see `retire_custom_feeds.py`); its STALE verdicts are
 # expected and never fail the gate.
 RETIRED_SECTION = "retiredCustomPriceFeeds"
-# Verdicts of `check_retired_registration`. They say the record retired a feed the live NAV still uses (or that this
-# could not be checked), so a baseline entry must never accept them: an entry written for the address while it was
-# live would otherwise hide a swap that never executed.
-NEVER_BASELINED = ("RETIRED_BUT_REGISTERED", "RETIRED_REGISTRATION_UNKNOWN")
+# The only verdicts a baseline entry can accept: code one generation behind (STALE), and an assisted adapter's
+# Assistant whose own code is current but whose `ADAPTER` pointer is stale (CURRENT_CODE_STALE_POINTER). An allow-list,
+# so every other verdict fails even at a baselined address: NO_CODE, an RPC error, an unexpected contract name, and
+# `check_retired_registration`'s RETIRED_* verdicts, which an entry written while the feed was live would otherwise
+# accept, hiding a swap that never executed. A verdict added later fails until someone decides it belongs here.
+BASELINE_ACCEPTS = ("STALE", "CURRENT_CODE_STALE_POINTER")
 
 
 def _retired_exempt(key: str, status: str) -> bool:
@@ -644,7 +651,7 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
                 # therefore expected, reported, and never a failure. Only STALE is exempt: NO_CODE or an RPC
                 # error on a retired address still fails, because those mean the record itself is wrong.
                 accepted_hits.append(f"{ref} {e['key']} — retired feed (older generation, expected drift)")
-            elif ref in accepted and e["status"] not in NEVER_BASELINED:
+            elif ref in accepted and e["status"] in BASELINE_ACCEPTS:
                 accepted_hits.append(f"{ref} {e['key']} — {accepted[ref].get('reason', 'no reason given')}")
             else:
                 unaccepted.append(f"{ref} {e['key']} [{e['status']}]")

@@ -52,7 +52,7 @@ predicate above corrects it (ADR 0016).
 
 ## 2. Existing fork test coverage
 
-`test/balances/BalanceAdapters/fork/KelpWithdrawalQueueBalanceAdapter.fork.t.sol` already had `KelpWithdrawalQueueBalanceAdapterForkTest` covering the Slack-incident holder `0x99b9F5…` (one open **stETH** request, 160.44 stETH) @ block `25_094_940`, plus the position **vanishing after claim** @ `25_150_000`, and empty / unknown-holder / unsupported-asset / asset-filter-mismatch / interface / immutables.
+`test/balances/BalanceAdapters/fork/KelpWithdrawalQueueBalanceAdapter.fork.t.sol` already had `KelpWithdrawalQueueBalanceAdapterForkTest` covering the Slack-incident holder `0x99b9F5…` (one open **stETH** request, nonce 6895): it reads **0** @ block `25_094_940` (request pending, Kelp's oracle paused — the pause gate) and the exact **160.441554282426606450 stETH** @ `25_095_115` (request unlocked; the oracle is still paused, but an unlocked request never reads it), plus the position **vanishing after claim** @ `25_150_000`, and empty / unknown-holder / unsupported-asset / asset-filter-mismatch / interface / immutables.
 
 The unit test (`test/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.t.sol`) covers the mock-only edges: constructor reverts, single/multi-request summing, the **no-cap full summing** of a large request list, the **claimed-front skip** (deque pop), **multi-asset** balances + positions, the **registered-vs-unregistered drop**, and the asset filter.
 
@@ -121,12 +121,12 @@ See §1. One `Supplied` leg per open request, for every supported + NAV-register
 
 ## 8. Ground-truth cross-check
 
-Live reads of Kelp's own LRTWithdrawalManager (no closed-form re-derivation):
+Live reads of Kelp's own LRTWithdrawalManager (no closed-form re-derivation). Precondition for both rows: Kelp's LRTOracle is **unpaused** at the fork block (`paused() == false`, asserted by the fork test) — while it is paused every pending request reads 0.
 
 | Leg | Check |
 |---|---|
-| stETH | `userAssociatedNonces(stETH, holder) == (1, 3)`; `adapter == Σ min(expectedAssetAmount, getExpectedAssetAmount(stETH, rsETHAmount))` over `getUserWithdrawalRequest(stETH, holder, i)` for `i ∈ {0,1}` (both pending at the fork block). |
-| native ETH | `adapter == min(expectedAssetAmount, getExpectedAssetAmount(ETH, rsETHAmount))` of `getUserWithdrawalRequest(ETH, holder, 0)` (pending). |
+| stETH | Oracle unpaused; `userAssociatedNonces(stETH, holder) == (1, 3)`; `adapter == Σ min(expectedAssetAmount, getExpectedAssetAmount(stETH, rsETHAmount))` over `getUserWithdrawalRequest(stETH, holder, i)` for `i ∈ {0,1}` (both pending at the fork block). |
+| native ETH | Oracle unpaused; `adapter == min(expectedAssetAmount, getExpectedAssetAmount(ETH, rsETHAmount))` of `getUserWithdrawalRequest(ETH, holder, 0)` (pending). |
 
 At the fork block the live value is at least the request-time amount for all three requests, so each leg equals its `expectedAssetAmount`; the branch where the cap lowers a leg is pinned by the fork test that mocks a lower oracle `rsETHPrice()`.
 

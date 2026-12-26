@@ -48,8 +48,15 @@ import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 ///      live cap would overstate. Kelp may still unlock at that frozen price if an admin unpauses the manager alone
 ///      (observed on mainnet 2026-05-14/15: requests unlocked at block 25_095_115 while the oracle stayed paused until
 ///      block 25_101_232), or may push a lower price first. So while the oracle reports `paused()` — or its pause state
-///      cannot be read — every pending request reads 0 (leg omitted; under-report) until Kelp unpauses the oracle.
-///      Unlocked requests are exact and never read the oracle (see {_oracleUnpaused}).
+///      cannot be read — every pending request reads 0 (leg omitted; under-report). Unlocked requests are exact and
+///      never read the oracle (see {_oracleUnpaused}).
+///
+///      **Accepted window — unpaused but not yet repriced.** The gate keys on the `paused` flag, not on price
+///      freshness: `LRTOracle.unpause()` only clears the flag, and `rsETHPrice()` stays frozen until
+///      `updateRSETHPrice()` runs. In between, pending requests are capped at the frozen price — what Kelp would pay
+///      if it unlocked then, but above the eventual payout after a real drop (mainnet: unpaused at block 25_101_232,
+///      first update at 25_101_236). The oracle stores no update timestamp, so no view can tell a frozen price from a
+///      fresh one; the window is accepted.
 contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     //
     // Constants
@@ -182,6 +189,10 @@ contract KelpWithdrawalQueueBalanceAdapter is BalanceAdapterBase {
     ///      an address word with bits above 160, a zero address, or a non-zero `paused` word — reads as paused, so
     ///      pending requests fall to 0 (under-report). A starved read reverts {OracleReadGasExhausted}; like the cap,
     ///      every caller runs in this adapter's top-level frame.
+    ///
+    ///      Checks the pause flag only, not price freshness: right after `unpause()` and before `updateRSETHPrice()`
+    ///      the stored price is still the frozen one, and this returns true (the accepted window in the contract
+    ///      NatSpec).
     function _oracleUnpaused() private view returns (bool) {
         address config = _probeAddress(address(WITHDRAWAL_MANAGER), abi.encodeCall(ILRTWithdrawalManager.lrtConfig, ()));
         if (config == address(0)) return false;

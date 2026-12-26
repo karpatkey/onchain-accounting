@@ -5,7 +5,9 @@ import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.
 import {BalancesHarnessForFork} from "test/TestSetupHelpers.sol";
 import {
     KelpWithdrawalQueueBalanceAdapter,
-    ILRTWithdrawalManager
+    ILRTWithdrawalManager,
+    ILRTConfig,
+    ILRTOracle
 } from "src/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.sol";
 import {IBalanceAdapter} from "src/balances/IBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
@@ -13,16 +15,20 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 
-/// @notice Kelp's LRTConfig address registry — only the getter the manager uses to resolve its oracle.
-interface IKelpLRTConfigRegistry {
-    function getContract(bytes32 contractId) external view returns (address);
-}
-
-/// @notice Kelp's LRTOracle — the two prices the manager's `getExpectedAssetAmount` divides, and its pause flag.
-interface IKelpLRTOracle {
+/// @notice Kelp's LRTOracle — the adapter's pause-flag surface plus the two prices the manager's
+///         `getExpectedAssetAmount` divides.
+interface IKelpLRTOracle is ILRTOracle {
     function rsETHPrice() external view returns (uint256);
     function getAssetPrice(address asset) external view returns (uint256);
-    function paused() external view returns (bool);
+}
+
+/// @dev Kelp's own registry key for its oracle (`LRTConstants.LRT_ORACLE`).
+bytes32 constant LRT_ORACLE = keccak256("LRT_ORACLE");
+
+/// @dev Kelp's real oracle, resolved on the fork as the manager resolves it (`lrtConfig.getContract(LRT_ORACLE)`).
+function kelpOracle(address withdrawalManager) view returns (IKelpLRTOracle) {
+    address config = ILRTWithdrawalManager(withdrawalManager).lrtConfig();
+    return IKelpLRTOracle(ILRTConfig(config).getContract(LRT_ORACLE));
 }
 
 /// @title KelpWithdrawalQueueBalanceAdapterForkTest
@@ -47,7 +53,6 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest is BalanceAdapterTestBase {
     uint256 public constant UNLOCKED_BLOCK = 25_095_115; // first block with cursor past nonce 6895; oracle still paused
     uint256 public constant POST_CLAIM_BLOCK = 25_150_000; // request claimed
     uint256 public constant TEST_USER_NONCE = 6895;
-    bytes32 internal constant LRT_ORACLE = keccak256("LRT_ORACLE");
 
     address public constant TEST_USER = 0x99b9F5F24205Cb88E33b1CC72008f644Fc23768b;
     uint256 public constant TEST_USER_EXPECTED_STETH = 160_441_554_282_426_606_450;
@@ -76,19 +81,13 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest is BalanceAdapterTestBase {
 
     // ---- Real open position ----
 
-    /// @dev Kelp's real oracle, resolved as the manager resolves it.
-    function _kelpOracle() internal view returns (IKelpLRTOracle) {
-        address config = ILRTWithdrawalManager(WITHDRAWAL_MANAGER).lrtConfig();
-        return IKelpLRTOracle(IKelpLRTConfigRegistry(config).getContract(LRT_ORACLE));
-    }
-
     /// @dev Rolls to UNLOCKED_BLOCK, keeping the test-deployed adapter + Balances harness alive, and asserts the real
     ///      state there: the oracle is still paused and the cursor has passed the request.
     function _rollToUnlocked() internal {
         vm.makePersistent(address(oracle));
         vm.makePersistent(address(balances));
         vm.rollFork(UNLOCKED_BLOCK);
-        assertTrue(_kelpOracle().paused(), "real state: oracle still paused at UNLOCKED_BLOCK");
+        assertTrue(kelpOracle(WITHDRAWAL_MANAGER).paused(), "real state: oracle still paused at UNLOCKED_BLOCK");
         assertLt(
             TEST_USER_NONCE,
             ILRTWithdrawalManager(WITHDRAWAL_MANAGER).nextLockedNonce(MAINNET_STETH),
@@ -100,7 +99,7 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest is BalanceAdapterTestBase {
     ///         paused (its price frozen), so the pause gate values it 0 on every getter — under-report, never the
     ///         frozen-price figure.
     function test_realHolder_pendingWhileOraclePaused_readsZero() public view {
-        assertTrue(_kelpOracle().paused(), "real state: oracle paused at FORK_BLOCK");
+        assertTrue(kelpOracle(WITHDRAWAL_MANAGER).paused(), "real state: oracle paused at FORK_BLOCK");
         assertGe(
             TEST_USER_NONCE,
             ILRTWithdrawalManager(WITHDRAWAL_MANAGER).nextLockedNonce(MAINNET_STETH),
@@ -344,14 +343,11 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
 
     // ---- Live cap against the REAL manager: an rsETH price drop lowers pending requests ----
 
-    /// @dev Kelp's own registry key for its oracle (`LRTConstants.LRT_ORACLE`).
-    bytes32 internal constant LRT_ORACLE = keccak256("LRT_ORACLE");
-
     /// @dev Resolves Kelp's oracle on the fork exactly as the manager does (`lrtConfig.getContract(LRT_ORACLE)`) and
     ///      mocks its `rsETHPrice()` to 90% of the real value, leaving every asset price real. Returns the oracle and
     ///      the mocked price.
     function _dropRsETHPrice() internal returns (IKelpLRTOracle lrtOracle, uint256 mockedPrice) {
-        lrtOracle = _kelpOracle();
+        lrtOracle = kelpOracle(WITHDRAWAL_MANAGER);
         assertFalse(lrtOracle.paused(), "real state: oracle unpaused at the pin");
         uint256 realPrice = lrtOracle.rsETHPrice();
         mockedPrice = realPrice * 9 / 10;
@@ -359,17 +355,11 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
         assertEq(lrtOracle.rsETHPrice(), mockedPrice, "oracle price mocked");
     }
 
-    /// @dev Kelp's real oracle, resolved on the fork exactly as the manager resolves it.
-    function _kelpOracle() internal view returns (IKelpLRTOracle) {
-        address config = ILRTWithdrawalManager(WITHDRAWAL_MANAGER).lrtConfig();
-        return IKelpLRTOracle(IKelpLRTConfigRegistry(config).getContract(LRT_ORACLE));
-    }
-
     /// @dev Mocks the real oracle's `paused()` to true; everything else stays real.
     function _pauseOracle() internal {
-        IKelpLRTOracle lrtOracle = _kelpOracle();
+        IKelpLRTOracle lrtOracle = kelpOracle(WITHDRAWAL_MANAGER);
         assertFalse(lrtOracle.paused(), "real state: oracle unpaused at the pin");
-        vm.mockCall(address(lrtOracle), abi.encodeCall(IKelpLRTOracle.paused, ()), abi.encode(true));
+        vm.mockCall(address(lrtOracle), abi.encodeCall(ILRTOracle.paused, ()), abi.encode(true));
     }
 
     /// @dev Raw request read plus the live payout cap Kelp's unlock would apply at the mocked price, computed here from

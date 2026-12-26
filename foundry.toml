@@ -190,5 +190,20 @@ memory_limit = 68719476736
 # pin suites after the change.
 
 
+# Fork tests create their forks by these aliases (`TestEnvConfigurator.getAlchemyUrl` returns the alias when no
+# chain-specific *_URL override is set). A fork created from a raw URL gets forge's default 8 retries at 800 ms, and
+# `--fork-retries` never reaches cheatcode forks (foundry-rs/foundry#18071); only an alias carries its entry's
+# `retries` / `retry_backoff`. CI's Alchemy key refuses bursts with HTTP 429, which failed one or two random fork
+# tests per run before this. RPC settings only: they cannot move bytecode or the library pins.
+[rpc_endpoints]
+eth-mainnet = { endpoint = "https://eth-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+arb-mainnet = { endpoint = "https://arb-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+base-mainnet = { endpoint = "https://base-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+opt-mainnet = { endpoint = "https://opt-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+gnosis-mainnet = { endpoint = "https://gnosis-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+bnb-mainnet = { endpoint = "https://bnb-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+avax-mainnet = { endpoint = "https://avax-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+robinhood-mainnet = { endpoint = "https://robinhood-mainnet.g.alchemy.com/v2/${ALCHEMY_API_KEY}", retries = 20, retry_backoff = 1500 }
+
 [etherscan]
 sepolia = { key = "${ETHERSCAN_API_KEY}" }

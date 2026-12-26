@@ -14,9 +14,12 @@ abstract contract TestEnvConfigurator is Test {
     // Storage slot for fork creation counter (helps with cadence tracking)
     uint256 private constant FORK_COUNTER_SLOT = uint256(keccak256("TestEnvConfigurator.forkCounter"));
 
-    /// @notice Returns the RPC URL for the given network.
+    /// @notice Returns what to fork the given network from: a URL, or the network's `foundry.toml` `[rpc_endpoints]`
+    ///         alias. Both work wherever a fork cheatcode takes a URL.
     /// @dev Prefers a chain-specific env var (MAINNET_URL, ARBITRUM_URL, BASE_URL, OP_URL, GNOSIS_URL, BSC_URL,
-    ///      AVALANCHE_URL) whenever one is set, and otherwise builds the Alchemy URL from ALCHEMY_API_KEY. Reverts if
+    ///      AVALANCHE_URL) whenever one is set. Otherwise, with ALCHEMY_API_KEY set, it returns the alias when one is
+    ///      configured (it resolves to the same Alchemy URL, but a fork created by alias takes the entry's retry
+    ///      settings and one created from a URL does not — see foundry.toml), else the Alchemy URL. Reverts if
     ///      neither source is set.
     ///      CI sets ONLY ALCHEMY_API_KEY (no *_URL overrides) — note that "prefers" is by presence, not validity, so a
     ///      malformed or empty-keyed *_URL is still chosen over the Alchemy fallback and fails every call. Leave them unset
@@ -32,7 +35,11 @@ abstract contract TestEnvConfigurator is Test {
         if (bytes(apiKey).length == 0) {
             revert RpcUrlNotSet();
         }
-        return string.concat("https://", network, ".g.alchemy.com/v2/", apiKey);
+        try vm.rpcUrl(network) returns (string memory) {
+            return network;
+        } catch {
+            return string.concat("https://", network, ".g.alchemy.com/v2/", apiKey);
+        }
     }
 
     /// @notice Resolves chain-specific RPC URL from env (MAINNET_URL, ARBITRUM_URL, etc.). Returns empty if not set.

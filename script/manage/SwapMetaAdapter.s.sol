@@ -336,6 +336,18 @@ contract SwapMetaAdapter is BaseDeployScript {
         }
     }
 
+    /// @dev Records deliberately blank disabled adapters (`""`, `null`, a `YOUR_` placeholder); those read as
+    ///      address(0) so `plan()` logs and skips them instead of reverting.
+    function _addrOrZero(string memory json, string memory ptr) internal view returns (address) {
+        if (!vm.keyExistsJson(json, ptr)) return address(0);
+        string memory s = vm.parseJsonString(json, ptr); // JSON null decodes as the string "null"
+        bytes memory b = bytes(s);
+        if (b.length == 0 || keccak256(b) == keccak256("null") || (b.length >= 5 && bytes5(b) == "YOUR_")) {
+            return address(0);
+        }
+        return vm.parseAddress(s);
+    }
+
     /// @notice PR #338 Phase 2: emit ONE atomic ops-Safe MultiSend that swaps EVERY moved meta adapter old->new,
     ///         carrying each instance set across. This is the PRODUCTION path for the 24-adapter redeploy; {run}
     ///         is the per-adapter EOA fallback, which has a transient under-report window (since `_release` no
@@ -376,8 +388,8 @@ contract SwapMetaAdapter is BaseDeployScript {
 
         for (uint256 i; i < names.length; ++i) {
             string memory ptr = string.concat(".balanceAdapters.", names[i]);
-            address newA = vm.keyExistsJson(record, ptr) ? vm.parseJsonAddress(record, ptr) : address(0);
-            address old = vm.keyExistsJson(preSwap, ptr) ? vm.parseJsonAddress(preSwap, ptr) : address(0);
+            address newA = _addrOrZero(record, ptr);
+            address old = _addrOrZero(preSwap, ptr);
 
             // Skip anything this swap does not touch: absent in either file, address unchanged, or the
             // predecessor is no longer registered (already swapped, or never live). Log every skip with its

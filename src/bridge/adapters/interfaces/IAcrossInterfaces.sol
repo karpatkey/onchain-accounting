@@ -39,7 +39,9 @@ interface ISpokePool {
     /// @param depositor Address credited as the depositor on the origin chain
     /// @param recipient Address on the destination chain to receive tokens (and the V3 message callback)
     /// @param inputToken Token deposited on the origin chain
-    /// @param outputToken Token to be received on the destination chain (address(0) = canonical equivalent)
+    /// @param outputToken Token to be received on the destination chain. Must be set: since
+    ///        across-protocol/contracts#1031 the SpokePool reverts `InvalidOutputToken()` on address(0), which
+    ///        older versions read as "canonical equivalent"
     /// @param inputAmount Amount of input token deposited
     /// @param outputAmount Amount of output token to be received (input minus relayer/LP fees)
     /// @param destinationChainId Destination chain ID

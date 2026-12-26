@@ -1,5 +1,5 @@
 {
-  "$comment": "ACCEPTED bytecode drift: deployed addresses whose on-chain runtime code (immutables masked) is NOT reproduced by a clean build of this tree. Every entry needs a reason, because an exemption without one is not a decision. Enforced BOTH ways by bytecode_audit.py --baseline: an un-listed STALE address fails, AND a listed address that has become CURRENT fails so the file cannot rot into a rubber stamp. Delete an entry the moment its address is redeployed - do not leave it 'just in case', because it would then silently accept a FUTURE drift at that address. TWO DISTINCT THINGS ARE LISTED, and the difference matters more than the count. The 23 BridgeEscrowImplementation rows are OUT OF SCOPE by decision (2026-08-27) - accepted, not pursued, and undiagnosed. The single PolygonStakingMeta row is IN SCOPE: a real open item with a known cause, a known display-only impact, and a known fix (redeploy). Do not let the 23 bridge rows make the 24th look routine - check every entry's 'scope' field before appending to this file.",
+  "$comment": "ACCEPTED bytecode drift: deployed addresses whose on-chain runtime code (immutables masked) is NOT reproduced by a clean build of this tree. Every entry needs a reason, because an exemption without one is not a decision. Enforced BOTH ways by bytecode_audit.py --baseline: an un-listed STALE address fails, AND a listed address that has become CURRENT fails so the file cannot rot into a rubber stamp. Delete an entry the moment its address is redeployed - do not leave it 'just in case', because it would then silently accept a FUTURE drift at that address. TWO KINDS OF ENTRY ARE LISTED, and the difference matters more than the count. The 23 BridgeEscrowImplementation rows are OUT OF SCOPE by decision (2026-08-27) - accepted, not pursued, and undiagnosed. Every other row is IN SCOPE: a real open item with a known cause and a known fix (redeploy), and each such redeploy is listed in script/deploy/PENDING_REDEPLOYS.md. Do not let the bridge rows make the others look routine - check every entry's 'scope' field before appending to this file.",
   "$howToAdd": "Run `forge clean && forge build` then `python3 script/deploy/preflight/bytecode_audit.py <chainId>`. Anything reported [STALE] is either something to redeploy or something to declare here. Prefer redeploying.",
   "accepted": {
     "1:0xe2237d9776041514b1ac66856407ed344b480de0": {
@@ -165,10 +165,136 @@
     },
     "100:0xf044b3c75da32b3d5c6e31a911e420cbc97a546a": {
       "key": "StakeWiseV3ExitQueueAssistant",
-      "reason": "IN SCOPE, TEMPORARY (ADR 0030, deployed 2026-11-04): this NEW Assistant's code is current, but it points at the new assisted adapter, which is registered on the NAV only when the ADR 0030 swap (one timelocked Council operation: remove old + add new) executes - so the audit reads ORPHAN -> CURRENT_CODE_STALE_POINTER until then. Expected, not a defect. DELETE this entry right after the swap executes: the audit then reads CURRENT and the two-way baseline check fails until it is removed.",
+      "reason": "IN SCOPE, TEMPORARY (ADR 0030, deployed 2026-11-04): this NEW Assistant's code is current, but it points at the new assisted adapter, which is registered on the NAV only when the ADR 0030 swap (one timelocked Council operation: remove old + add new) executes - so the audit reads ORPHAN -> CURRENT_CODE_STALE_POINTER until then. Expected, not a defect. DELETE this entry right after the swap executes: the audit then reads CURRENT and the two-way baseline check fails until it is removed. SUPERSEDED PLAN (issue #384, 2026-12-25): the adapter this Assistant points at is itself one generation behind main and will not be swapped in; Gnosis swaps the registered predecessor straight to the issue #384 successor instead (script/deploy/PENDING_REDEPLOYS.md, Wave 1, Gnosis).",
       "recorded": "2026-11-04",
-      "action": "Delete this entry right after the ADR 0030 NAV swap executes.",
-      "scope": "IN SCOPE (temporary, until the ADR 0030 swap)"
+      "action": "Delete together with the Gnosis rows of script/deploy/PENDING_REDEPLOYS.md Wave 1, when the successor adapter and Assistant are recorded - NOT on the (superseded) ADR 0030 swap.",
+      "scope": "IN SCOPE (temporary, until the Gnosis Wave 1 swap)"
+    },
+    "1:0x72a012b30b240458c3f79fd20e5c2a907d77e54f": {
+      "key": "MorphoVaultsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x320699de0693d71c28f5559a68635495ada0826c": {
+      "key": "SymbioticVaultsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x64fb8b1d04b28b0389beeb76e844e2935e25f4b3": {
+      "key": "YoVaultsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0xc99cbddbd5f02ca6f678b730dd3905a04e53a179": {
+      "key": "OriginARMsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x8a301651ed393029e75edc8383a90bf79332c2d3": {
+      "key": "YieldBasisMarketsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x7299757e188000ca576c4197e1ed1c53a04ac995": {
+      "key": "AaveUmbrella",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x161eb6952ffc4319a05bd8febb1b90283f267005": {
+      "key": "FluidVaultsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (FluidVaultLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0xd32d7db9c94e0a08ef354d73d618b86b8215a2cf": {
+      "key": "LidoWithdrawalQueue",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 2 (pending-request live read)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0xcb975897afa295c8faeb0c33b333c77b95195094": {
+      "key": "StaderWithdrawalQueue",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 2 (pending-request live read)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0xd074faf8d8f2909be3e6d51c219916065c5d870a": {
+      "key": "EtherFiWithdrawalQueueAssisted",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (AssistedCoordCache) + 1B): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x535861d4f3ae8ec84d0aed11134ff5f992b47f8d": {
+      "key": "NexusMutualStakingPoolsAssisted",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (AssistedCoordCache)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x662f43d46b10d57c5f1970684bd0e35cd3e5dfa7": {
+      "key": "StakeWiseV3ExitQueueAssisted",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (AssistedCoordCache) + 1B): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x87feeccf22b9ce436e71c3921d6124957abc119f": {
+      "key": "OriginARMWithdrawalQueueAssisted",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (AssistedCoordCache)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "100:0x6e23b1f1447c95e50e06c0f40c64f3f7ff717eea": {
+      "key": "StakeWiseV3ExitQueueAssisted",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (AssistedCoordCache) + 1B): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "42161:0x72a012b30b240458c3f79fd20e5c2a907d77e54f": {
+      "key": "MorphoVaultsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "5042:0x72a012b30b240458c3f79fd20e5c2a907d77e54f": {
+      "key": "MorphoVaultsMeta",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 1A (ERC4626RedeemLib)): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0x136439b0ca2ff5e9ec8dc472222248e3a57cef43": {
+      "key": "KelpWithdrawalQueue",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 item 2 class, found in review: pending-request live cap): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-25",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
+    },
+    "1:0xb5a6993335b046c373a637b4200446613302d9ff": {
+      "key": "customPriceFeeds.rsETH",
+      "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 review: wallet rsETH flagged stale while Kelp's oracle is paused): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
+      "recorded": "2026-12-26",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). A retired custom feed stays audited under retiredCustomPriceFeeds, so this entry neither dangles nor fails when the record moves: keep it until the swap has removed this feed from the NAV (deleting it earlier fails the job with RETIRED_BUT_REGISTERED), then delete it by hand - nothing fails to remind you.",
+      "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
     }
   }
 }

@@ -358,18 +358,27 @@ by supplying more gas; a capped one (`StaticCallLib.PROBE_GAS` is 100,000) is st
 caller gas fixes it and the drop is unconditional. That is the same reasoning `GasStipendLib`'s own docstring uses to
 reject a fixed ceiling.
 
-**Three shipped adapters currently break it**, and they are listed here rather than papered over — each drops a debt
+**Two shipped adapters currently break it**, and they are listed here rather than papered over — each drops a debt
 leg while sibling credit legs survive, which raises reported NAV:
 
 | site | shape |
 |---|---|
 | `EulerVaultsMetaBalanceAdapter._safeDebt` | `StaticCallLib.probeWordMetered` on `debtOf`; a revert — or a reply shorter than one word — means "no debt leg" while the supply leg is still emitted. Starvation is the one case it does *not* absorb: it raises `DebtReadGasExhausted`. |
 | `FluidVaultLib.aggregate` | `resolver.staticcall(positionByNftId)` under a frame-derived stipend, `continue` on a reply that is unreadable rather than starved (starvation raises `FluidPositionGasExhausted`); the `continue` drops that NFT's supply *and* borrow, so it over-reports when the dropped NFT is net-debt or is the only debt-carrying one. |
-| `GearboxV3CreditAccountsMetaBalanceAdapter._appendBorrow` | uncapped `try`/`catch` that drops only the borrow leg. Mitigated by the `_debtReportable(cm)` gate that drops the whole position first, but that gate is evaluated *before* the gas is drained, so it is a narrow TOCTOU rather than a closed hole. |
 
-None of these is introduced or fixed by the paginated read — they are pre-existing, and two of them over-report the
-**complete** read just as much as a slice. They are named so the invariant tells the truth. Treat it as a property to
-check when adding or changing an adapter, alongside the `GasStipendLib` "Scope, stated plainly" note.
+Neither is introduced or fixed by the paginated read — both are pre-existing, and both over-report the **complete**
+read just as much as a slice. They are named so the invariant tells the truth. Treat it as a property to check when
+adding or changing an adapter, alongside the `GasStipendLib` "Scope, stated plainly" note.
+
+`GearboxV3CreditAccountsMetaBalanceAdapter` does not break it: every fail-open protocol read on its position path
+raises `CreditAccountReadGasExhausted` when starved instead of absorbing it — except `creditManager()`
+(`_creditManagerOf`), which stays on the fixed `StaticCallLib.PROBE_GAS` cap of `safeAddrStrict` because
+`positionLabels` shares it and must never revert; a real credit account answers it from an immutable for a few thousand
+gas, so it starves only in a frame too small for the rest of the read to finish, and a failure there drops the whole
+account rather than its borrow leg. A genuine debt-side revert (`creditAccountInfo`,
+`calcDebtAndCollateral`, an unreadable or unregistered `underlying()`) drops the whole credit account, never its
+borrow leg alone; and `underlying()` is read once and reused for the borrow leg, so no later read can drop the debt
+while the collateral stays. A collateral read that genuinely fails skips only that token — an under-report.
 
 There is a second, sharper edge in the same mechanism, covered under
 [One thing pagination *does* fix](#one-thing-pagination-does-fix-beyond-gas): a slice's larger stipend can convert a

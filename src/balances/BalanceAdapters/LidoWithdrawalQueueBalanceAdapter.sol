@@ -10,6 +10,7 @@ import {RegisteredAssetLib} from "src/balances/RegisteredAssetLib.sol";
 import {InvalidArguments} from "src/errors.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
+import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 
 /// @title Lido Withdrawal Queue Balance Adapter
 /// @author KPK
@@ -40,11 +41,30 @@ contract LidoWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     bytes32 private constant PROTOCOL_SUB_ID = ProtocolIds.LIDO_WITHDRAWAL;
 
     //
+    // Errors
+    //
+
+    /// @notice Thrown when the live `getPooledEthByShares` read ran out of the gas it was given rather than
+    ///         answering.
+    /// @dev Valuing a starved read at 0 would return successfully with a pending request missing, and a read that
+    ///      succeeds is invisible to `PriceFeedLib._getAdapterPositions`'s per-adapter gas guard, which only
+    ///      classifies calls that fail. The read must fail instead. It is raised inline in this adapter's frame
+    ///      and classified against that frame by `StaticCallLib.probeWordMetered`, so the per-adapter guard
+    ///      always re-scores it as `INAVCalculator.AdapterGasExhausted` rather than as a benign revert that drops
+    ///      every leg of the adapter.
+    error PooledEthGasExhausted(address steth, uint256 budget, uint256 consumed);
+
+    //
     // State
     //
 
     /// @notice Lido WithdrawalQueueERC721 contract.
     ILidoWithdrawalQueue public immutable WITHDRAWAL_QUEUE;
+
+    /// @notice Lido's stETH — its `getPooledEthByShares` gives the LIVE ETH value of a pending request's shares, used
+    ///         to cap the request-time `amountOfStETH` (see {_cappedOwed}). Resolved once at construction from
+    ///         `WITHDRAWAL_QUEUE.STETH()`, so a misconfigured queue fails the deploy rather than every read.
+    IStETH public immutable STETH;
 
     /// @notice Reference to NAVCalculator for asset registry access.
     INAVCalculator public immutable NAV_CALCULATOR;
@@ -66,6 +86,13 @@ contract LidoWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
 
         WITHDRAWAL_QUEUE = ILidoWithdrawalQueue(withdrawalQueue_);
         NAV_CALCULATOR = INAVCalculator(navCalculator_);
+
+        // Derived from the queue's own wiring, so no extra constructor arg. A reverting `STETH()` bubbles and
+        // requireContract rejects a code-less answer: either would otherwise leave the live cap unreadable for the
+        // adapter's whole life.
+        address steth = ILidoWithdrawalQueue(withdrawalQueue_).STETH();
+        AddressCheckLib.requireContract(steth, "StETH");
+        STETH = IStETH(steth);
     }
 
     //
@@ -87,10 +114,10 @@ contract LidoWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     ///      - **finalized** → use Lido's exact claimable ETH (`getClaimableEther`). Finalization can
     ///        lock in *less* than `amountOfStETH` after a negative rebase, so using `amountOfStETH`
     ///        here would overstate NAV.
-    ///      - **not yet finalized** → fall back to `_cappedOwed(amountOfStETH, amountOfShares)`, the
-    ///        conservative min of the live share value and the request-time `amountOfStETH` (the
-    ///        redemption rate isn't fixed until finalization; never invent one). It equals
-    ///        `amountOfStETH` — the ETH paid in the normal case — except after a negative rebase.
+    ///      - **not yet finalized** → `_cappedOwed(amountOfStETH, amountOfShares)`, the conservative min
+    ///        of the live share value and the request-time `amountOfStETH` (the redemption rate isn't
+    ///        fixed until finalization; never invent one). It equals `amountOfStETH` — the ETH paid in
+    ///        the normal case — except after a negative rebase, and is 0 if the live read fails.
     ///      The claimable lookup is done per request (single-element arrays) — see the inline note on
     ///      `findCheckpointHints`'s ascending-sorted requirement. Claimed requests are skipped.
     function _ethOwed(address account) internal view returns (uint256 total) {
@@ -158,7 +185,8 @@ contract LidoWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     /// @dev Per request: a finalized request (`isFinalized && lastCheckpoint != 0`) is valued at its exact
     ///      `getClaimableEther` with `isLocked = false`; any other un-claimed request is valued at
     ///      `_cappedOwed(amountOfStETH, amountOfShares)` (the conservative min of the live share value and the
-    ///      request-time stETH) with `isLocked = true`. Claimed requests are skipped (the NFT is burned), as are zero-amount legs. The
+    ///      request-time stETH) with `isLocked = true`. Claimed requests are skipped (the NFT is burned), as are
+    ///      zero-amount legs — including a pending request whose live read failed (see {_cappedOwed}). The
     ///      legs sum to `_ethOwed`'s total. The request id rides in the typed `positionInstanceId` (ephemeral), NOT in
     ///      `positionId`, so multiple requests share the static positionId and are distinguished by their
     ///      `positionInstanceId` (and for NAV by summing). Dropped entirely if the underlying asset is not registered in
@@ -244,24 +272,24 @@ contract LidoWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     /// @dev `amountOfStETH` is snapshotted at request time; a Lido NEGATIVE rebase caps the eventual payout at the
     ///      lower post-rebase share value (`getPooledEthByShares(amountOfShares)`), so `amountOfStETH` alone would
     ///      overstate. Take the min. A pending request does not accrue positive rebases, so in the normal case the
-    ///      min picks `amountOfStETH` (no value change). Fail-open: if the stETH read reverts, fall back to
-    ///      `amountOfStETH` (the prior behavior).
+    ///      min picks `amountOfStETH` (no value change).
+    ///
+    ///      **A failed live read is 0, not `amountOfStETH`.** The request-time amount is an upper bound that a
+    ///      negative rebase can push above what Lido will pay, so it cannot stand in for a missing live value;
+    ///      reporting nothing errs in the only safe direction (as the EtherFi queue sibling and
+    ///      `ERC4626RedeemLib.redeemValue` do) and the leg is omitted.
+    ///
+    ///      **A starved live read reverts.** Valued at 0 it would vanish from a read that still succeeds, which no
+    ///      outer gas guard can see. `StaticCallLib.probeWordMetered` runs inline in this adapter's frame and
+    ///      classifies starvation against that frame, so the raise always reaches `PriceFeedLib`'s per-adapter
+    ///      guard as an out-of-gas (`AdapterGasExhausted`), never as a benign revert that drops every leg.
     function _cappedOwed(uint256 amountOfStETH, uint256 amountOfShares) private view returns (uint256) {
-        // Resolve stETH first, guarded: a queue without STETH() (or a codeless return) must not revert the read —
-        // fall back to the request-time amount (prior behavior). (A revert in a `try` ARGUMENT is NOT caught, so
-        // STETH() is its own guarded call rather than inlined into the getPooledEthByShares try.)
-        address steth;
-        try WITHDRAWAL_QUEUE.STETH() returns (address s) {
-            steth = s;
-        } catch {
-            return amountOfStETH;
-        }
-        if (steth.code.length == 0) return amountOfStETH;
-        try IStETH(steth).getPooledEthByShares(amountOfShares) returns (uint256 shareValue) {
-            return shareValue < amountOfStETH ? shareValue : amountOfStETH;
-        } catch {
-            return amountOfStETH;
-        }
+        (, bool hasWord, uint256 shareValue, bool starved, uint256 budget, uint256 consumed) = StaticCallLib.probeWordMetered(
+            address(STETH), abi.encodeCall(IStETH.getPooledEthByShares, (amountOfShares))
+        );
+        if (starved) revert PooledEthGasExhausted(address(STETH), budget, consumed);
+        if (!hasWord) return 0;
+        return shareValue < amountOfStETH ? shareValue : amountOfStETH;
     }
 }
 
@@ -311,7 +339,7 @@ interface ILidoWithdrawalQueue {
         view
         returns (uint256[] memory claimableEthValues);
 
-    /// @notice The stETH (Lido) token this queue burns from — exposes the live share→ETH rate.
+    /// @notice The stETH (Lido) token this queue burns from — read once, by the adapter's constructor.
     function STETH() external view returns (address);
 }
 

@@ -148,7 +148,7 @@ contract StakeWiseV3ExitQueueAssistedBalanceAdapter is AssistedCoordCache, IPosi
     /// @inheritdoc AssistedCoordCache
     /// @dev Vault must be StakeWise-registered (else `InvalidCoordinate`) AND the tuple must resolve to a live owed
     ///      amount for `account` — the on-chain ownership proxy `calculateExitedAssets(account, …) > 0` — else
-    ///      `CoordinateNotOwned`.
+    ///      `CoordinateNotOwned`. A vault read that reverts surfaces as the vault's own revert.
     function _validateCoord(address account, bytes memory coord) internal view override {
         (address vault, uint256 ticket, uint256 timestamp) = abi.decode(coord, (address, uint256, uint256));
         bool registeredVault;
@@ -170,7 +170,7 @@ contract StakeWiseV3ExitQueueAssistedBalanceAdapter is AssistedCoordCache, IPosi
     /// @inheritdoc AssistedCoordCache
     /// @dev Dead only when `calculateExitedAssets` SUCCEEDS and reports nothing at all — StakeWise returns
     ///      `(0, 0, 0)` exactly when no request exists under `(account, timestamp, ticket)` (claimed in full, or
-    ///      re-queued under a new ticket after a partial claim). Unlike {_owedForPosition}, a revert is NOT death.
+    ///      re-queued under a new ticket after a partial claim). A revert is NOT death: it keeps the coordinate.
     function _isDead(address account, bytes memory coord) internal view override returns (bool) {
         (address vault, uint256 ticket, uint256 timestamp) = abi.decode(coord, (address, uint256, uint256));
         IStakeWiseExitVault v = IStakeWiseExitVault(vault);
@@ -190,7 +190,9 @@ contract StakeWiseV3ExitQueueAssistedBalanceAdapter is AssistedCoordCache, IPosi
     }
 
     /// @inheritdoc AssistedCoordCache
-    /// @dev Removable once the position is claimed/consumed — it resolves to no live owed amount for `account`.
+    /// @dev Removable once the position is claimed/consumed — it resolves to no live owed amount for `account`. A
+    ///      claimed request reads `(0, 0, 0)` without reverting, so the post-claim `remove` succeeds; a vault read
+    ///      that reverts reverts the `remove` (the owner's {evict} still drops it unconditionally).
     function _removable(address account, bytes memory coord) internal view override returns (bool) {
         (address vault, uint256 ticket, uint256 timestamp) = abi.decode(coord, (address, uint256, uint256));
         (uint256 c, uint256 l) = _owedForPosition(account, vault, ticket, timestamp);
@@ -249,7 +251,10 @@ contract StakeWiseV3ExitQueueAssistedBalanceAdapter is AssistedCoordCache, IPosi
 
     /// @dev Assets owed for one exit position, split into claimable and locked portions. Both 0 if the position is not
     ///      the account's / claimed / invalid. Mirrors StakeWise's queue math; checkpointed exited assets count as
-    ///      claimable only once the post-checkpoint delay has elapsed. All external reads try/catch to 0.
+    ///      claimable only once the post-checkpoint delay has elapsed. Every read reverts freely: on the NAV read
+    ///      {_collect}'s per-coordinate isolation drops a genuinely reverting coordinate (the same 0 a try/catch
+    ///      would give) and raises `CoordinateGasExhausted` for a starved one, which a try/catch here would absorb
+    ///      and silently report as 0.
     function _owedForPosition(address account, address vault, uint256 positionTicket, uint256 timestamp)
         internal
         view
@@ -257,33 +262,13 @@ contract StakeWiseV3ExitQueueAssistedBalanceAdapter is AssistedCoordCache, IPosi
     {
         IStakeWiseExitVault v = IStakeWiseExitVault(vault);
 
-        int256 idx;
-        try v.getExitQueueIndex(positionTicket) returns (int256 i) {
-            idx = i;
-        } catch {
-            return (0, 0);
-        }
+        int256 idx = v.getExitQueueIndex(positionTicket);
         uint256 queryIdx = idx < 0 ? type(uint256).max : uint256(idx);
 
-        uint256 leftShares;
-        uint256 exitedAssets;
-        try v.calculateExitedAssets(account, positionTicket, timestamp, queryIdx) returns (
-            uint256 leftTickets, uint256, uint256 exited
-        ) {
-            leftShares = leftTickets;
-            exitedAssets = exited;
-        } catch {
-            return (0, 0);
-        }
+        (uint256 leftShares,, uint256 exitedAssets) =
+            v.calculateExitedAssets(account, positionTicket, timestamp, queryIdx);
 
-        uint256 queued;
-        if (leftShares > 0) {
-            try v.convertToAssets(leftShares) returns (uint256 a) {
-                queued = a;
-            } catch {
-                return (0, 0);
-            }
-        }
+        uint256 queued = leftShares > 0 ? v.convertToAssets(leftShares) : 0;
         if (block.timestamp >= timestamp + EXIT_CLAIM_DELAY) {
             claimable = exitedAssets;
             locked = queued;

@@ -10,6 +10,7 @@ import {RegisteredAssetLib} from "src/balances/RegisteredAssetLib.sol";
 import {InvalidArguments} from "src/errors.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
+import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 
 /// @title Stader Withdrawal Queue Balance Adapter
 /// @author KPK
@@ -49,6 +50,19 @@ contract StaderWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     bytes32 private constant PROTOCOL_BRAND = ProtocolIds.STADER;
     bytes32 private constant PROTOCOL_ID = ProtocolIds.STADER;
     bytes32 private constant PROTOCOL_SUB_ID = ProtocolIds.STADER_WITHDRAWAL;
+
+    //
+    // Errors
+    //
+
+    /// @notice Thrown when the live `previewWithdraw` read ran out of the gas it was given rather than answering.
+    /// @dev Valuing a starved read at 0 would return successfully with a pending request missing, and a read that
+    ///      succeeds is invisible to `PriceFeedLib._getAdapterPositions`'s per-adapter gas guard, which only
+    ///      classifies calls that fail. The read must fail instead. It is raised inline in this adapter's frame
+    ///      and classified against that frame by `StaticCallLib.probeWordMetered`, so the per-adapter guard
+    ///      always re-scores it as `INAVCalculator.AdapterGasExhausted` rather than as a benign revert that drops
+    ///      every leg of the adapter.
+    error PreviewWithdrawGasExhausted(address stakePoolManager, uint256 budget, uint256 consumed);
 
     //
     // State
@@ -204,6 +218,7 @@ contract StaderWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     ///      re-conversion of the burned ETHx (`previewWithdraw(ethXAmount)`): `ethExpected` is frozen at request time,
     ///      so a subsequent ETHx/ETH rate drop (slashing / exit penalty) would leave it overstating the true owed
     ///      amount until finalization — the cap tracks the live rate down (mirrors the Lido adapter's `_cappedOwed`).
+    ///      A pending request whose live read failed is 0 (see {_cappedPending}) and its leg is skipped.
     function _owedForRequest(address account, uint256 requestId)
         internal
         view
@@ -217,14 +232,23 @@ contract StaderWithdrawalQueueBalanceAdapter is SingleAssetBalanceAdapterBase {
     }
 
     /// @dev Conservative value for a not-yet-finalized request: `min(ethExpected, previewWithdraw(ethXAmount))`.
-    ///      Fail-open — if the live re-conversion reverts, fall back to `ethExpected` (the prior behaviour), so a
-    ///      StakePoolManager hiccup can never revert the read.
+    ///
+    ///      **A failed live read is 0, not `ethExpected`.** The request-time estimate is an upper bound that a rate
+    ///      drop can push above what Stader will pay, so it cannot stand in for a missing live value; reporting
+    ///      nothing errs in the only safe direction (as the EtherFi queue sibling and
+    ///      `ERC4626RedeemLib.redeemValue` do).
+    ///
+    ///      **A starved live read reverts.** Valued at 0 it would vanish from a read that still succeeds, which no
+    ///      outer gas guard can see. `StaticCallLib.probeWordMetered` runs inline in this adapter's frame and
+    ///      classifies starvation against that frame, so the raise always reaches `PriceFeedLib`'s per-adapter
+    ///      guard as an out-of-gas (`AdapterGasExhausted`), never as a benign revert that drops every leg.
     function _cappedPending(uint256 ethXAmount, uint256 ethExpected) internal view returns (uint256) {
-        try STAKE_POOL_MANAGER.previewWithdraw(ethXAmount) returns (uint256 live) {
-            return live < ethExpected ? live : ethExpected;
-        } catch {
-            return ethExpected;
-        }
+        (, bool hasWord, uint256 live, bool starved, uint256 budget, uint256 consumed) = StaticCallLib.probeWordMetered(
+            address(STAKE_POOL_MANAGER), abi.encodeCall(IStaderStakePoolsManager.previewWithdraw, (ethXAmount))
+        );
+        if (starved) revert PreviewWithdrawGasExhausted(address(STAKE_POOL_MANAGER), budget, consumed);
+        if (!hasWord) return 0;
+        return live < ethExpected ? live : ethExpected;
     }
 }
 

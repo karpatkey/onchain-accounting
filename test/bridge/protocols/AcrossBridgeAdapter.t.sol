@@ -90,88 +90,72 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
 
     // ============ Bridge Initiation Tests ============
 
-    function test_bridge_initiatesAcrossDeposit() public {
+    /// @notice The Across lane is closed: an ERC20 deposit (inputToken = asset, no value, sibling recipient)
+    ///         carries `outputToken = 0`, which the SpokePool rejects, so `_bridge` reverts atomically.
+    function test_bridge_revertsInvalidOutputToken() public {
         uint256 amount = 1000 * 10 ** usdc.decimals();
-        _approveToken(address(usdc), address(bridgeEscrow), amount);
-
-        // Create invoice data
-        InvoiceDataLib.InvoiceData memory invoiceData =
-            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, USDC_SYMBOL_BYTES6, amount);
-        bytes memory messagePayload = InvoiceDataLib.encode(invoiceData);
-
-        // Transfer tokens to BridgeEscrow (simulating depositAndBridge)
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, USDC_SYMBOL_BYTES6, amount)
+        );
         vm.prank(account);
         require(usdc.transfer(address(bridgeEscrow), amount), "transfer failed");
-
-        // BridgeEscrow approves adapter (new pattern: approval instead of transfer)
         vm.prank(address(bridgeEscrow));
         usdc.approve(address(adapter), amount);
 
-        // Initiate bridge (adapter will pull tokens in _bridge() and call depositV3)
+        vm.expectCall(
+            address(spokePool),
+            0,
+            abi.encodeWithSelector(
+                MockSpokePoolV3.depositV3.selector, address(adapter), address(adapter), address(usdc), address(0)
+            )
+        );
         vm.prank(address(bridgeEscrow));
+        vm.expectRevert(MockSpokePoolV3.InvalidOutputToken.selector);
         adapter.bridge(messagePayload);
 
-        // Verify messagePayload was stored
-        bytes32 invoiceId = invoiceData.invoiceId;
-        bytes memory storedPayload = adapter.getMessagePayload(invoiceId);
-        assertEq(storedPayload.length, messagePayload.length, "MessagePayload should be stored");
-
-        // Verify a V3 deposit was created with this adapter as the destination recipient
-        assertEq(spokePool.depositId(), 1, "one V3 deposit created");
-        (, address recipient,,,,,,) = spokePool.deposits(1);
-        assertEq(recipient, address(adapter), "recipient must be the sibling adapter, not the escrow");
+        assertEq(usdc.balanceOf(address(bridgeEscrow)), amount, "escrow keeps the tokens");
+        assertEq(usdc.balanceOf(address(adapter)), 0, "adapter holds nothing");
     }
 
-    function test_bridge_initiatesNativeTokenDeposit() public {
-        uint256 amount = 1 ether;
+    /// @notice Through the escrow the whole deposit reverts: no invoice, nothing leaves the account.
+    function test_depositAndBridge_revertsInvalidOutputToken() public {
+        uint256 amount = 1000 * 10 ** usdc.decimals();
+        _approveToken(address(usdc), address(bridgeEscrow), amount);
+        uint256 accountBefore = usdc.balanceOf(account);
 
-        // Register native ETH (address(0)) for WETH symbol
-        vm.startPrank(admin);
-        bridgeEscrow.registerAsset(WETH_SYMBOL, address(0));
-        vm.stopPrank();
+        vm.prank(account);
+        vm.expectRevert(MockSpokePoolV3.InvalidOutputToken.selector);
+        bridgeEscrow.depositAndBridge(DEST_CHAIN_ID, USDC_SYMBOL, amount, address(adapter));
 
-        InvoiceDataLib.InvoiceData memory invoiceData =
-            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount);
-        bytes memory messagePayload = InvoiceDataLib.encode(invoiceData);
-
-        // Fund adapter with ETH (simulating BridgeEscrow sending ETH)
-        vm.deal(address(adapter), amount);
-
-        // Initiate bridge with native token: adapter calls spokePool.depositV3{value: amount}()
-        vm.prank(address(bridgeEscrow));
-        adapter.bridge(messagePayload);
-
-        // Verify messagePayload was stored
-        bytes32 invoiceId = invoiceData.invoiceId;
-        bytes memory storedPayload = adapter.getMessagePayload(invoiceId);
-        assertEq(storedPayload.length, messagePayload.length, "MessagePayload should be stored");
-        assertEq(address(spokePool).balance, amount, "SpokePool received native input");
+        assertEq(usdc.balanceOf(account), accountBefore, "nothing left the account");
     }
 
-    function test_bridge_initiatesNativeTokenDepositWithEeeAddress() public {
+    /// @notice The SpokePool rejects every native shape the adapter could send, and it delivers WETH (never ETH)
+    ///         to contract recipients, so a native invoice could never be funded on the destination.
+    function test_bridge_revertsForNativeAsset() public {
+        _assertNativeAssetRejected(address(0));
+    }
+
+    function test_bridge_revertsForNativeAssetErc7528() public {
+        _assertNativeAssetRejected(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
+    }
+
+    function _assertNativeAssetRejected(address nativeAsset) internal {
         uint256 amount = 1 ether;
+        vm.prank(admin);
+        bridgeEscrow.registerAsset(WETH_SYMBOL, nativeAsset);
 
-        // Register native ETH using ERC-7528 address (0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE)
-        address nativeAddressErc7528 = address(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
-        vm.startPrank(admin);
-        bridgeEscrow.registerAsset(WETH_SYMBOL, nativeAddressErc7528);
-        vm.stopPrank();
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount)
+        );
 
-        InvoiceDataLib.InvoiceData memory invoiceData =
-            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount);
-        bytes memory messagePayload = InvoiceDataLib.encode(invoiceData);
-
-        // Fund adapter with ETH
+        // Pranks the escrow to reach the guard directly (the real escrow's native forward already reverts
+        // `TransferFailed`, as the adapter has no `receive()`); the ETH it would carry is dealt in.
         vm.deal(address(adapter), amount);
 
-        // Initiate bridge with native token (using EEE address)
         vm.prank(address(bridgeEscrow));
+        vm.expectRevert(IAcrossBridgeAdapter.NativeTokenNotSupported.selector);
         adapter.bridge(messagePayload);
-
-        // Verify messagePayload was stored
-        bytes32 invoiceId = invoiceData.invoiceId;
-        bytes memory storedPayload = adapter.getMessagePayload(invoiceId);
-        assertEq(storedPayload.length, messagePayload.length, "MessagePayload should be stored");
     }
 
     function test_bridge_revertsIfNotCalledByBridgeEscrow() public {
@@ -243,45 +227,6 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
         vm.prank(manager);
         vm.expectRevert(abi.encodeWithSelector(IAcrossBridgeAdapter.InvalidBridgeData.selector));
         destAdapter.completeBridge(messagePayload, protocolData);
-    }
-
-    // ============ Realistic round-trip (source payload + delivery via genuine SpokePool fill) ============
-
-    /// @notice Full round-trip: depositAndBridge on source → payload from deposit → fill on destination
-    ///         SpokePool which delivers tokens to the adapter and calls handleV3AcrossMessage directly.
-    function test_realistic_fullRoundTrip_sourcePayloadAndDeliveryViaFillDeposit() public {
-        uint256 amount = 1000 * 10 ** usdc.decimals();
-
-        // ---------- SOURCE CHAIN ----------
-        _approveToken(address(usdc), address(bridgeEscrow), amount);
-        vm.prank(account);
-        bridgeEscrow.depositAndBridge(DEST_CHAIN_ID, USDC_SYMBOL, amount, address(adapter));
-
-        // Payload must come from the deposit the adapter created (realistic: same as production)
-        bytes memory messagePayload = spokePool.getDepositMessage(spokePool.depositId());
-        uint256 portfolioBalanceBeforeRelease = usdc.balanceOf(account);
-        assertGt(messagePayload.length, 0, "messagePayload from source deposit");
-        assertEq(spokePool.depositId(), 1, "one deposit on source");
-
-        // ---------- DESTINATION CHAIN ----------
-        vm.chainId(uint256(DEST_CHAIN_ID));
-
-        BridgeEscrow destBridgeEscrow = _setupDestinationChainEscrow(DEST_CHAIN_ID);
-        MockSpokePoolV3 destSpokePool = new MockSpokePoolV3();
-        AcrossBridgeAdapter destAdapter = _deployDestAdapter(destBridgeEscrow, destSpokePool);
-
-        // Relay fill: recipient = dest adapter (the genuine protocol delivers tokens to the adapter).
-        uint256 relayDepositId = destSpokePool.addRelayDeposit(address(destAdapter), messagePayload);
-        usdc.mint(address(destSpokePool), amount);
-
-        // Delivery via the SpokePool: tokens to adapter, then handleV3AcrossMessage on the adapter.
-        destSpokePool.fillDeposit(relayDepositId, address(usdc), amount);
-
-        bytes32 expectedInvoiceHash = bytes32(uint256(uint192(InvoiceDataLib.decode(messagePayload).checksum24)));
-        assertTrue(destBridgeEscrow.isInvoiceCompleted(expectedInvoiceHash), "invoice completed");
-        assertEq(usdc.balanceOf(account) - portfolioBalanceBeforeRelease, amount, "account received bridged amount");
-        assertEq(usdc.balanceOf(address(destAdapter)), 0, "adapter balance zero after release");
-        assertEq(usdc.balanceOf(address(destBridgeEscrow)), 0, "escrow holds no standing balance");
     }
 
     function test_completeBridge_validatesChecksum() public {
@@ -391,6 +336,45 @@ contract AcrossBridgeAdapterTest is BridgeScenarioHelper {
         vm.prank(address(destSpokePool));
         vm.expectRevert(abi.encodeWithSelector(IAcrossBridgeAdapter.InvalidBridgeData.selector));
         destAdapter.handleV3AcrossMessage(address(dai), amount, address(this), messagePayload);
+    }
+
+    /// @notice The SpokePool never delivers ETH to a contract recipient, so a native invoice arriving through the
+    ///         handler cannot be genuine: releasing it would pay out of whatever ETH the adapter happens to hold.
+    function test_handleV3AcrossMessage_revertsForNativeInvoice() public {
+        uint256 amount = 1 ether;
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount)
+        );
+
+        vm.chainId(uint256(DEST_CHAIN_ID));
+        BridgeEscrow destEscrow = _setupDestinationChainEscrow(DEST_CHAIN_ID);
+        vm.prank(admin);
+        destEscrow.registerAsset(WETH_SYMBOL, address(0));
+        MockSpokePoolV3 destSpokePool = new MockSpokePoolV3();
+        AcrossBridgeAdapter destAdapter = _deployDestAdapter(destEscrow, destSpokePool);
+
+        vm.deal(address(destAdapter), amount);
+        vm.prank(address(destSpokePool));
+        vm.expectRevert(abi.encodeWithSelector(IAcrossBridgeAdapter.InvalidBridgeData.selector));
+        destAdapter.handleV3AcrossMessage(address(0), amount, address(this), messagePayload);
+    }
+
+    /// @notice The MANAGER fallback must refuse a native invoice too: Across never delivers ETH, so any ETH the
+    ///         adapter holds is not this invoice's delivery.
+    function test_completeBridge_revertsForNativeInvoice() public {
+        uint256 amount = 1 ether;
+        InvoiceDataLib.InvoiceData memory invoiceData =
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount);
+        (BridgeEscrow destEscrow, bytes memory messagePayload) =
+            _setupDestinationChainForCompletion(invoiceData, address(0));
+        vm.prank(admin);
+        destEscrow.registerAsset(WETH_SYMBOL, address(0));
+        AcrossBridgeAdapter destAdapter = _deployDestAdapter(destEscrow, new MockSpokePoolV3());
+
+        vm.deal(address(destAdapter), amount);
+        vm.prank(manager);
+        vm.expectRevert(abi.encodeWithSelector(IAcrossBridgeAdapter.InvalidBridgeData.selector));
+        destAdapter.completeBridge(messagePayload, abi.encode(uint32(123), uint256(SOURCE_CHAIN_ID)));
     }
 
     /// @notice handleV3AcrossMessage reverts when the delivered amount is below the invoice amount.

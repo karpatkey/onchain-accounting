@@ -336,20 +336,6 @@ contract SwapMetaAdapter is BaseDeployScript {
         }
     }
 
-    /// @dev The deployment records deliberately blank disabled adapters as `""` (e.g. `RenzoRestakedEthWalletMeta`
-    ///      in `1.json` / `42161.json`); those read as address(0) so `plan()` logs and skips them instead of
-    ///      reverting. JSON `null` and `YOUR_` placeholders are treated as absent too, so a hand-edited or future
-    ///      record cannot make `plan()` revert either. A missing key is also address(0).
-    function _addrOrZero(string memory json, string memory ptr) internal view returns (address) {
-        if (!vm.keyExistsJson(json, ptr)) return address(0);
-        string memory s = vm.parseJsonString(json, ptr); // JSON null decodes as the string "null"
-        bytes memory b = bytes(s);
-        if (b.length == 0 || keccak256(b) == keccak256("null") || (b.length >= 5 && bytes5(b) == "YOUR_")) {
-            return address(0);
-        }
-        return vm.parseAddress(s);
-    }
-
     /// @notice PR #338 Phase 2: emit ONE atomic ops-Safe MultiSend that swaps EVERY moved meta adapter old->new,
     ///         carrying each instance set across. This is the PRODUCTION path for the 24-adapter redeploy; {run}
     ///         is the per-adapter EOA fallback, which has a transient under-report window (since `_release` no
@@ -390,8 +376,9 @@ contract SwapMetaAdapter is BaseDeployScript {
 
         for (uint256 i; i < names.length; ++i) {
             string memory ptr = string.concat(".balanceAdapters.", names[i]);
-            address newA = _addrOrZero(record, ptr);
-            address old = _addrOrZero(preSwap, ptr);
+            // Blanked disabled keys (`""`, e.g. Renzo on 1 and 42161) read as zero and are skipped below.
+            address newA = ConfigReader.readAddrOrZero(vm, record, ptr);
+            address old = ConfigReader.readAddrOrZero(vm, preSwap, ptr);
 
             // Skip anything this swap does not touch: absent in either file, address unchanged, or the
             // predecessor is no longer registered (already swapped, or never live). Log every skip with its

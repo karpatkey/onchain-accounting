@@ -195,6 +195,21 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
     # A retired feed still registered on the live NAV is NOT exempt.
     bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "RETIRED_BUT_REGISTERED", "retiredCustomPriceFeeds.OETH"))], {})
     check("a retired feed still registered on the live NAV fails", len(unacc) == 1)
+    # ...and a baseline entry cannot excuse it: the entry was written while the feed was live, and accepting the
+    # retired-but-registered verdict would hide a swap that never executed.
+    for st in NEVER_BASELINED:
+        bl_ok, unacc, hits = evaluate_drift(
+            [_res(1, (A, st, "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
+        check(f"a baseline entry does not excuse {st}", len(unacc) == 1 and hits == [])
+    # Once the swap has executed the retired address is exempt, so an entry left behind for it fails as redundant.
+    bl_ok, unacc, hits = evaluate_drift(
+        [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
+    check("a baseline entry for an exempt retired feed fails as redundant", len(bl_ok) == 1 and unacc == [])
+    # The same address also recorded under a live key still needs its entry.
+    bl_ok, unacc, hits = evaluate_drift(
+        [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"), (A, "STALE", "customPriceFeeds.OETH"))],
+        {"1:0xaaaa": {"reason": "r"}})
+    check("an entry still covering a live-keyed copy of the address is not redundant", (bl_ok, unacc) == ([], []))
     # A RETIRED feed's drift is expected (an older generation can never match this tree): reported, not failed.
     bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {})
     check("a STALE retired feed is reported but is not a failure", unacc == [] and len(hits) == 1)
@@ -561,6 +576,14 @@ def audit_chain(chain_id: int, index: Index) -> dict:
 # Deployment-record section holding retired custom feeds (see `retire_custom_feeds.py`); its STALE verdicts are
 # expected and never fail the gate.
 RETIRED_SECTION = "retiredCustomPriceFeeds"
+# Verdicts of `check_retired_registration`. They say the record retired a feed the live NAV still uses (or that this
+# could not be checked), so a baseline entry must never accept them: an entry written for the address while it was
+# live would otherwise hide a swap that never executed.
+NEVER_BASELINED = ("RETIRED_BUT_REGISTERED", "RETIRED_REGISTRATION_UNKNOWN")
+
+
+def _retired_exempt(key: str, status: str) -> bool:
+    return status == "STALE" and str(key).startswith(f"{RETIRED_SECTION}.")
 
 
 def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list[str], list[str]]:
@@ -575,6 +598,7 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
     Returns (baseline_failures, unaccepted, accepted_hits).
     """
     audited: dict[str, str] = {}
+    audited_as: dict[str, list[tuple[str, str]]] = {}
     # Chains that produced a verdict. A baseline entry for a chain OUTSIDE this set is not dangling —
     # we simply have no information about it, which is the normal case when auditing a subset
     # (`bytecode_audit.py 1`). Treating out-of-scope entries as dangling made a correct baseline fail
@@ -582,7 +606,9 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
     audited_chains = {r["chainId"] for r in results if not r.get("error")}
     for r in results:
         for e in r.get("entries", []):
-            audited[f"{r['chainId']}:{e['address'].lower()}"] = e["status"]
+            ref = f"{r['chainId']}:{e['address'].lower()}"
+            audited[ref] = e["status"]
+            audited_as.setdefault(ref, []).append((str(e.get("key", "")), e["status"]))
 
     baseline_failures: list[str] = []
     for ref, meta in sorted(accepted.items()):
@@ -598,6 +624,12 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
             baseline_failures.append(
                 f"baseline entry {ref} ({meta.get('key', '?')}) is now CURRENT — the drift it accepted is "
                 f"fixed. DELETE the entry; leaving it would silently accept a FUTURE drift at this address.")
+        elif all(_retired_exempt(k, st) for k, st in audited_as[ref]):
+            # Without this an entry for a feed that has since been retired and swapped out would never fail, so
+            # nothing would ever prompt its deletion.
+            baseline_failures.append(
+                f"baseline entry {ref} ({meta.get('key', '?')}) now only covers a retired feed, whose drift is "
+                f"already exempt. DELETE the entry.")
 
     unaccepted: list[str] = []
     accepted_hits: list[str] = []
@@ -606,13 +638,13 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
             if e["status"] == "CURRENT":
                 continue
             ref = f"{r['chainId']}:{e['address'].lower()}"
-            if e["status"] == "STALE" and str(e.get("key", "")).startswith(f"{RETIRED_SECTION}."):
+            if _retired_exempt(e.get("key", ""), e["status"]):
                 # A retired feed is kept in the record as history and is, by definition, an older generation:
                 # once its feed class changes it can never match a build of this tree again. Its drift is
                 # therefore expected, reported, and never a failure. Only STALE is exempt: NO_CODE or an RPC
                 # error on a retired address still fails, because those mean the record itself is wrong.
                 accepted_hits.append(f"{ref} {e['key']} — retired feed (older generation, expected drift)")
-            elif ref in accepted:
+            elif ref in accepted and e["status"] not in NEVER_BASELINED:
                 accepted_hits.append(f"{ref} {e['key']} — {accepted[ref].get('reason', 'no reason given')}")
             else:
                 unaccepted.append(f"{ref} {e['key']} [{e['status']}]")

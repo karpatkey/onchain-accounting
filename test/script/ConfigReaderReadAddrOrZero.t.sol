@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8;
+
+import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {ConfigReader} from "../../script/utils/ConfigReader.sol";
+
+/// @dev External wrapper so a revert inside the library surfaces as a call `expectRevert` can catch.
+contract ConfigReaderHarness {
+    Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    function readAddrOrZero(string memory json, string memory ptr) external view returns (address) {
+        return ConfigReader.readAddrOrZero(VM, json, ptr);
+    }
+}
+
+/// @notice Every deploy and manage script reads record addresses through `ConfigReader.readAddrOrZero`, and
+///         `SwapMetaAdapter.plan()` reads both the record and its `.pre-swap.json` copy through it. The mainnet and
+///         Arbitrum records blank a disabled adapter as `""`; a reader that reverts on a blank makes those scripts
+///         revert before doing anything. JSON `null` and placeholders must read as absent too, so a hand-edited or
+///         future record cannot make them revert either.
+contract ConfigReaderReadAddrOrZeroTest is Test {
+    ConfigReaderHarness internal h;
+
+    // `Blanked` is the shape the real records hold (`1.json` / `42161.json` carry `RenzoRestakedEthWalletMeta: ""`).
+    // `Disabled` (JSON null) and `Placeholder` (`YOUR_` prefix) guard hand-edited or future records.
+    string internal constant RECORD = '{"balanceAdapters":{"Live":"0x00000000000000000000000000000000000000aA",'
+        '"Blanked":"","Disabled":null,"Placeholder":"YOUR_ADAPTER_ADDRESS",'
+        '"Zero":"0x0000000000000000000000000000000000000000"}}';
+
+    function setUp() public {
+        h = new ConfigReaderHarness();
+    }
+
+    function test_missingKey_isZero() public view {
+        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Absent"), address(0));
+    }
+
+    function test_emptyString_isZero() public view {
+        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Blanked"), address(0));
+    }
+
+    function test_jsonNull_isZero() public view {
+        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Disabled"), address(0));
+    }
+
+    function test_placeholder_isZero() public view {
+        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Placeholder"), address(0));
+        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Zero"), address(0));
+    }
+
+    function test_validAddress_decodes() public view {
+        assertEq(h.readAddrOrZero(RECORD, ".balanceAdapters.Live"), address(0xaA));
+    }
+
+    /// @dev A malformed non-blank entry must still fail closed, not silently read as "absent".
+    function test_malformedAddress_reverts() public {
+        string memory bad = '{"balanceAdapters":{"Typo":"0x123"}}';
+        vm.expectRevert();
+        h.readAddrOrZero(bad, ".balanceAdapters.Typo");
+    }
+}

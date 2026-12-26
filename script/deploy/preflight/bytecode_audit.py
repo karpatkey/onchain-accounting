@@ -204,9 +204,26 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
         for key in ("retiredCustomPriceFeeds.OETH", "K"):
             bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, key))], {"1:0xaaaa": {"reason": "r"}})
             check(f"a baseline entry does not excuse {st} at {key}", len(unacc) == 1 and hits == [])
-    for st in ("STALE", "CURRENT_CODE_STALE_POINTER"):
-        bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, "K"))], {"1:0xaaaa": {"reason": "r"}})
-        check(f"a baseline entry excuses {st}", (bl_ok, unacc) == ([], []) and len(hits) == 1)
+    bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "CURRENT_CODE_STALE_POINTER", "K"))], {"1:0xaaaa": {"reason": "r"}})
+    check("a baseline entry excuses CURRENT_CODE_STALE_POINTER", (bl_ok, unacc) == ([], []) and len(hits) == 1)
+    # The audit hands `evaluate_drift` the status AFTER `check_immutable_pointers`, so run that too: an Assistant whose
+    # ADAPTER pointer is unrecorded, offline (no NAV proxy in the stub record, so no registration call).
+    saved = c.deployment, c.rpc_batch
+    c.deployment = lambda _cid: {"NAVCalculatorProxy": "", "balanceAdapters": {}}
+    c.rpc_batch = lambda _url, calls: ["0x" + "0" * 24 + "1" * 40 for _ in calls]
+    try:
+        for st, want in (("CURRENT", "CURRENT_CODE_STALE_POINTER"),
+                         ("CURRENT_UNEXPECTED_NAME", "CURRENT_UNEXPECTED_NAME")):
+            res = _res(1, (A, st, "EtherFiWithdrawalQueueAssistant"))
+            check_immutable_pointers(1, "stub", res)
+            e = res["entries"][0]
+            check(f"a stale pointer turns {st} into {want}",
+                  e["status"] == want and e["pointerCheck"].startswith("STALE_ADAPTER"))
+        bl_ok, unacc, hits = evaluate_drift([res], {"1:0xaaaa": {"reason": "r"}})
+        check("a baseline entry does not excuse an unexpected name behind a stale pointer",
+              len(unacc) == 1 and hits == [])
+    finally:
+        c.deployment, c.rpc_batch = saved
     # Once the swap has executed the retired address is exempt, so an entry left behind for it fails as redundant.
     bl_ok, unacc, hits = evaluate_drift(
         [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
@@ -477,7 +494,9 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
         # contract that declares no NAV pointer has nothing that could be stale). An earlier revision added
         # an `N/A` exemption to THIS condition, which was dead code: the comment claimed the exemption
         # would otherwise be inert, but the `continue` already skipped this line entirely.
-        if e["pointerCheck"] != "OK" and e["status"].startswith("CURRENT"):
+        # Only plain CURRENT: escalating CURRENT_UNEXPECTED_NAME would overwrite a name verdict that fails everywhere
+        # with one `BASELINE_ACCEPTS` excuses. `pointerCheck` still records the pointer verdict.
+        if e["pointerCheck"] != "OK" and e["status"] == "CURRENT":
             e["status"] = "CURRENT_CODE_STALE_POINTER"
 
 

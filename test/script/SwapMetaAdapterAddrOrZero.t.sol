@@ -11,13 +11,14 @@ contract SwapMetaAdapterHarness is SwapMetaAdapter {
 }
 
 /// @notice `plan()` reads every meta adapter's address from the deployments record and its `.pre-swap.json` copy.
-///         The mainnet and Arbitrum records blank disabled adapters (`""`, `null`); a reader that reverts on those
-///         makes `plan()` revert on those chains before emitting any batch.
+///         The mainnet and Arbitrum records blank a disabled adapter as `""`; a reader that reverts on it makes
+///         `plan()` revert on those chains before emitting any batch. JSON `null` and `YOUR_` placeholders must read
+///         as absent too, so a hand-edited or future record cannot make `plan()` revert.
 contract SwapMetaAdapterAddrOrZeroTest is Test {
     SwapMetaAdapterHarness internal h;
 
-    // Shapes the real records hold: `1.json` / `42161.json` carry `RenzoRestakedEthWalletMeta: ""`, the mainnet
-    // `.pre-swap.json` copy carries `UniswapV3PositionVaultsMeta: null`.
+    // `Blanked` is the shape the real records hold (`1.json` / `42161.json` carry `RenzoRestakedEthWalletMeta: ""`).
+    // `Disabled` (JSON null) and `Placeholder` (`YOUR_` prefix) guard hand-edited or future records.
     string internal constant RECORD = '{"balanceAdapters":{"Live":"0x00000000000000000000000000000000000000aA",'
         '"Blanked":"","Disabled":null,"Placeholder":"YOUR_ADAPTER_ADDRESS",'
         '"Zero":"0x0000000000000000000000000000000000000000"}}';

@@ -16,6 +16,10 @@ import {StaticCallLib} from "src/utils/StaticCallLib.sol";
 ///      WITHOUT storing the new price, so the rate stays frozen at the pre-drop value. While the oracle reports
 ///      `paused()` — or its pause state cannot be read — the feed reports `stale = true` and KEEPS the computed price
 ///      (ADR 0029: staleness flags, it never changes the value). Both `getLatestPrice` and `latestRoundData` apply it.
+///      The flag keys on the `paused` bit, not price freshness: `unpause()` only clears the bit and `rsETHPrice` stays
+///      frozen until `updateRSETHPrice()` runs, so in between the frozen rate reads fresh (mainnet: unpaused at block
+///      25,101,232, first update at 25,101,236). LRTOracle stores no update timestamp, so this window is accepted
+///      (owner decision, as for KelpWithdrawalQueueBalanceAdapter).
 /// @author KPK
 /* solhint-disable contract-name-camelcase */
 contract rsETH_CustomPriceFeed is BaseCustomPriceFeed {

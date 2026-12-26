@@ -2,14 +2,14 @@
 pragma solidity ^0.8.0;
 
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
-import {rsETH_CustomPriceFeed, IKelpLRTOracle} from "src/prices/protocols/rsETH_CustomPriceFeed.sol";
+import {
+    rsETH_CustomPriceFeed,
+    IKelpLRTOracle,
+    IRsETHRateProvider
+} from "src/prices/protocols/rsETH_CustomPriceFeed.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
+import {IPrices} from "src/prices/IPrices.sol";
 import {Mock_NAVCalculator} from "test/mocks/nav_calculator.sol";
-
-interface IRsethRateProvider {
-    function getLatestRate() external view returns (uint256);
-    function rsETHPriceOracle() external view returns (address);
-}
 
 contract rsETH_CustomPriceFeedForkTest is TestEnvConfigurator {
     rsETH_CustomPriceFeed rsEthPriceOracle;
@@ -18,11 +18,13 @@ contract rsETH_CustomPriceFeedForkTest is TestEnvConfigurator {
     address constant RATE_PROVIDER = 0x0788906B19bA8f8d0e8a7015f0714DF3179D9aB6;
     /// @dev Kelp's LRTOracle, as `RATE_PROVIDER.rsETHPriceOracle()` resolves it.
     address constant LRT_ORACLE = 0x349A73444b1a310BAe67ef67973022020d70020d;
-    address constant NAV = 0x42aC265991163Af2b0B9E59a222d31d201E39f91;
+    /// @dev Production mainnet NAVCalculator proxy (`script/config/deployments/1.json`); deployed at 25,783,772.
+    address constant NAV = 0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214;
     address constant WETH = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
-    /// @dev The feed registered for rsETH on `NAV` at FORK_BLOCK (its only primary feed).
-    address constant REGISTERED_RSETH_FEED = 0xcf359A24511f6CEBE19125FE733338FCAe28Fc2E;
-    uint256 constant FORK_BLOCK = 25_491_000;
+    /// @dev The production rsETH feed (`deployments/1.json` `customPriceFeeds.rsETH`), registered on `NAV` from block
+    ///      26,343,693 as rsETH's only feed.
+    address constant REGISTERED_RSETH_FEED = 0xb5A6993335B046C373a637b4200446613302D9fF;
+    uint256 constant FORK_BLOCK = 26_400_000;
     /// @dev Inside the real LRTOracle pause window (paused from <= 25_000_000 to 25_101_232; rsETHPrice frozen).
     uint256 constant PAUSED_BLOCK = 25_094_940;
 
@@ -37,7 +39,7 @@ contract rsETH_CustomPriceFeedForkTest is TestEnvConfigurator {
 
     function _expectedPrice() internal view returns (uint256) {
         INAVCalculator.PriceFeedData memory pd = INAVCalculator(NAV).getPriceData(WETH);
-        return (IRsethRateProvider(RATE_PROVIDER).getLatestRate() * uint256(pd.price)) / 1e18;
+        return (IRsETHRateProvider(RATE_PROVIDER).getLatestRate() * uint256(pd.price)) / 1e18;
     }
 
     /// @dev In-EVM ground truth: rateProvider.getLatestRate() (18 dec) * NAV base/USD (8 dec) / 1e18.
@@ -48,7 +50,7 @@ contract rsETH_CustomPriceFeedForkTest is TestEnvConfigurator {
     }
 
     function test_liveOracleResolvesViaProviderAndIsUnpaused() public view {
-        assertEq(IRsethRateProvider(RATE_PROVIDER).rsETHPriceOracle(), LRT_ORACLE, "provider -> LRTOracle");
+        assertEq(IRsETHRateProvider(RATE_PROVIDER).rsETHPriceOracle(), LRT_ORACLE, "provider -> LRTOracle");
         assertFalse(IKelpLRTOracle(LRT_ORACLE).paused(), "LRTOracle unpaused at FORK_BLOCK");
         (, int256 answer,, uint256 updatedAt,) = rsEthPriceOracle.latestRoundData();
         assertEq(uint256(answer), _expectedPrice(), "fresh answer");
@@ -68,9 +70,13 @@ contract rsETH_CustomPriceFeedForkTest is TestEnvConfigurator {
         assertGt(updatedAt, 0, "base leg timestamp kept: usable-stale, not rate-only");
     }
 
-    /// @dev The live NAV with this feed's code at its registered rsETH feed: while the oracle is paused the NAV keeps
-    ///      rsETH's price and flags it stale (no fresh feed).
+    /// @dev The production NAV with this feed's code at its registered rsETH feed: while the oracle is paused the NAV
+    ///      keeps rsETH's price and flags it stale (no fresh feed).
     function test_nav_mockedOraclePause_rsEthPriceKeptAndStale() public {
+        IPrices.PriceFeedConfig[] memory feeds = IPrices(NAV).getPriceFeeds(RSETH);
+        assertEq(feeds.length, 1, "rsETH has one feed on the production NAV");
+        assertEq(feeds[0].priceFeed, REGISTERED_RSETH_FEED, "production rsETH feed registered");
+
         vm.etch(REGISTERED_RSETH_FEED, address(rsEthPriceOracle).code);
 
         INAVCalculator.PriceFeedData memory live = INAVCalculator(NAV).getPriceData(RSETH);
@@ -97,7 +103,7 @@ contract rsETH_CustomPriceFeedForkTest is TestEnvConfigurator {
         rsETH_CustomPriceFeed feed = new rsETH_CustomPriceFeed(RSETH, RATE_PROVIDER, address(mockNav), WETH);
 
         (uint256 price, bool stale) = feed.getLatestPrice();
-        assertEq(price, (IRsethRateProvider(RATE_PROVIDER).getLatestRate() * 3000e8) / 1e18, "price kept");
+        assertEq(price, (IRsETHRateProvider(RATE_PROVIDER).getLatestRate() * 3000e8) / 1e18, "price kept");
         assertTrue(stale, "stale during the real pause");
 
         (, int256 answer,, uint256 updatedAt,) = feed.latestRoundData();

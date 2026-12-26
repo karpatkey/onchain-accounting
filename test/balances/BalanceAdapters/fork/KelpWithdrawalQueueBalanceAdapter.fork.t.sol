@@ -17,7 +17,7 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 
 /// @notice Kelp's LRTOracle — the adapter's pause-flag surface plus the two prices the manager's
 ///         `getExpectedAssetAmount` divides.
-interface IKelpLRTOracle is ILRTOracle {
+interface IKelpLRTOraclePrices is ILRTOracle {
     function rsETHPrice() external view returns (uint256);
     function getAssetPrice(address asset) external view returns (uint256);
 }
@@ -26,9 +26,9 @@ interface IKelpLRTOracle is ILRTOracle {
 bytes32 constant LRT_ORACLE = keccak256("LRT_ORACLE");
 
 /// @dev Kelp's real oracle, resolved on the fork as the manager resolves it (`lrtConfig.getContract(LRT_ORACLE)`).
-function kelpOracle(address withdrawalManager) view returns (IKelpLRTOracle) {
+function kelpOracle(address withdrawalManager) view returns (IKelpLRTOraclePrices) {
     address config = ILRTWithdrawalManager(withdrawalManager).lrtConfig();
-    return IKelpLRTOracle(ILRTConfig(config).getContract(LRT_ORACLE));
+    return IKelpLRTOraclePrices(ILRTConfig(config).getContract(LRT_ORACLE));
 }
 
 /// @title KelpWithdrawalQueueBalanceAdapterForkTest
@@ -346,18 +346,18 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
     /// @dev Resolves Kelp's oracle on the fork exactly as the manager does (`lrtConfig.getContract(LRT_ORACLE)`) and
     ///      mocks its `rsETHPrice()` to 90% of the real value, leaving every asset price real. Returns the oracle and
     ///      the mocked price.
-    function _dropRsETHPrice() internal returns (IKelpLRTOracle lrtOracle, uint256 mockedPrice) {
+    function _dropRsETHPrice() internal returns (IKelpLRTOraclePrices lrtOracle, uint256 mockedPrice) {
         lrtOracle = kelpOracle(WITHDRAWAL_MANAGER);
         assertFalse(lrtOracle.paused(), "real state: oracle unpaused at the pin");
         uint256 realPrice = lrtOracle.rsETHPrice();
         mockedPrice = realPrice * 9 / 10;
-        vm.mockCall(address(lrtOracle), abi.encodeCall(IKelpLRTOracle.rsETHPrice, ()), abi.encode(mockedPrice));
+        vm.mockCall(address(lrtOracle), abi.encodeCall(IKelpLRTOraclePrices.rsETHPrice, ()), abi.encode(mockedPrice));
         assertEq(lrtOracle.rsETHPrice(), mockedPrice, "oracle price mocked");
     }
 
     /// @dev Mocks the real oracle's `paused()` to true; everything else stays real.
     function _pauseOracle() internal {
-        IKelpLRTOracle lrtOracle = kelpOracle(WITHDRAWAL_MANAGER);
+        IKelpLRTOraclePrices lrtOracle = kelpOracle(WITHDRAWAL_MANAGER);
         assertFalse(lrtOracle.paused(), "real state: oracle unpaused at the pin");
         vm.mockCall(address(lrtOracle), abi.encodeCall(ILRTOracle.paused, ()), abi.encode(true));
     }
@@ -365,7 +365,7 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
     /// @dev Raw request read plus the live payout cap Kelp's unlock would apply at the mocked price, computed here from
     ///      the oracle's own prices (`rsETHUnstaked * rsETHPrice / assetPrice`) — NOT via `getExpectedAssetAmount`, so
     ///      the expectation does not depend on the adapter's chosen source.
-    function _request(IKelpLRTOracle lrtOracle, uint256 mockedPrice, address asset, uint256 index)
+    function _request(IKelpLRTOraclePrices lrtOracle, uint256 mockedPrice, address asset, uint256 index)
         internal
         view
         returns (uint256 stored, uint256 live, uint256 userNonce)
@@ -398,7 +398,7 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
         ILRTWithdrawalManager manager = ILRTWithdrawalManager(WITHDRAWAL_MANAGER);
         uint256 stethCursor = manager.nextLockedNonce(MAINNET_STETH);
         uint256 nethCursor = manager.nextLockedNonce(NATIVE_ETH);
-        (IKelpLRTOracle lrtOracle, uint256 mockedPrice) = _dropRsETHPrice();
+        (IKelpLRTOraclePrices lrtOracle, uint256 mockedPrice) = _dropRsETHPrice();
 
         (uint256 stored0, uint256 live0, uint256 nonce0) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 0);
         (uint256 stored1, uint256 live1, uint256 nonce1) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 1);
@@ -427,7 +427,7 @@ contract KelpWithdrawalQueueBalanceAdapterForkTest_Fresh is BalanceAdapterTestBa
     ///         drop leaves it at its stored amount while its pending sibling is capped. HOLDER has no unlocked request at
     ///         the pin, so the cursor is mocked one past request 7177 (the manager and oracle are otherwise real).
     function test_rsETHPriceDrop_unlockedRequestKeepsStoredAmount() public {
-        (IKelpLRTOracle lrtOracle, uint256 mockedPrice) = _dropRsETHPrice();
+        (IKelpLRTOraclePrices lrtOracle, uint256 mockedPrice) = _dropRsETHPrice();
         (uint256 stored0, uint256 live0, uint256 nonce0) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 0);
         (uint256 stored1, uint256 live1, uint256 nonce1) = _request(lrtOracle, mockedPrice, MAINNET_STETH, 1);
         vm.mockCall(

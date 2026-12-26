@@ -204,7 +204,7 @@ contract rsETH_CustomPriceFeedTest is Test {
 
 /// @title rsETH_CustomPriceFeed on a real NAVCalculator (no fork)
 /// @dev While Kelp's oracle is paused, wallet rsETH keeps the same value and is listed in `stalePriceAssets`.
-contract rsETH_CustomPriceFeedNavTest is SuperTest {
+contract rsETH_CustomPriceFeedNAVTest is SuperTest {
     uint256 constant RATE = 1.0875e18;
 
     Mock_ERC20 rsEth;

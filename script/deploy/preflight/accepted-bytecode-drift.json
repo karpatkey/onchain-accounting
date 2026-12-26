@@ -293,7 +293,7 @@
       "key": "customPriceFeeds.rsETH",
       "reason": "IN SCOPE, PENDING REDEPLOY (issue #384 review: wallet rsETH flagged stale while Kelp's oracle is paused): this tree fixes the contract, so the code at the recorded address is one generation behind by design. The fix only reaches the NAV once the successor is deployed and swapped in; until then the live code is the pre-fix code and reads STALE here. Expected, not a defect.",
       "recorded": "2026-12-26",
-      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). Delete this entry when the deployment record points at the successor - the audit then stops auditing this address and the two-way check fails until it is gone.",
+      "action": "Redeploy and swap per script/deploy/PENDING_REDEPLOYS.md (Wave 1). A retired custom feed stays audited under retiredCustomPriceFeeds, so this entry neither dangles nor fails when the record moves: keep it until the swap has removed this feed from the NAV (deleting it earlier fails the job with RETIRED_BUT_REGISTERED), then delete it by hand - nothing fails to remind you.",
       "scope": "IN SCOPE (pending redeploy, PENDING_REDEPLOYS.md Wave 1)"
     }
   }

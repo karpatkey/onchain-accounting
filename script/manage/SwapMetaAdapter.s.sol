@@ -336,8 +336,10 @@ contract SwapMetaAdapter is BaseDeployScript {
         }
     }
 
-    /// @dev Records deliberately blank disabled adapters (`""`, `null`, a `YOUR_` placeholder); those read as
-    ///      address(0) so `plan()` logs and skips them instead of reverting.
+    /// @dev The deployment records deliberately blank disabled adapters as `""` (e.g. `RenzoRestakedEthWalletMeta`
+    ///      in `1.json` / `42161.json`); those read as address(0) so `plan()` logs and skips them instead of
+    ///      reverting. JSON `null` and `YOUR_` placeholders are treated as absent too, so a hand-edited or future
+    ///      record cannot make `plan()` revert either. A missing key is also address(0).
     function _addrOrZero(string memory json, string memory ptr) internal view returns (address) {
         if (!vm.keyExistsJson(json, ptr)) return address(0);
         string memory s = vm.parseJsonString(json, ptr); // JSON null decodes as the string "null"

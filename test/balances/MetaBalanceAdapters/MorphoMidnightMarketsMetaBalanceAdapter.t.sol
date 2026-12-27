@@ -362,6 +362,8 @@ contract MorphoMidnightMarketsMetaBalanceAdapterTest is BalanceAdapterTestBase {
 
 /// @notice Mock of the Midnight reads the adapter uses, with the deployed contract's behaviour for an uncreated
 ///         market: `position` answers zeros, `tickSpacing` answers 0 and `toMarket` reverts.
+/// @dev Keeps each market in contract code, as Midnight does: read from storage, a 128-collateral market would cost
+///      more than a label read is given.
 contract MockMidnight {
     error MarketNotCreated();
 
@@ -373,7 +375,7 @@ contract MockMidnight {
         mapping(uint256 => uint128) collateral;
     }
 
-    mapping(bytes32 => bytes) private _markets;
+    mapping(bytes32 => address) private _markets;
     mapping(bytes32 => mapping(address => Stored)) private _positions;
 
     function createMarket(bytes32 id, address loanToken, address[] memory collaterals, uint256 maturity) external {
@@ -386,7 +388,14 @@ contract MockMidnight {
         for (uint256 i; i < collaterals.length; ++i) {
             market.collateralParams[i] = IMidnight.CollateralParams(collaterals[i], 0.86e18, 0.3e18, address(1));
         }
-        _markets[id] = abi.encode(market);
+        // Init code that returns whatever follows its own 11 bytes.
+        bytes memory initCode = abi.encodePacked(hex"600b380380600b5f395ff3", abi.encode(market));
+        address stored;
+        assembly ("memory-safe") {
+            stored := create(0, add(initCode, 0x20), mload(initCode))
+        }
+        require(stored != address(0), "market not stored");
+        _markets[id] = stored;
     }
 
     function setCollateral(bytes32 id, address user, uint256 index, uint128 amount) external {
@@ -418,12 +427,12 @@ contract MockMidnight {
     }
 
     function tickSpacing(bytes32 id) external view returns (uint8) {
-        return _markets[id].length == 0 ? 0 : 4;
+        return _markets[id] == address(0) ? 0 : 4;
     }
 
     function toMarket(bytes32 id) external view returns (IMidnight.Market memory) {
-        if (_markets[id].length == 0) revert MarketNotCreated();
-        return abi.decode(_markets[id], (IMidnight.Market));
+        if (_markets[id] == address(0)) revert MarketNotCreated();
+        return abi.decode(_markets[id].code, (IMidnight.Market));
     }
 
     function updatePositionView(IMidnight.Market memory market, bytes32 id, address user)
@@ -431,7 +440,7 @@ contract MockMidnight {
         view
         returns (uint128, uint128, uint128)
     {
-        require(keccak256(abi.encode(market)) == keccak256(_markets[id]), "market does not match the id");
+        require(keccak256(abi.encode(market)) == keccak256(_markets[id].code), "market does not match the id");
         return (_positions[id][user].claimable, 0, 0);
     }
 }

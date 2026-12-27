@@ -89,9 +89,11 @@ A subscriber then gains, and a redeemer loses, at most 0.25% of the money they b
 Nothing in this repo enforces either rule: the process that opens the loan has to. **Accepting this ADR means accepting
 what is left under the cap.**
 
-**Fees.** The step is a loss on the day of the borrow, and the carry that follows shows as a gain. With a high-water mark
-that only defers the performance fee. A performance fee without one, or a mark that is reset during a term, would
-charge depositors for the recovery.
+**Fees.** The step is a loss on the day of the borrow, and the carry that follows shows as a gain. The Funds are to use
+`ExactWatermarkFee` (karpatkey/onchain-investment-vehicles), which charges only above its watermark and does not lower
+the watermark when the price falls. So the step only defers the performance fee, and the recovery is not charged. The
+watermark is set by the module's first call: **switch a Fund to it before its first Midnight loan**, because a
+watermark set while a loan is open sits on the lowered NAV, and the recovery is then charged once.
 
 **After maturity the debt still shows at face, but the position is at risk.** From the first second past maturity
 anyone can liquidate it, healthy or not, for a bonus that grows over 60 minutes to 7.41% of the amount repaid on the

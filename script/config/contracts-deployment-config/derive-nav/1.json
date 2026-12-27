@@ -1,0 +1,71 @@
+{
+  "$comment": "Constructor arguments of the contracts karpatkey/onchain-accounting pull request 372 needs on Ethereum (DeriveOptionPricer, DeriveCelestiaAttestedBalanceAdapter; DeriveRecordReader is the pinned external library), read by script/deploy/12_DeployDeriveNav.s.sol. Ethereum only: Derive's VerifiableApp (VAPP) lives there. Nothing here registers anything on the NAV Calculator; a deploy puts code on chain and prices nothing (docs/decisions/0031, 'Before acceptance'). The HYPE feed of pull request 380 is not in this file and is not deployed here.",
+  "chainId": 1,
+  "vapp": "0xd330145C17fB6EF2a21ACf1275Ce683A305F58BB",
+  "programVKey": "0x00bc954fe627a8c36173e608608795425e22b4134914c7da5bd233b4718c855b",
+  "verifier": "0x3B6041173B80E77f038f3F2C0f9744f04837185e",
+  "navCalculator": "0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214",
+  "$adminComment": "DEFAULT_ADMIN_ROLE of the adapter (it grants SUBMITTER_ROLE) goes to the security-council Safe at construction: script/config/chains/1.json addresses.securityCouncil, not a key. It is a constructor argument, so changing it moves the adapter's address; hand the role over after deploy only if this choice is reversed (grantRole then renounceRole).",
+  "cashAsset": "0x57B03E14d409ADC7fAb6CFc44b5886CAD2D5f02b",
+  "assets": [
+    {
+      "symbol": "USDC",
+      "deriveAsset": "0x57B03E14d409ADC7fAb6CFc44b5886CAD2D5f02b",
+      "token": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+    },
+    {
+      "symbol": "USDT",
+      "deriveAsset": "0x5E72430EC945CCc183c34e2860FFC2b5bac712c2",
+      "token": "0xdAC17F958D2ee523a2206206994597C13D831ec7"
+    },
+    {
+      "symbol": "HYPE",
+      "deriveAsset": "0x2dd469DB6ee0dBF0277F0f3021fd8a6486A751ce",
+      "token": "0x0762365e088Fb8D285b295d782BB7b23690713e2"
+    }
+  ],
+  "$pricerComment": "DeriveOptionPricer constructor: option markets with their Derive-chain (957) signed-feed contracts, the two feed signers, and the collateral that is priced at a market's spot. Source: script/test/derive-celestia-proof.py (OPTION_MARKETS, FEED_CONTRACTS, FEED_SIGNERS, COLLATERAL_SPOTS) and test/integration/derive-celestia/hype_split_122119_cdp.json (optionAssets, feedContracts, signers). Rotating a signer or a feed contract means a new pricer and a new adapter.",
+  "markets": [
+    {
+      "symbol": "ETH",
+      "optionAsset": "0x4bb4c3cdc7562f08e9910a0c7d8bb7e108861eb4",
+      "spotFeed": "0x727aD65db6aE99DB5Dbee8F202846DD6009bf6D5",
+      "forwardFeed": "0x791A570F5785FBdb02EA5C7a794c43111ae2f948",
+      "rateFeed": "0x14062Edef4E2b7bd5399929E014a271A22dF77E3",
+      "volFeed": "0xb27cb6b08e6c298C8634D73D5F6649665e90d160"
+    },
+    {
+      "symbol": "BTC",
+      "optionAsset": "0xd0711b9ebe84b778483709cde62bacfdbae13623",
+      "spotFeed": "0x5Eb59391e7870807aD2C8792E8c5e75838E0fdb0",
+      "forwardFeed": "0x958c54bFACc0E2dee586564B31Bf3F171f256279",
+      "rateFeed": "0x37D299d9D83186B6043E68c00D58b1F59C965461",
+      "volFeed": "0x388341d9E5A7D7d5accD738B2a31b0622E0c1b87"
+    },
+    {
+      "symbol": "HYPE",
+      "optionAsset": "0x7344bf2afff9afcd6d024865fc0ca53bf03464d9",
+      "spotFeed": "0x4fdeC4F8cfA5bddedbc60338516F3cb6ba03b143",
+      "forwardFeed": "0x0f79fA7bD5C098b99743a9714bcD11f219C9b695",
+      "rateFeed": "0x18522e5D09F3a6964Fc094C230bFcB1AB27e0f17",
+      "volFeed": "0x481916590863053eA2d8F21B64Ee9429820512d1"
+    }
+  ],
+  "signers": [
+    "0xe92024520e22adc1b93e2084e8846122ef1b4f18",
+    "0xee688353d3faf5eb7253dfb8824b6c764d98e763"
+  ],
+  "collateralSpots": [
+    {
+      "symbol": "HYPE",
+      "collateralAsset": "0x2dd469DB6ee0dBF0277F0f3021fd8a6486A751ce",
+      "optionAsset": "0x7344bf2afff9afcd6d024865fc0ca53bf03464d9"
+    }
+  ],
+  "$expectedComment": "Predicted CREATE2 addresses of this tree (canonical factory 0x4e59b44847b379578588920cA78FbF26c0B4956C, salt keccak256(name ++ uint256(version)), versions in script/deploy/DeploySalts.sol). The script recomputes every address from this tree's compile output and this file and refuses to run when one differs: a changed source, compiler setting, argument or salt cannot reach chain unnoticed. Filled from `forge script ... --sig 'predict()'`.",
+  "expected": {
+    "DeriveRecordReader": "0xB4d11C79592B9a704b25e0E5c493e9850d65695C",
+    "DeriveOptionPricer": "0xD31B2CBD5091f621daCaf3f8727b907399cE2c53",
+    "DeriveCelestiaAttestedBalanceAdapter": "0x48845e972341Af92a8f043A635ace78f989d491F"
+  }
+}

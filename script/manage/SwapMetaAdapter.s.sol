@@ -376,8 +376,9 @@ contract SwapMetaAdapter is BaseDeployScript {
 
         for (uint256 i; i < names.length; ++i) {
             string memory ptr = string.concat(".balanceAdapters.", names[i]);
-            address newA = vm.keyExistsJson(record, ptr) ? vm.parseJsonAddress(record, ptr) : address(0);
-            address old = vm.keyExistsJson(preSwap, ptr) ? vm.parseJsonAddress(preSwap, ptr) : address(0);
+            // Blanked disabled keys (`""`, e.g. Renzo on 1 and 42161) read as zero and are skipped below.
+            address newA = ConfigReader.readAddrOrZero(vm, record, ptr);
+            address old = ConfigReader.readAddrOrZero(vm, preSwap, ptr);
 
             // Skip anything this swap does not touch: absent in either file, address unchanged, or the
             // predecessor is no longer registered (already swapped, or never live). Log every skip with its

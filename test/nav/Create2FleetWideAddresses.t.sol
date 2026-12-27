@@ -40,6 +40,9 @@ import {
 import {
     YieldBasisMarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/YieldBasisMarketsMetaBalanceAdapter.sol";
+import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
 
 /// @title Create2FleetWideAddresses — pins the addresses that must be identical on every chain
 /// @notice Derives each CREATE2 address from (creation code, NAV proxy, salt) and asserts it equals the value
@@ -58,6 +61,10 @@ import {
 ///      by re-deriving under several `chainId` values — if someone adds a chain-varying constructor argument,
 ///      that test fails rather than the fleet quietly fragmenting into per-chain addresses, which is exactly
 ///      how the pre-2026-08-19 deployment ended up with 14 registry addresses and up to 5 per adapter.
+///
+///      **A pin can run ahead of the deployment.** When a PR changes a deployed adapter's code, it re-pins here to
+///      the successor's address before anything is deployed there; `script/deploy/PENDING_REDEPLOYS.md` lists
+///      every such pin with the live address it will replace.
 contract Create2FleetWideAddressesTest is Test {
     address constant CANONICAL_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address constant NAV_PROXY = 0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214;
@@ -69,6 +76,9 @@ contract Create2FleetWideAddressesTest is Test {
     address constant UNIV3_NPM = 0xC36442b4a4522E871399CD717aBDD847Ab11FE88;
     /// @dev Gnosis hosts its own Uniswap V3 deployment; its NPM is NOT the canonical one above.
     address constant GNOSIS_UNIV3_NPM = 0xAE8fbE656a77519a7490054274910129c9244FA3;
+    /// @dev Robinhood Chain (4663) hosts its own Uniswap V3 deployment. The repo has no 4663 chain config yet
+    ///      (issue #352), so this constant stands in for the config read.
+    address constant ROBINHOOD_UNIV3_NPM = 0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3;
 
     /// @dev Morpho on Ethereum and Base. Arbitrum deployed later at a different address (see below).
     address constant MORPHO_ETH_BASE = 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb;
@@ -164,7 +174,7 @@ contract Create2FleetWideAddressesTest is Test {
                 "FluidVaultsMetaBalanceAdapter",
                 DeploySalts.FLUID_VAULTS_META
             ),
-            0x161EB6952Ffc4319a05bd8FEBB1B90283F267005,
+            0x7c7658E2F43809b9C05FA4FeF483E81B67023a41,
             "FluidVaultsMeta address moved - see DEPLOYED_ADDRESSES.md"
         );
 
@@ -209,7 +219,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("YoVaultsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3,
+            0x3225007768075497497F858a6634b7533D743536,
             "YoVaultsMeta address moved - re-derive the governance batch calldata"
         );
     }
@@ -223,7 +233,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("OriginARMsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179,
+            0x8A1Fbc52FC6E5D0BCc828F8dfb00536A73E36220,
             "OriginARMsMeta address moved - re-derive the governance batch calldata"
         );
     }
@@ -252,12 +262,12 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("OriginARMWithdrawalQueueAssistant CREATE2 address", assistant);
         assertEq(
             adapter,
-            0x87fEECcF22B9CE436E71c3921d6124957abc119F,
+            0xe715caDE30924b7DA7D0252358E67a2407Ad8f21,
             "OriginARMWithdrawalQueueAssisted address moved - re-derive the governance batch calldata"
         );
         assertEq(
             assistant,
-            0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E,
+            0x0544DA1A7d29F186C9b9755d8Ab9d53b033615e4,
             "OriginARMWithdrawalQueueAssistant address moved - update the roles that DELEGATECALL it"
         );
     }
@@ -271,9 +281,44 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("YieldBasisMarketsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0x8A301651eD393029E75eDC8383A90bF79332c2d3,
+            0x9255AD908b0bd1966183EdE1E9e60Be9C6293f1b,
             "YieldBasisMarketsMeta address moved - re-derive the governance batch calldata"
         );
+    }
+
+    /// @notice NOT YET DEPLOYED. The adapter binds `(positionManager, NAV)`, so its address is per NPM: chain 1 is
+    ///         derived from the deploy config the way script 04 reads it, Robinhood Chain (4663) from
+    ///         `ROBINHOOD_UNIV3_NPM` because 4663 has no config here. Same scheduling caveat as
+    ///         {testYoVaultsMetaAddress}.
+    function testUniswapV3PositionVaultsMetaAddress() public {
+        address npm = _configAddr(1, "UniswapV3PositionVaultsMeta", "positionManager");
+        assertEq(npm, UNIV3_NPM, "chain 1 positionManager is no longer the canonical NonfungiblePositionManager");
+        bytes memory code = type(UniswapV3PositionVaultsMetaBalanceAdapter).creationCode;
+        address onEth = _deriveWithArgs(
+            code,
+            abi.encode(npm, NAV_PROXY),
+            "UniswapV3PositionVaultsMetaBalanceAdapter",
+            DeploySalts.UNISWAP_V3_POSITION_VAULTS_META
+        );
+        address onRobinhood = _deriveWithArgs(
+            code,
+            abi.encode(ROBINHOOD_UNIV3_NPM, NAV_PROXY),
+            "UniswapV3PositionVaultsMetaBalanceAdapter",
+            DeploySalts.UNISWAP_V3_POSITION_VAULTS_META
+        );
+        emit log_named_address("UniswapV3PositionVaultsMeta (Ethereum) CREATE2 address", onEth);
+        emit log_named_address("UniswapV3PositionVaultsMeta (Robinhood) CREATE2 address", onRobinhood);
+        assertEq(
+            onEth,
+            0xcFdD18dEC07EcB4D957Bf9DCAfC80E95B5AEae53,
+            "UniswapV3PositionVaultsMeta (Ethereum) address moved - re-derive the governance batch calldata"
+        );
+        assertEq(
+            onRobinhood,
+            0x6Cc532887D47F0B9E2C4224694B2F0CF2213041a,
+            "UniswapV3PositionVaultsMeta (Robinhood) address moved - re-derive the governance batch calldata"
+        );
+        assertTrue(onRobinhood != onEth, "Robinhood must bind its OWN NonfungiblePositionManager");
     }
 
     function testAssetKindRegistryAddress() public pure {
@@ -368,7 +413,7 @@ contract Create2FleetWideAddressesTest is Test {
                 "MorphoVaultsMetaBalanceAdapter",
                 DeploySalts.MORPHO_VAULTS_META
             ),
-            0x72a012B30b240458C3f79fd20E5c2A907d77e54f,
+            0x9E0B211cd81f0119E4faA08e345B7fc18fdAFBDc,
             "MorphoVaultsMeta moved"
         );
         assertEq(
@@ -377,7 +422,7 @@ contract Create2FleetWideAddressesTest is Test {
                 "SymbioticVaultsMetaBalanceAdapter",
                 DeploySalts.SYMBIOTIC_VAULTS_META
             ),
-            0x320699dE0693d71C28f5559a68635495AdA0826c,
+            0xF736fCE59B83B3aD2f5BD8930e88d71125017CC9,
             "SymbioticVaultsMeta moved"
         );
     }

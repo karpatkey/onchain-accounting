@@ -36,6 +36,8 @@ pragma solidity ^0.8;
 ///        BALANCER_V2_POOLS                → (bytes32 poolId)
 ///        UNISWAP_V3 / PANCAKESWAP_V3     → (address pool); NFT tokenId in positionInstanceId (bytes32(tokenId))
 ///        UNISWAP_V2 / PANCAKESWAP_V2     → (address pair)
+///        KPK_UNISWAP_V3_POSITION_VAULTS  → (address vault): up to four legs sharing it, Supplied and Fees in each pool
+///                                          token, told apart by positionKind and balanceAsset
 ///        COMPOUND_V3_COMETS / FLUID_FTOKENS     → (address comet / fToken)
 ///        MERKL                           → (address distributor) — reward token is in balanceAsset, not positionId
 ///        DERIVE_V3_SUBACCOUNTS           → (address verifiableApp) — collateral token is in balanceAsset; the
@@ -88,6 +90,9 @@ library ProtocolIds {
     bytes32 internal constant GEARBOX = keccak256("gearbox");
     bytes32 internal constant STAKEWISE = keccak256("stakewise");
     bytes32 internal constant COMPOUND = keccak256("compound");
+    // kpk's own products. A kpk vault holding a Uniswap V3 position is filed here, not under UNISWAP: the account
+    // holds the vault's shares, never the NFT, and what it is paid is set by the vault's redeem.
+    bytes32 internal constant KPK = keccak256("kpk");
 
     // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
     // Ecosystem ids — the broad `PositionBalance.protocolId` (grouping / roll-up layer). Several per-product slugs
@@ -129,6 +134,7 @@ library ProtocolIds {
     bytes32 internal constant YO = keccak256("yo"); // YO Protocol; unversioned, so this is also the brand
     bytes32 internal constant ORIGIN = keccak256("origin"); // Origin Protocol; unversioned, so this is also the brand
     bytes32 internal constant YIELD_BASIS = keccak256("yield-basis"); // unversioned, so this is also the brand
+    bytes32 internal constant KPK_AMM_VAULTS = keccak256("kpk-amm-vaults"); // rolls up to the KPK brand
     // (CURVE below doubles as the Curve ecosystem id for CURVE_POOLS/CURVE_GAUGES.)
 
     // ── Per-product slugs (`protocolSubId`; selects the positionId decode schema) ──
@@ -154,6 +160,9 @@ library ProtocolIds {
     bytes32 internal constant UNISWAP_V2 = keccak256("uniswap-v2");
     bytes32 internal constant PANCAKESWAP_V3 = keccak256("pancakeswap-v3");
     bytes32 internal constant PANCAKESWAP_V2 = keccak256("pancakeswap-v2");
+
+    // kpk AMM vaults (UniswapV3PositionVault shares: Supplied + Fees in each pool token)
+    bytes32 internal constant KPK_UNISWAP_V3_POSITION_VAULTS = keccak256("kpk-uniswap-v3-position-vaults");
 
     // StakeWise
     bytes32 internal constant STAKEWISE_V3_VAULTS = keccak256("stakewise-v3-vaults");

@@ -235,6 +235,17 @@
     ],
     "$instanceComment_ybWeth": "0x2B9c9f3BdcEb5d8E36a4704F08a78Fca53343cEa = Yield Basis 'yb-WETH' LT (ASSET_TOKEN WETH, 18 dp; gauge = staker() 0xd829456FD63Ada7DE0657714A3A7A26DE403E3D8, ERC-4626 over the LT). Neither the LT nor the gauge is a registered NAV asset. Held by the ETH Alpha Fund V2 Portfolio Safe."
   },
+  "UniswapV3PositionVaultsMeta": {
+    "enabled": true,
+    "$comment": "Meta-adapter (ADR 0010): kpk UniswapV3PositionVault shares, Supplied + Fees per pool token, identity kpk / kpk-amm-vaults / kpk-uniswap-v3-position-vaults. Registered via addMetaBalanceAdapter(adapter, instances).",
+    "instances": [
+      "0xBFCc17a2a504d029644e62F681AbD6E432FeA127",
+      "0xDf113d8E1296610DfB68ea9fcC81DA388BDf47D1",
+      "0x1dad4DDf302d77e1937F4f93ecB23f732699d33D",
+      "0xDe1AfE755CD599950E91255c283C96CcA29E5E5e"
+    ],
+    "$instanceComment_usdcWeth": "The four USDC/WETH vaults deployed 2026-11-20, all empty at the time of writing: 0.01% 0xBFCc17a2a504d029644e62F681AbD6E432FeA127 (pool 0xE0554a476A092703abdB3Ef35c80e0D76d32939F), 0.05% 0xDf113d8E1296610DfB68ea9fcC81DA388BDf47D1 (pool 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640), 0.3% 0x1dad4DDf302d77e1937F4f93ecB23f732699d33D (pool 0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8), 1% 0xDe1AfE755CD599950E91255c283C96CcA29E5E5e (pool 0x7BeA39867e4169DBe237d55C8242a8f2fcDcc387). USDC and WETH are both registered on the mainnet NAV (the adapter reports nothing for a vault unless both pool tokens are). The integration snapshot's mainnet fork block predates them, so the JSON-driven integration tests register four codeless instances that report nothing; the adapter's fork test covers them."
+  },
   "PolygonStakingMeta": {
     "enabled": true,
     "$comment": "Active Polygon PoS ValidatorShare set. SELECTION: all 209 live ValidatorShares were enumerated via StakeManager.getValidatorContract(1..209) and probed for every fixture account (2026-08-26); exactly one delegation exists - validator 192, share 0x97997023aab1d6b9760538eb621bf10cfcd84868 ('Delegated POL #c0', dPOLc0), held by 0x0EFcCBb9E2C09Ea29551879bd9Da32362b32fc89 at 106,114.233772 POL plus ~734 POL rewards. The other 208 are deliberately omitted: _instancePositions costs one external call PER CONFIGURED INSTANCE per account per NAV read, so registering all 209 would buy 208 empty results on every read. Adding one is an addMetaInstances TX, not a deploy. All 209 share a single implementation (0xbe63b977...e9e8) and answer getStakeAndRewards, so any of them can be added without a code change.",

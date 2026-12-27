@@ -149,6 +149,10 @@ import {
 import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
+import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
+import {MockPositionManager} from "test/balances/MetaBalanceAdapters/uniswap/UniswapV3Mocks.sol";
 import {BalancesHarness} from "test/balances/Balances.t.sol";
 
 /// @dev Minimal deployed-bytecode stub. Several adapter constructors assert `code.length > 0` on their pinned
@@ -205,6 +209,20 @@ contract StaderConfigStub {
     }
 }
 
+/// @dev Lido's constructor resolves `withdrawalQueue.STETH()` and `requireContract`s the result.
+contract LidoWithdrawalQueueStub {
+    address public immutable STETH_ADDR;
+
+    constructor() {
+        STETH_ADDR = address(new CodeStub());
+    }
+
+    // solhint-disable-next-line func-name-mixedcase
+    function STETH() external view returns (address) {
+        return STETH_ADDR;
+    }
+}
+
 contract StaderWithdrawalManagerStub {
     address public immutable CONFIG;
 
@@ -254,7 +272,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @dev Number of concrete meta adapters. Pinned so adding one fails `test_metaAdapterCensus` until the
     ///      author also adds it to `test_everyMetaAdapterReportsItsProtocolName`.
-    uint256 internal constant META_ADAPTER_COUNT = 44;
+    uint256 internal constant META_ADAPTER_COUNT = 45;
 
     /// @dev Number of concrete plain + assisted adapters, i.e. the family whose name is a bytecode LITERAL rather
     ///      than derived. Pinned so adding one fails `test_hardcodedAdapterCensus` until the author also adds it to
@@ -322,7 +340,10 @@ contract ProtocolNameConsistencyTest is Test {
             new KelpWithdrawalQueueBalanceAdapter(stub, address(nav)).protocolName(), ProtocolNames.KELP, "Kelp DAO"
         );
         assertEq(
-            new LidoWithdrawalQueueBalanceAdapter(stub, stub, address(nav)).protocolName(), ProtocolNames.LIDO, "Lido"
+            new LidoWithdrawalQueueBalanceAdapter(address(new LidoWithdrawalQueueStub()), stub, address(nav))
+                .protocolName(),
+            ProtocolNames.LIDO,
+            "Lido"
         );
         assertEq(
             new StaderWithdrawalQueueBalanceAdapter(address(new StaderWithdrawalManagerStub()), stub, address(nav))
@@ -529,6 +550,14 @@ contract ProtocolNameConsistencyTest is Test {
         );
         i += _expectName(
             new UniswapV3PoolsMetaBalanceAdapter(stub, n).protocolName(), ProtocolNames.UNISWAP_V3, "UniswapV3Pools"
+        );
+        // Its constructor reads `factory()` off the position manager and requires a contract there.
+        MockPositionManager vaultNpm = new MockPositionManager();
+        vaultNpm.setFactory(stub);
+        i += _expectName(
+            new UniswapV3PositionVaultsMetaBalanceAdapter(address(vaultNpm), n).protocolName(),
+            ProtocolNames.KPK_AMM_VAULTS,
+            "UniswapV3PositionVaults"
         );
 
         // Wallet-held yield-token family: `protocolName()` derives from `_protocolId()` via forProtocolId —
@@ -750,7 +779,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @notice Distinct protocols must not collide on one display name — otherwise a consumer grouping by name
     ///         would merge two genuinely different protocols, the mirror image of the Umbrella bug.
-    /// @dev **Known limitation — this list is hand-maintained.** It covers all 37 `ProtocolNames` constants today,
+    /// @dev **Known limitation — this list is hand-maintained.** It covers all 40 `ProtocolNames` constants today,
     ///      but nothing forces it to stay complete: adding a constant without adding it here passes silently, so a
     ///      duplicate introduced by copy-pasting a neighbour (say `AAVE_V4 = "Aave V3"`) would never be compared
     ///      against anything and this test would report green on exactly the collision it exists to find. There is
@@ -760,7 +789,7 @@ contract ProtocolNameConsistencyTest is Test {
     ///      `PROTOCOL_NAME_COUNT` pinned to the array's own length would be a tautology, not a guard. So: when you
     ///      add a `ProtocolNames` constant, add it to this array by hand. Revisit once `foundry.toml` is free.
     function test_distinctProtocolsHaveDistinctNames() public pure {
-        string[38] memory names = [
+        string[41] memory names = [
             ProtocolNames.WALLET,
             ProtocolNames.AAVE_V3,
             ProtocolNames.SPARK,
@@ -798,6 +827,9 @@ contract ProtocolNameConsistencyTest is Test {
             ProtocolNames.RENZO,
             ProtocolNames.POLYGON,
             ProtocolNames.YO,
+            ProtocolNames.ORIGIN,
+            ProtocolNames.YIELD_BASIS,
+            ProtocolNames.KPK_AMM_VAULTS,
             ProtocolNames.DERIVE_V3
         ];
 

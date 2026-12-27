@@ -131,6 +131,9 @@ import {
 import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
+import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
 
 // Protocol mocks for the emitted-side join, reused from each adapter's own suite rather than re-written.
 import {TickMath} from "src/balances/MetaBalanceAdapters/uniswap/lib/TickMath.sol";
@@ -501,7 +504,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 
     /// @dev Pinned so adding an adapter fails `test_metaAdapterEnumerationCensus` until the author also adds it to
     ///      `test_everyMetaAdapter_advertisesItsCoordinateUnlessItDeclaresOtherwise`.
-    uint256 internal constant META_ADAPTER_COUNT = 44;
+    uint256 internal constant META_ADAPTER_COUNT = 45;
 
     /// @dev A coordinate with dirty high bits, for the two adapters whose instance is a raw `bytes32` rather than
     ///      an address. Deliberately un-address-like: it proves those adapters really do override
@@ -593,6 +596,12 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         i += _assertAdvertisesCoordinate(new PancakeSwapV3PoolsMetaBalanceAdapter(stub, n), "PancakeSwapV3Pools");
         i += _assertAdvertisesCoordinate(new UniswapV2PoolsMetaBalanceAdapter(n), "UniswapV2Pools");
         i += _assertAdvertisesCoordinate(new UniswapV3PoolsMetaBalanceAdapter(stub, n), "UniswapV3Pools");
+        // Its constructor reads `factory()` off the position manager and requires a contract there.
+        MockPositionManager vaultNpm = new MockPositionManager();
+        vaultNpm.setFactory(stub);
+        i += _assertAdvertisesCoordinate(
+            new UniswapV3PositionVaultsMetaBalanceAdapter(address(vaultNpm), n), "UniswapV3PositionVaults"
+        );
 
         // --- Wallet-held yield tokens ------------------------------------------------------------------------
         // The instance coordinate is the token address and the base `_instancePositionId` is not overridden,

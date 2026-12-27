@@ -749,8 +749,9 @@ endpoints do not answer** — including **polygon (137), a configured chain**.
 **That is endpoint availability, not Foundry reachability, and conflating the two is a trap.**
 `ConfigReader` assigns the resolved URL to `chainConfig.rpc` (`ConfigReader.sol:163`) and
 `BaseDeployScript.setUp` loads it (`BaseDeployScript.sol:28`) — but **nothing reads it after that**.
-There is no production read of `chainConfig.rpc` anywhere under `script/`, and `foundry.toml` declares
-neither `[rpc_endpoints]` nor `eth_rpc_url`, so Foundry never sees these URLs at all. The practical
+There is no production read of `chainConfig.rpc` anywhere under `script/`, and `foundry.toml` sets no
+`eth_rpc_url`, so Foundry never sees these URLs at all. (Its `[rpc_endpoints]` table holds Alchemy aliases
+for the fork tests; an alias applies only where it is named, e.g. `--rpc-url eth-mainnet`.) The practical
 consequence is **stronger** than "19 chains are unreachable": a broadcast needs an explicit
 `--rpc-url` on **every** chain, including the five where Alchemy does answer. A resolvable `rpc`
 field is not a substitute on any of them.
@@ -1631,13 +1632,14 @@ Idempotent and reconciling; safe to re-run. If a chain hits an RPC nonce race, r
 with `--slow`.
 
 `06` also configures `BridgeEscrow`, but it reads `BridgeEscrowProxy` from the deployment record
-(`06:31`) and **no chain has one** — so it logs `WARNING: BridgeEscrow not deployed, skipping Bridge
-configuration` (`06:37`) and skips the entire bridge block. The deferred bridge is therefore not
+(`run()`, top) and **no chain has one** — so it logs `WARNING: BridgeEscrow not deployed, skipping Bridge
+configuration` and skips the entire bridge block. The deferred bridge is therefore not
 touched at all by this step, not merely touched idempotently.
 
 - **Precondition:** 1.5, 1.6 **and 1.7** done. 1.7 (`04`) is the step that DEPLOYS the adapters this
-  step registers — run `06` without it and every adapter is absent from the record, so `06` takes
-  `if (deployed == address(0)) continue;` for all of them, registers nothing, and exits 0.
+  step registers — run `06` without it and every enabled adapter's key is still the blank 1.1 left, so
+  `06` reverts `RecordedAddressBlank` at the first one. (An adapter whose key is absent altogether is
+  skipped with a `[SKIP] enabled but not in the deployment record` line.)
 - **Post-condition:** `python3 script/deploy/preflight/verify_step.py 1.8` — `getAdapterCount()`
   matches 1.7 (`04` is what deploys adapters; 1.6 is `RegisterAssets` and produces no adapter count),
   every recorded adapter reports `isAdapterRegistered`, nothing is registered that is not
@@ -1908,7 +1910,7 @@ PR #141; do not let it slip again.
 
 ```bash
 python3 script/deploy/preflight/bytecode_audit.py 1 100
-# every entry must be CURRENT; no CURRENT_CODE_STALE_POINTER, no ORPHAN
+# every entry must be CURRENT; no CURRENT_CODE_STALE_POINTER, no CURRENT_CODE_ORPHAN_POINTER
 ```
 
 The audit resolves `ADAPTER()` on each assistant and checks **two** things — that it is in the

@@ -24,7 +24,9 @@ import "src/errors.sol";
 ///      than in `src/errors.sol`: both pinned libraries (`PriceFeedLib`, `NAVRegistryLib`) plain-import that file,
 ///      so adding to it would put this symbol inside both CREATE2 compilation closures for no benefit — nothing
 ///      outside this family raises or catches it. Keeping it file-local keeps this change provably pin-neutral.
-error CoordinateGasExhausted(address adapter, uint256 coordId, uint256 stipend, uint256 consumed);
+///      `budget` is the gas the loop held when it sampled, before forwarding the coordinate its stipend — the
+///      figure the classification is measured against (see {AssistedCoordCache._collect}).
+error CoordinateGasExhausted(address adapter, uint256 coordId, uint256 budget, uint256 consumed);
 
 /// @title AssistedCoordCache
 /// @author KPK
@@ -380,19 +382,40 @@ abstract contract AssistedCoordCache is IAssistedBalanceAdapter, AccessControl {
     ///      per-adapter try/catch would otherwise fail-open and drop the account's ENTIRE set). Coordinates whose
     ///      valuation is internally safe pay only the extra call frame (negligible on the async NAV read path, ADR 0017).
     ///
-    ///      **The isolation is deliberate and stays — but it must not absorb a STARVED coordinate.** A coordinate
-    ///      whose protocol read reverts has answered: it contributes nothing, and one bad NFT must not cost the
-    ///      account its other positions. Gas exhaustion is categorically different. The coordinate did not answer,
-    ///      recording it as zero legs silently deletes a real position, and — because a starved child takes 63/64
-    ///      of what the loop held — the ~1/64 residue cannot fund the coordinates AFTER it either, so one starved
-    ///      entry can quietly empty the rest of the list. `_collect` would still RETURN, so nothing downstream can
-    ///      tell the answer was partial: `PriceFeedLib._getAdapterPositions` only inspects its own catch arm, and
-    ///      this frame never reverted. That is the one failure this loop must not swallow, so it raises
-    ///      {CoordinateGasExhausted} instead.
+    ///      **The isolation is deliberate and stays — but a starvation that reaches it is raised, not absorbed.** A
+    ///      coordinate whose protocol read reverts has answered: it contributes nothing, and one bad NFT must not
+    ///      cost the account its other positions. Gas exhaustion is categorically different. The coordinate did not
+    ///      answer, recording it as zero legs silently deletes a real position, and — because a starved child takes
+    ///      63/64 of what the loop held — the ~1/64 residue cannot fund the coordinates AFTER it either, so one
+    ///      starved entry can quietly empty the rest of the list. `_collect` would still RETURN, so nothing
+    ///      downstream can tell the answer was partial: `PriceFeedLib._getAdapterPositions` only inspects its own
+    ///      catch arm, and this frame never reverted. So a coordinate whose valuation fails having consumed what
+    ///      {GasStipendLib.exhausted} calls exhaustion raises {CoordinateGasExhausted} instead.
     ///
-    ///      The classification is {GasStipendLib}'s, not restated here — the same shared threshold
-    ///      `MetaBalanceAdapter._positionsForInstances` and `PriceFeedLib._getAdapterPositions` use, so the three
-    ///      cannot drift apart.
+    ///      **This loop only sees a starvation that BUBBLES.** A member that wraps its own valuation reads in
+    ///      try/catch absorbs the out-of-gas inside {_valueCoord}, carries on with the ~1/64 handed back, and
+    ///      returns successfully with the coordinate missing — nothing failed from where this loop stands. Members
+    ///      must therefore let their valuation reads revert freely (this per-coordinate isolation already gives a
+    ///      genuine revert its fail-open answer) and try/catch only where no owed amount depends on the read (e.g.
+    ///      a read that only sets `isLocked`, where a starved read can at worst report a position locked).
+    ///
+    ///      **Measured against the frame, not the stipend.** This guard is nested beneath
+    ///      `PriceFeedLib._getAdapterPositions`, which classifies the whole adapter against the stipend S it
+    ///      forwarded and does not recognise this error's selector. Tested against its own forwarded stipend, this
+    ///      guard would fire at 7/8 · 63/64 ≈ 0.861 of its frame, below the outer 7/8: a coordinate failing in
+    ///      between raised here, the outer catch scored that a cheap benign revert, and every leg of the adapter
+    ///      was dropped with clean flags. Testing `consumed` against the `available` it sampled puts this
+    ///      threshold at or above the outer one — a raise here implies the outer call consumed at least
+    ///      7/8 · S + X/8 (X = what the adapter spent before sampling), so the outer guard always surfaces it.
+    ///      Same reasoning as `StaticCallLib.probeWordMetered`; the predicate itself is {GasStipendLib}'s.
+    ///
+    ///      **The trade this makes, accepted knowingly.** The inner trigger moves from ≈ 0.861 to 0.875 of the
+    ///      frame, so a failure costing between the two is now scored a genuine revert and drops only its own
+    ///      coordinate. Under the old operand it dropped every leg of the adapter silently when X was small, but
+    ///      raised loudly when X ≥ ~6-11% of the frame (the outer guard then saw ≥ 7/8 · S): that sub-case is now a
+    ///      silent single-coordinate omission. It needs a starved read ~9 levels deep that spends nearly all its
+    ///      gas at the bottom; closing it outright needs the outer guards to honour this selector, which they
+    ///      cannot without a NAV upgrade.
     ///
     ///      Direction note, so the severity is not overstated: this family emits credit legs only
     ///      (`isDebt = false` throughout), so swallowing a coordinate under-reports rather than over-reports. That
@@ -410,10 +433,9 @@ abstract contract AssistedCoordCache is IAssistedBalanceAdapter, AccessControl {
             new INAVCalculator.PositionBalance[](list.length * _maxLegsPerCoord());
         uint256 count;
         for (uint256 i; i < list.length; ++i) {
-            // One sample, used both to derive the stipend and to measure against it — see GasStipendLib.exhausted.
+            // One sample: it derives the stipend AND is the frame the failure is measured against.
             uint256 available = gasleft();
-            uint256 stipend = GasStipendLib.stipendFrom(available);
-            try this.valueCoordSelf{gas: stipend}(account, list[i], underlying) returns (
+            try this.valueCoordSelf{gas: GasStipendLib.stipendFrom(available)}(account, list[i], underlying) returns (
                 INAVCalculator.PositionBalance[] memory legs
             ) {
                 for (uint256 j; j < legs.length; ++j) {
@@ -421,8 +443,8 @@ abstract contract AssistedCoordCache is IAssistedBalanceAdapter, AccessControl {
                 }
             } catch {
                 uint256 consumed = available - gasleft();
-                if (GasStipendLib.exhausted(stipend, consumed)) {
-                    revert CoordinateGasExhausted(address(this), _coordId(list[i]), stipend, consumed);
+                if (GasStipendLib.exhausted(available, consumed)) {
+                    revert CoordinateGasExhausted(address(this), _coordId(list[i]), available, consumed);
                 }
             }
         }
@@ -479,8 +501,10 @@ abstract contract AssistedCoordCache is IAssistedBalanceAdapter, AccessControl {
     function _isDead(address account, bytes memory coord) internal view virtual returns (bool);
 
     /// @notice Values a single cached coordinate into its legs (empty if it contributes nothing — not owned, claimed,
-    ///         zero amount). Decodes `coord` and re-verifies ownership live. Reached only via the self-`staticcall` in
-    ///         {_collect}, so it MAY revert freely — the caller isolates it (a reverting coordinate is discarded).
+    ///         zero amount). Decodes `coord` and re-verifies ownership live. On the NAV read it is reached only via the
+    ///         self-`staticcall` in {_collect}, so it MAY revert freely — the caller isolates it (a reverting coordinate
+    ///         is discarded). It SHOULD NOT try/catch its own valuation reads: an out-of-gas absorbed here is invisible
+    ///         to {_collect}'s exhaustion guard and silently drops the coordinate.
     function _valueCoord(address account, bytes memory coord, INAVCalculator.Asset memory underlying)
         internal
         view

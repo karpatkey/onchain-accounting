@@ -72,6 +72,7 @@ performs the claimable/locked split.
 | `origin-arms` | `abi.encode(address arm)` (per ARM) | held shares only (`isLocked=false`); open redeem requests are `origin-arm-withdrawal` |
 | `origin-arm-withdrawal` | `abi.encode(address arm)` | one leg per request: locked until `claimTimestamp` has passed and the queue is covered (`queued <= claimable()`), then claimable |
 | `yield-basis-markets` | `abi.encode(address lt)` (per LT) | wallet (`Supplied`) + gauge-staked (`Staking`), both `isLocked=false` |
+| `kpk-uniswap-v3-position-vaults` | `abi.encode(address vault)` (per vault) | `Supplied` + `Fees` per pool token; every leg `isLocked=true` while the account lacks the vault's INVESTOR role (no redeem, no transfer out), else `false` |
 | `aave-v3-safety-module` | `abi.encode(address stakeToken)` (both staking legs; reward leg too) | locked stake (`isLocked=true`) + unlocked stake (`isLocked=false`, cooldown elapsed-and-in-window) |
 | `aave-v3-umbrella` | `abi.encode(address stakeToken)` (both staking legs; reward leg too) | locked stake (`isLocked=true`) + unlocked stake (`isLocked=false`, cooldown elapsed-and-in-window) |
 

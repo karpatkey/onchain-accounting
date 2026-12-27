@@ -48,6 +48,10 @@ interface IAcrossBridgeAdapter is IBridgeAdapter, IAcrossV3Receiver {
     /// @notice Thrown when bridge data is invalid (token/amount mismatch, or untrusted source)
     error InvalidBridgeData();
 
+    /// @notice Thrown when bridging a native asset: the SpokePool delivers the wrapped token (never native) to
+    ///         contract recipients, so wrapped natives are bridged as ERC20s instead
+    error NativeTokenNotSupported();
+
     //
     // State Variables (Public)
     //

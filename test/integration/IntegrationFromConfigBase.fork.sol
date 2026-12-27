@@ -127,6 +127,9 @@ import {
     UniswapV3PoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV3PoolsMetaBalanceAdapter.sol";
 import {
+    UniswapV3PositionVaultsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/UniswapV3PositionVaultsMetaBalanceAdapter.sol";
+import {
     UniswapV2PoolsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/uniswap/UniswapV2PoolsMetaBalanceAdapter.sol";
 import {
@@ -783,6 +786,9 @@ abstract contract IntegrationFromConfigBase is TestEnvConfigurator {
         if (_equals(name, "UniswapV3PoolsMeta")) {
             return _deployUniswapV3PoolsMeta(name, navAddr);
         }
+        if (_equals(name, "UniswapV3PositionVaultsMeta")) {
+            return _deployUniswapV3PositionVaultsMeta(name, navAddr);
+        }
         if (_equals(name, "PancakeSwapV3PoolsMeta")) {
             return _deployPancakeSwapV3PoolsMeta(name, navAddr);
         }
@@ -1012,6 +1018,13 @@ abstract contract IntegrationFromConfigBase is TestEnvConfigurator {
         // Meta-adapter: pool set configured via _configureMetaInstances (nav-config instances). NFTs are
         // enumerated on-chain, so no assistant/tokenId seeding is needed.
         return address(new UniswapV3PoolsMetaBalanceAdapter(positionManager, navAddr));
+    }
+
+    function _deployUniswapV3PositionVaultsMeta(string memory name, address navAddr) internal returns (address) {
+        address positionManager =
+            vm.parseAddress(ConfigReader.readAdapterParam(vm, _chainId, "balanceAdapters", name, "positionManager"));
+        // Meta-adapter: vault set configured via _configureMetaInstances (nav-config instances).
+        return address(new UniswapV3PositionVaultsMetaBalanceAdapter(positionManager, navAddr));
     }
 
     function _deployPancakeSwapV3PoolsMeta(string memory name, address navAddr) internal returns (address) {

@@ -89,4 +89,29 @@ contract ConfigReaderReadAddrOrZeroTest is Test {
         assertEq(h.readAddrOrZeroIfMissing(RECORD, ".balanceAdapters.Absent"), address(0));
         assertEq(h.readAddrOrZeroIfMissing(RECORD, ".balanceAdapters.Live"), address(0xaA));
     }
+
+    /// @dev `06` reads enabled adapters this way, from the real deployments file of a chain: a reset-blanked key that
+    ///      `04` never refilled reverts instead of leaving the adapter unregistered. A throwaway chain id keeps the
+    ///      committed records untouched.
+    function test_deployedAdapter_ifMissing_readsTheRecordFile() public {
+        uint256 chainId = 4_294_967_291;
+        string memory path =
+            string.concat(vm.projectRoot(), "/script/config/deployments/", vm.toString(chainId), ".json");
+        vm.writeFile(path, RECORD);
+        // Read everything before asserting, so the file is removed even when an assertion fails: a stray record would
+        // add a chain to every preflight tool that globs `deployments/`.
+        bytes memory blankErr;
+        try h.readDeployedAdapterAddressOrZeroIfMissing(chainId, "Blanked") {}
+        catch (bytes memory err) {
+            blankErr = err;
+        }
+        address absent = h.readDeployedAdapterAddressOrZeroIfMissing(chainId, "Absent");
+        address live = h.readDeployedAdapterAddressOrZeroIfMissing(chainId, "Live");
+        vm.removeFile(path);
+        assertEq(
+            blankErr, abi.encodeWithSelector(ConfigReader.RecordedAddressBlank.selector, ".balanceAdapters.Blanked")
+        );
+        assertEq(absent, address(0));
+        assertEq(live, address(0xaA));
+    }
 }

@@ -23,6 +23,7 @@ import {console2} from "forge-std/console2.sol";
 contract Configure is BaseDeployScript {
     /// @dev Neither proxy is recorded: exiting 0 here would report a configuration that never happened.
     error NothingToConfigure(uint256 chainId);
+
     function run() public override {
         setUp();
         validateAddresses();
@@ -415,6 +416,15 @@ contract Configure is BaseDeployScript {
         for (uint256 i = 0; i < raw.length; i++) {
             instances[addrs.length + i] = raw[i];
         }
+    }
+
+    /// @notice An enabled balance adapter's recorded address; zero (skip, logged) only when the record lacks the key.
+    /// @dev A blank key is a reset (`reset_deployment_records.py`) that `04` never refilled: skipping it would print
+    ///      "Configuration complete" with the adapter unregistered and the NAV under-reporting, so it reverts.
+    function _readEnabledAdapterDeployed(string memory adapterName) internal view returns (address deployed) {
+        deployed =
+            ConfigReader.readDeployedAdapterAddressOrZeroIfMissing(vm, currentChainId, "balanceAdapters", adapterName);
+        if (deployed == address(0)) console2.log("[SKIP] enabled but not in the deployment record:", adapterName);
     }
 
     /// @notice Helper to read a deployed adapter address (from the deployments state file).

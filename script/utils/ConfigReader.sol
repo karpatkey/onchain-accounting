@@ -210,9 +210,9 @@ library ConfigReader {
         view
         returns (address)
     {
-        string memory json = _readOrEmpty(vm, _deploymentsPath(vm, chainId));
-        string memory jsonPath = string(abi.encodePacked(".", _deploymentsSection(adapterType), ".", name));
-        return readAddrOrZero(vm, json, jsonPath);
+        return readAddrOrZero(
+            vm, _readOrEmpty(vm, _deploymentsPath(vm, chainId)), _adapterRecordPath(adapterType, name)
+        );
     }
 
     /// @notice `readDeployedAdapterAddress`, but zero only when the record lacks the key: a recorded key that reads as
@@ -240,8 +240,9 @@ library ConfigReader {
         string memory adapterName,
         address deployedAddress
     ) internal {
-        string memory jsonPath = string(abi.encodePacked(".", _deploymentsSection(adapterType), ".", adapterName));
-        vm.writeJson(vm.toString(deployedAddress), _deploymentsPath(vm, chainId), jsonPath);
+        vm.writeJson(
+            vm.toString(deployedAddress), _deploymentsPath(vm, chainId), _adapterRecordPath(adapterType, adapterName)
+        );
     }
 
     /// @notice Reads an address at `jsonPath`, or zero when the key is missing, blank (`""`) or a placeholder.

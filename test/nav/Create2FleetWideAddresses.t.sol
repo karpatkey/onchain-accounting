@@ -23,6 +23,9 @@ import {
 import {MorphoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoVaultsMetaBalanceAdapter.sol";
 import {MorphoMarketsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoMarketsMetaBalanceAdapter.sol";
 import {
+    MorphoMidnightMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/MorphoMidnightMarketsMetaBalanceAdapter.sol";
+import {
     SymbioticVaultsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/SymbioticVaultsMetaBalanceAdapter.sol";
 import {
@@ -319,6 +322,23 @@ contract Create2FleetWideAddressesTest is Test {
             "UniswapV3PositionVaultsMeta (Robinhood) address moved - re-derive the governance batch calldata"
         );
         assertTrue(onRobinhood != onEth, "Robinhood must bind its OWN NonfungiblePositionManager");
+    }
+
+    /// @notice NOT YET DEPLOYED. Binds `(midnight, NAV)`, with Midnight read from the deploy config the way script 04
+    ///         reads it. Same scheduling caveat as {testYoVaultsMetaAddress}.
+    function testMorphoMidnightMarketsMetaAddress() public {
+        address derived = _deriveWithArgs(
+            type(MorphoMidnightMarketsMetaBalanceAdapter).creationCode,
+            abi.encode(_configAddr(1, "MorphoMidnightMarketsMeta", "midnight"), NAV_PROXY),
+            "MorphoMidnightMarketsMetaBalanceAdapter",
+            DeploySalts.MORPHO_MIDNIGHT_MARKETS_META
+        );
+        emit log_named_address("MorphoMidnightMarketsMeta (Ethereum) CREATE2 address", derived);
+        assertEq(
+            derived,
+            0x11A5693268425327A971359530183FfcCe52C7A5,
+            "MorphoMidnightMarketsMeta (Ethereum) address moved - re-derive the governance batch calldata"
+        );
     }
 
     function testAssetKindRegistryAddress() public pure {

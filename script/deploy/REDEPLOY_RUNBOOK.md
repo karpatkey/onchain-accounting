@@ -1632,8 +1632,8 @@ Idempotent and reconciling; safe to re-run. If a chain hits an RPC nonce race, r
 with `--slow`.
 
 `06` also configures `BridgeEscrow`, but it reads `BridgeEscrowProxy` from the deployment record
-(`06:31`) and **no chain has one** — so it logs `WARNING: BridgeEscrow not deployed, skipping Bridge
-configuration` (`06:37`) and skips the entire bridge block. The deferred bridge is therefore not
+(`06:33`) and **no chain has one** — so it logs `WARNING: BridgeEscrow not deployed, skipping Bridge
+configuration` (`06:39`) and skips the entire bridge block. The deferred bridge is therefore not
 touched at all by this step, not merely touched idempotently.
 
 - **Precondition:** 1.5, 1.6 **and 1.7** done. 1.7 (`04`) is the step that DEPLOYS the adapters this

@@ -467,9 +467,10 @@ run_step() {
   # "BridgeEscrow not deployed, skipping", 03/04 print "Already deployed at:". Exit status 0 is
   # therefore NOT evidence that work happened, so treat these phrases as failures in a rehearsal
   # whose whole point is to prove the sequence does something.
-  # Measured on the fork: with the proxy unset, 04 logs "ERROR: NAVCalculator not configured or
+  # Measured on the fork: with the proxy key ABSENT, 04 logs "ERROR: NAVCalculator not configured or
   # deployed, cannot deploy adapter" once per adapter (26x on mainnet) and STILL exits 0, and 06 logs
-  # two "WARNING: ... skipping" and exits 0. 03 is the only one that reverts (NotAContract).
+  # two "WARNING: ... skipping" and exits 0. With the key present but blank (step 1.1's reset, then an
+  # unpersisted 02_2), 04 and 06 revert RecordedAddressBlank, as does 03 (NotAContract).
   # `[Aa]lready deployed` — neither the capitalised form alone, NOR with `at:` appended. Exactly ONE script emits
   # "  Already deployed at:" (04_DeployBalanceAdapters.s.sol:232); every other skip line in the
   # sequence is lowercase — `02_2` and `02` ("[SKIP] NAV proxy already deployed at:"), `08`

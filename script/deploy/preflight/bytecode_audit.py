@@ -251,6 +251,27 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
             e = res["entries"][0]
             check(f"{st} behind a {pc} pointer reads {want}",
                   e["status"] == want and e["pointerCheck"].startswith(pc))
+        # STALE code keeps its status, so a default (STALE) entry would excuse the address. It must not excuse a
+        # failing pointer there too; the unreadable feed NAV() stays exempt, as documented above `UNREADABLE`.
+        Q = "0x" + "2" * 40
+        for key, record, proxy, ptr, pc, excused in (
+                ("customPriceFeeds.rsETH", {}, P, P, "OK", True),
+                ("customPriceFeeds.rsETH", {}, Q, P, "STALE_NAV", False),
+                ("customPriceFeeds.rsETH", {}, P, RuntimeError("429"), "UNREADABLE", True),
+                ("EtherFiWithdrawalQueueAssistant", other, Q, P, "MISPAIRED", False),
+                ("EtherFiWithdrawalQueueAssistant", own, Q, RuntimeError("429"), "UNREADABLE", False)):
+            c.deployment = lambda _cid, a=record, p=proxy: {"NAVCalculatorProxy": p, "balanceAdapters": a}
+            c.rpc_batch = lambda _url, calls, r=ptr: [r if isinstance(r, Exception) else "0x" + "0" * 24 + r[2:]
+                                                      for _ in calls]
+            c.eth_call = _reply(NO)
+            res = _res(1, (A, "STALE", key))
+            check_immutable_pointers(1, "stub", res)
+            e = res["entries"][0]
+            bl_ok, unacc, hits = evaluate_drift([res], stale_entry)
+            check(f"STALE code behind a {pc} pointer at {key} keeps STALE and is "
+                  f"{'excused' if excused else 'not excused'} by a STALE entry",
+                  e["status"] == "STALE" and e["pointerCheck"].startswith(pc)
+                  and (unacc == [] and len(hits) == 1 if excused else len(unacc) == 1 and hits == []))
     finally:
         c.deployment, c.rpc_batch, c.eth_call = saved
     # Once the swap has executed the retired address is exempt, so an entry left behind for it fails as redundant.
@@ -436,6 +457,15 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
     paired = {assistant: str(recorded_adapters.get(adapter) or "").lower() for adapter, assistant in c.ASSISTED_PAIRS}
     by_addr = {e["address"].lower(): e for e in res["entries"]}
 
+    def flag(e: dict, status: str) -> None:
+        # Current code takes the pointer verdict as its status. Any other code verdict keeps its own status (STALE stays
+        # excusable as code drift, CURRENT_UNEXPECTED_NAME fails anyway), so the pointer verdict rides beside it in
+        # `pointerFails`, which `evaluate_drift` refuses to excuse: a STALE entry excuses the code, never a bad pointer.
+        if e["status"] == "CURRENT":
+            e["status"] = status
+        else:
+            e["pointerFails"] = True
+
     targets: list[tuple[str, str, str]] = []   # (address, selector, kind)
     for e in res["entries"]:
         if e["key"].startswith("customPriceFeeds."):
@@ -491,10 +521,10 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
             # verdict this way, and the gate that actually binds these addresses is `verify_step` 1.5,
             # which reads them itself and says so. Withdrawn rather than patched a fourth time.
             e["pointerCheck"] = f"UNREADABLE ({val})"
-            if kind == "assistant" and e["status"] == "CURRENT":
-                # The feed rationale above does not carry over: an Assistant has one window and, with current code,
-                # always answers ADAPTER(). A failed read is the unanswered question UNKNOWN below fails on.
-                e["status"] = escalate
+            if kind == "assistant":
+                # The feed rationale above does not carry over: an Assistant has one window and always answers
+                # ADAPTER(). A failed read is the unanswered question UNKNOWN below fails on.
+                flag(e, escalate)
             continue
 
         ptr = "0x" + val[-40:]
@@ -541,10 +571,10 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
         # contract that declares no NAV pointer has nothing that could be stale). An earlier revision added
         # an `N/A` exemption to THIS condition, which was dead code: the comment claimed the exemption
         # would otherwise be inert, but the `continue` already skipped this line entirely.
-        # Only plain CURRENT: escalating CURRENT_UNEXPECTED_NAME would overwrite a name verdict that fails everywhere
-        # with one a baseline entry can declare. `pointerCheck` still records the pointer verdict.
-        if e["pointerCheck"] != "OK" and e["status"] == "CURRENT":
-            e["status"] = escalate
+        # Only plain CURRENT is escalated (see `flag`): escalating CURRENT_UNEXPECTED_NAME would overwrite a name
+        # verdict that fails everywhere with one a baseline entry can declare.
+        if e["pointerCheck"] != "OK":
+            flag(e, escalate)
 
 
 def _feed_addresses(ret_hex: str) -> set[str]:
@@ -652,10 +682,14 @@ RETIRED_SECTION = "retiredCustomPriceFeeds"
 # declares: code one generation behind (STALE), or an Assistant whose own code is current but whose paired adapter is
 # not registered on the NAV yet (CURRENT_CODE_ORPHAN_POINTER: a successor recorded before its swap executes). An
 # allow-list, so every other verdict fails even at a baselined address: NO_CODE, an RPC error, an unexpected contract
-# name, any other pointer verdict (CURRENT_CODE_STALE_POINTER), and `check_retired_registration`'s RETIRED_* verdicts,
-# which an entry written while the feed was live would otherwise accept, hiding a swap that never executed. A verdict
-# added later fails until someone decides it belongs here.
+# name, any other pointer verdict (CURRENT_CODE_STALE_POINTER, or `pointerFails` beside STALE code), and
+# `check_retired_registration`'s RETIRED_* verdicts, which an entry written while the feed was live would otherwise
+# accept, hiding a swap that never executed. A verdict added later fails until someone decides it belongs here.
 BASELINE_ACCEPTS = ("STALE", "CURRENT_CODE_ORPHAN_POINTER")
+
+
+def _declared_status(meta: dict) -> str:
+    return meta.get("status", "STALE")
 
 
 def _retired_exempt(key: str, status: str) -> bool:
@@ -720,12 +754,12 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
                 # therefore expected, reported, and never a failure. Only STALE is exempt: NO_CODE or an RPC
                 # error on a retired address still fails, because those mean the record itself is wrong.
                 accepted_hits.append(f"{ref} {e['key']} — retired feed (older generation, expected drift)")
-            elif ref in accepted and e["status"] == accepted[ref].get("status", "STALE"):
+            elif ref in accepted and e["status"] == _declared_status(accepted[ref]) and not e.get("pointerFails"):
                 accepted_hits.append(f"{ref} {e['key']} — {accepted[ref].get('reason', 'no reason given')}")
             else:
                 unaccepted.append(f"{ref} {e['key']} [{e['status']}]"
-                                  + (f" (its baseline entry accepts {accepted[ref].get('status', 'STALE')} only)"
-                                     if ref in accepted else "")
+                                  + (f" (its baseline entry accepts {_declared_status(accepted[ref])} only, and never a "
+                                     f"failing pointer)" if ref in accepted else "")
                                   + _pointer_note(e))
     return baseline_failures, unaccepted, accepted_hits
 
@@ -762,7 +796,7 @@ def _load_baseline(path: str | None) -> tuple[dict, list[str]]:
         if not isinstance(meta, dict) or not meta.get("reason"):
             problems.append(f"baseline entry {ref} has no 'reason' — an exemption without one is not a decision")
             continue
-        if meta.get("status", "STALE") not in BASELINE_ACCEPTS:
+        if _declared_status(meta) not in BASELINE_ACCEPTS:
             problems.append(f"baseline entry {ref} declares status {meta.get('status')!r}; an entry may accept only "
                             f"one of {BASELINE_ACCEPTS}")
             continue

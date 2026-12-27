@@ -10,8 +10,7 @@
       "EulerVaultsMeta": "Not dispatched, and it is a meta-adapter, so _configureMetaInstances never reaches it and its governed instance set is never applied — nothing reverts. `euler2` IS in chains.1.supportedDeBankProtocols, so a fixture holding Euler would show up as NAV-side drift rather than as silence. No current fixture does: the one cached euler2 item (~$135.8K) is on chain 1 for an account whose enabledChains is [42161] only, so chain 1 is never evaluated for it.",
       "EthenaCooldown": "Not dispatched. No current fixture holds a cooldown position — ACCOUNT_1's cached `ethena` item is wallet sUSDe, which is a registered priced asset reported by ERC20DefaultBalanceAdapter, not a cooldown.",
       "LidoWithdrawalQueue": "Not dispatched. Every cached `lido` item across the fixtures is wallet stETH (a registered priced asset), not a withdrawal request, so no fixture exercises the queue today.",
-      "MerklRewards": "Attested family — see $attested_family_note. Enabled in deploy config as of the CREATE2 rollout; the cache is empty until the keeper holds SUBMITTER_ROLE, so it contributes 0 on any fork. Same revisit-before-refresh condition once fed.",
-      "MorphoMidnightMarketsMeta": "Not dispatched: Midnight has no code at the chain's fork block (25,735,412), so the adapter's constructor would revert there, and no fixture can hold a position. REVISIT when the fork block moves past Midnight's deployment: add the dispatch branch and delete this line."
+      "MerklRewards": "Attested family — see $attested_family_note. Enabled in deploy config as of the CREATE2 rollout; the cache is empty until the keeper holds SUBMITTER_ROLE, so it contributes 0 on any fork. Same revisit-before-refresh condition once fed."
     },
     "100": {
       "StakeWiseV3ExitQueueAssisted": "Assisted family — see $assisted_family_note. Enabled on Gnosis as well as mainnet; same revisit-before-refresh condition once fed.",

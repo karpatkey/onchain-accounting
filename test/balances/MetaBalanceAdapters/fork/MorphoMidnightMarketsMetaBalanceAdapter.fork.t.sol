@@ -12,6 +12,10 @@ import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.sol";
 
+interface IOraclePrice {
+    function price() external view returns (uint256);
+}
+
 interface IAccessControlView {
     function hasRole(bytes32 role, address account) external view returns (bool);
 }
@@ -46,6 +50,17 @@ interface IMidnightFull is IMidnight {
         external;
     function repay(Market memory market, uint256 units, address onBehalf, address callback, bytes memory data) external;
     function withdraw(Market memory market, uint256 units, address onBehalf, address receiver) external;
+    function liquidate(
+        Market memory market,
+        uint256 collateralIndex,
+        uint256 seizedAssets,
+        uint256 repaidUnits,
+        address borrower,
+        bool postMaturityMode,
+        address receiver,
+        address callback,
+        bytes memory data
+    ) external returns (uint256 seized, uint256 repaid);
     function take(
         Offer memory offer,
         bytes memory ratifierData,
@@ -328,6 +343,90 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
         MIDNIGHT.withdrawCollateral(market, 1, USDT_COLLATERAL, borrower, borrower);
         vm.stopPrank();
         assertEq(_rows(borrower, XAUT_JAN).length, 0, "closed");
+    }
+
+    /// @notice A liquidation with bad debt seizes collateral, repays part of the debt and writes off another part. Both
+    ///         sides of the loan must read as Midnight then stores them.
+    function test_fork_xautLoan_liquidatedWithBadDebt_matchesDirectReads() public {
+        _fundBorrower();
+        _supplyCollateral();
+        _borrow();
+        IMidnight.Market memory market = MIDNIGHT.toMarket(XAUT_JAN);
+        address oracle = market.collateralParams[0].oracle;
+        vm.mockCall(oracle, abi.encodeCall(IOraclePrice.price, ()), abi.encode(IOraclePrice(oracle).price() / 4));
+
+        address liquidator = makeAddr("liquidator");
+        deal(USDT, liquidator, UNITS);
+        vm.startPrank(liquidator);
+        IERC20(USDT).forceApprove(address(MIDNIGHT), UNITS);
+        (uint256 seized, uint256 repaid) =
+            MIDNIGHT.liquidate(market, 0, XAUT_COLLATERAL / 2, 0, borrower, false, liquidator, address(0), "");
+        vm.stopPrank();
+        uint256 debt = MIDNIGHT.debt(XAUT_JAN, borrower);
+        assertGt(debt, 0);
+        assertLt(debt, UNITS - repaid, "part of the debt is written off");
+
+        INAVCalculator.PositionBalance[] memory rows = _rows(borrower, XAUT_JAN);
+        assertEq(rows.length, 3);
+        _assertRow(rows[0], XAUT, XAUT_COLLATERAL - seized, false, PositionKind.Collateral, "XAUt left");
+        _assertRow(rows[1], USDT, USDT_COLLATERAL, false, PositionKind.Collateral, "USDT collateral");
+        _assertRow(rows[2], USDT, debt, true, PositionKind.Borrowed, "debt left");
+
+        rows = _rows(lender, XAUT_JAN);
+        assertEq(rows.length, 1);
+        assertLt(rows[0].amount, UNITS, "the lender bears the write-off");
+        MIDNIGHT.updatePosition(market, lender);
+        _assertRow(rows[0], USDT, MIDNIGHT.credit(XAUT_JAN, lender), false, PositionKind.Supplied, "credit left");
+    }
+
+    /// @notice The largest position Midnight allows, 16 held collaterals of a market's 128, all registered on the live
+    ///         NAV: every row is there, and the read stays far below what a NAV read spends.
+    function test_fork_largestPosition_isCompleteWithinTheGas() public {
+        INAVCalculator.Asset[] memory registered = NAV.getRegisteredAssets();
+        address[] memory tokens = new address[](128);
+        for (uint256 i; i < tokens.length; ++i) {
+            tokens[i] = i < 16 ? registered[i].asset : address(uint160(uint256(keccak256(abi.encode("filler", i)))));
+        }
+        _sort(tokens);
+
+        address oracle = makeAddr("oracle");
+        vm.mockCall(oracle, abi.encodeCall(IOraclePrice.price, ()), abi.encode(1e36));
+        IMidnight.Market memory market = MIDNIGHT.toMarket(XAUT_JAN);
+        IMidnight.CollateralParams memory params = market.collateralParams[0];
+        market.collateralParams = new IMidnight.CollateralParams[](tokens.length);
+        for (uint256 i; i < tokens.length; ++i) {
+            market.collateralParams[i] =
+                IMidnight.CollateralParams(tokens[i], params.lltv, params.liquidationCursor, oracle);
+        }
+        bytes32 id = MIDNIGHT.touchMarket(market);
+
+        vm.startPrank(borrower);
+        for (uint256 i; i < tokens.length; ++i) {
+            if (!NAV.isAssetRegistered(tokens[i])) continue;
+            // Only the bookkeeping matters here, so no token has to move.
+            vm.mockCall(tokens[i], abi.encodeWithSelector(IERC20.transferFrom.selector), abi.encode(true));
+            MIDNIGHT.supplyCollateral(market, i, i + 1, borrower);
+        }
+        vm.stopPrank();
+
+        uint256 gasBefore = gasleft();
+        INAVCalculator.PositionBalance[] memory rows = _rows(borrower, id);
+        assertLt(gasBefore - gasleft(), 1_500_000);
+        assertEq(rows.length, 16);
+        for (uint256 i; i < rows.length; ++i) {
+            assertEq(rows[i].balanceAsset.asset, tokens[rows[i].amount - 1], "each amount sits on its own token");
+        }
+    }
+
+    function _sort(address[] memory a) internal pure {
+        for (uint256 i = 1; i < a.length; ++i) {
+            address x = a[i];
+            uint256 j = i;
+            for (; j > 0 && a[j - 1] > x; --j) {
+                a[j] = a[j - 1];
+            }
+            a[j] = x;
+        }
     }
 
     /// @notice The lender's side of the same loan, before maturity: its credit is face, above what it paid.

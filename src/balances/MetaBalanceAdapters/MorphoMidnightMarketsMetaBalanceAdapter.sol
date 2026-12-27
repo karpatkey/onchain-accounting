@@ -22,8 +22,8 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 ///      earlier day. The interest of the whole term is therefore booked on the day of the borrow. ADR 0033 has the
 ///      reasons and the alternatives.
 ///
-///      **Meant for borrowers.** A credit row is what the account could withdraw at par, and face value overstates a
-///      loan before its maturity. Lending from a fund needs its own valuation decision first (ADR 0033).
+///      **Meant for borrowers.** A credit row is the account's claim at par, withdrawable only as borrowers repay, and
+///      face value overstates a loan before its maturity. Lending from a fund needs its own valuation decision first (ADR 0033).
 ///
 ///      ⚠️ **Register each new maturity on NAVCalculator BEFORE the first borrow in it.** Until then the collateral
 ///      and the debt are both missing from the NAV while the borrowed cash is counted. An id whose market does not

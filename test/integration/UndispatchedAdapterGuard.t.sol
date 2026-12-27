@@ -31,7 +31,7 @@ contract GuardHarness {
 contract UndispatchedAdapterGuardTest is Test {
     GuardHarness internal harness;
 
-    /// @dev The chain-1 names, verified against the deploy config and dispatch chain rather than
+    /// @dev The seven chain-1 names, verified against the deploy config and dispatch chain rather than
     ///      transcribed: every adapter `enabled: true` in
     ///      contracts-deployment-config/{balance-adapters,meta-balance-adapters}/1.json that no
     ///      `_equals`/`_startsWith` branch in `_deployBalanceAdapter` resolves. Six as of 2026-07-30;
@@ -42,7 +42,6 @@ contract UndispatchedAdapterGuardTest is Test {
         "EulerVaultsMeta",
         "LidoWithdrawalQueue",
         "MerklRewards",
-        "MorphoMidnightMarketsMeta",
         "NexusMutualStakingPoolsAssisted",
         "OriginARMWithdrawalQueueAssisted",
         "StakeWiseV3ExitQueueAssisted"

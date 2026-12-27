@@ -14,8 +14,8 @@ What the contract gives a balance adapter to work with:
 - **The debt is stored in units**, so at face. It does not grow with time and carries no late interest.
 - **The entry price is not stored.** It exists only in the `Take` event, which a view cannot read.
 - **`repay` takes one loan token per unit on any day**, before or after maturity. It uses no oracle and needs no
-  counterparty. The other way out is to buy units back from a lender's offer, which costs at most face (Midnight
-  prices units at 1 or less) but only works while somebody is offering.
+  counterparty. The other way out is to buy units back from a lender's offer. That costs at most face plus
+  Midnight's settlement fee (0 on these markets today, capped at 0.5%) and only works while somebody is offering.
 - **There is no on-chain market price for units.** Offers live off-chain and only reach Midnight when taken.
 
 The variable-rate debts this repo reports accrue over time, so what is owed today is also what closing costs today. A
@@ -28,7 +28,7 @@ unchanged from the borrow to the repayment.
 
 1. **It is the cost of the exit that is always open.** Paying the reported amount closes the position in any block.
 2. **It needs no trusted input.** No rate, no price and no record of the entry: one storage read.
-3. **It errs low.** An early exit costs face or less, so while the loan runs the debt is never understated.
+3. **It errs low.** Repaying at par is always possible, so while the loan runs the debt is never understated.
 
 The other rows:
 
@@ -42,7 +42,10 @@ The other rows:
 
 **The adapter is meant for borrowers.** For a lender, face value is wrong in the other direction: a loan bought at
 98.77 would show as 100 on the day it is made, and the NAV would be too high until maturity. No KPK fund should lend
-on Midnight before that has its own valuation decision. The adapter does not prevent it, so the fund's permissions have to.
+on Midnight before that has its own valuation decision. The adapter does not prevent it, so the fund's permissions have to:
+**`take` only on buy offers (`offer.buy == true`)**, with exits through `repay`. Buying debt back and lending are the
+same call, so a buyback larger than the debt leaves the account with credit that was bought below par and is reported
+at par.
 
 ## Consequences
 
@@ -65,8 +68,13 @@ back. Buying units back below face raises the NAV by the discount obtained.
 subscribes then buys in too cheaply and gains as those days go by; who redeems then is paid too little. The amount is
 the unearned interest times the newcomer's share of the fund: if a subscription doubles the fund right after the
 91-day loan above, the newcomer gains 0.31% of the old NAV from the existing depositors. It is largest on the day of
-the borrow and zero at maturity. Settling pending subscriptions and redemptions **before** opening or rolling a
-loan avoids it, and short terms or small loans keep it small.
+the borrow and zero at maturity, and every new loan starts it again.
+
+Settling pending subscriptions and redemptions **before** opening or rolling a loan avoids it for those requests
+only. One that arrives during the term still moves value: in the example, a subscription that doubles the fund on day
+10 gains 0.27% of the old NAV instead of 0.31%. What bounds that is the size of the step, so the proposal is to also
+keep each opening **below 0.25% of the fund's NAV**. Someone who doubles the fund right after such an opening then
+gains at most 0.125% of the old NAV. **Accepting this ADR means accepting that remainder.**
 
 **After maturity the debt still shows at face, but the position is at risk.** From the first second past maturity
 anyone can liquidate it, healthy or not, for a bonus that grows over 60 minutes. The adapter reports what is owed and
@@ -83,8 +91,11 @@ Order of work for each maturity:
 1. Add the id to `instancesRaw` of `MorphoMidnightMarketsMeta` in `script/config/nav-config/meta-balance-adapters/`.
 2. Execute `addMetaInstances(adapter, [id])` (`addMetaBalanceAdapter(adapter, ids)` the first time). On Ethereum the
    MANAGER is a timelock with a 3-day delay.
-3. Check `getMetaInstances(adapter)` lists the id.
-4. Only then borrow in it.
+3. Check `getMetaInstances(adapter)` lists the id, that the id is the one of the market in the borrow transaction, and
+   that `positionLabels(abi.encode(id))` names the expected pair and date. A mistyped id looks the same as a market
+   that does not exist yet: no rows, no revert.
+4. Post the collateral and check that its row appears in the NAV.
+5. Only then borrow.
 
 An id whose market does not exist yet returns no rows and does not revert, so ids can be added months ahead. Remove an
 id only once the position in it is closed.

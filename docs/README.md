@@ -80,6 +80,7 @@ Numbered ADRs. Read when you want the *why* behind a design choice.
 | [`0024-dependency-size-vendor-single-file-deps.md`](decisions/0024-dependency-size-vendor-single-file-deps.md) | Drop oversized submodules; vendor single-file deps verbatim with a drift guard. |
 | [`0025-heartbeat-equals-declared.md`](decisions/0025-heartbeat-equals-declared.md) | A registered heartbeat MUST equal the provider's declared value — no margin. Every second above declared is a window in which a dead feed reads fresh. Supersedes the `declared + 1 h` convention. |
 | [`0030-assisted-adapters-keeper-submit-and-preview.md`](decisions/0030-assisted-adapters-keeper-submit-and-preview.md) | Assisted adapters: keeper-fed `submitFor` (role-gated, filed under the on-chain owner), proof-of-death `removeFor`, owner `evict`, cache-free `previewPositions`. |
+| [`0033-midnight-debt-at-face-value.md`](decisions/0033-midnight-debt-at-face-value.md) | Proposed: Morpho Midnight debt reported at face value, booked when the loan opens. |
 | [`decisions/README.md`](decisions/README.md) | ADR index + template. |
 
 ---

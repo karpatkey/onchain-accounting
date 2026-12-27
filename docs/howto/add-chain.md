@@ -248,7 +248,8 @@ PR checklist:
 - [ ] `script/config/nav-config/assets-and-price-feeds/<newChainId>.json` populated (assets with `priceFeeds`)
 - [ ] `script/config/nav-config/balance-adapters/<newChainId>.json` populated (plain adapters to register)
 - [ ] `script/config/nav-config/meta-balance-adapters/<newChainId>.json` populated (meta adapters + `instances`/`instancesRaw`)
-- [ ] RPC resolves for the new chain — the chain config's `"rpc": "$ALCHEMY"` is expanded by `ConfigReader` from `ALCHEMY_API_KEY`, but only for chainIds in `_alchemyNetworkForChainId` (`ConfigReader.sol`); add the new chainId there, or point `rpc` at a plain `$YOUR_ENV_VAR` with the full URL. Either way no `foundry.toml` `[rpc_endpoints]` entry is needed; just set the env var (or pass `--rpc-url`)
+- [ ] RPC resolves for the new chain — the chain config's `"rpc": "$ALCHEMY"` is expanded by `ConfigReader` from `ALCHEMY_API_KEY`, but only for chainIds in `_alchemyNetworkForChainId` (`ConfigReader.sol`); add the new chainId there, or point `rpc` at a plain `$YOUR_ENV_VAR` with the full URL. Either way the deploy scripts need no `foundry.toml` `[rpc_endpoints]` entry; just set the env var (or pass `--rpc-url`)
+- [ ] Fork tests on the new chain: add its Alchemy network to `foundry.toml` `[rpc_endpoints]` (same `retries` / `retry_backoff` as the other entries) and to `test_GetAlchemyUrlForksTheNamedChain` (`script/test/DeploymentTest.fork.t.sol`). `getAlchemyUrl` reverts for a network with no alias.
 - [ ] Verification done on the block explorer
 - [ ] `forge build` clean
 - [ ] PR description includes: chain name, chain ID, sequencer feed address (or "L1"), Safe address, list of assets and adapters enabled

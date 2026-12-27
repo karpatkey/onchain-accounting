@@ -201,7 +201,9 @@ contract EtherFiWithdrawalQueueAssistedBalanceAdapter is AssistedCoordCache, IPo
         return legs;
     }
 
-    /// @dev Ownership read wrapping `ownerOf` so a claimed / burned / non-existent id returns `(0, false)`.
+    /// @dev Ownership read wrapping `ownerOf` so a claimed / burned / non-existent id returns `(0, false)` — the
+    ///      revert IS the "claimed" answer. Write paths only ({_validateCoord}, {_removable}); no NAV number depends
+    ///      on it, so valuation reads `ownerOf` unwrapped instead (see {_owedForToken}).
     function _ownerOf(uint256 tokenId) internal view returns (address owner, bool ok) {
         try IEtherFiWithdrawRequestNFT(WITHDRAW_REQUEST_NFT).ownerOf(tokenId) returns (address o) {
             return (o, true);
@@ -210,47 +212,20 @@ contract EtherFiWithdrawalQueueAssistedBalanceAdapter is AssistedCoordCache, IPo
         }
     }
 
-    /// @dev ETH owed for a single request and whether it is finalized. 0 if not live / not owned by `account`. All
-    ///      external reads try/catch to 0.
+    /// @dev ETH owed for a single request and whether it is finalized; 0 if invalidated or not owned by `account`.
+    ///      Reached only from {_valueCoord}. Every read reverts freely — including `ownerOf` for a claimed (burned)
+    ///      id — into {_collect}'s per-coordinate isolation, which drops a genuinely reverting coordinate (the
+    ///      same 0 a try/catch would give) and raises `CoordinateGasExhausted` for a starved one. A try/catch
+    ///      here would absorb the out-of-gas and silently report 0.
     function _owedForToken(address account, uint256 tokenId) internal view returns (uint256 owed, bool finalized) {
         IEtherFiWithdrawRequestNFT nft = IEtherFiWithdrawRequestNFT(WITHDRAW_REQUEST_NFT);
 
-        try nft.ownerOf(tokenId) returns (address o) {
-            if (o != account) return (0, false);
-        } catch {
-            return (0, false);
-        }
-        try nft.isValid(tokenId) returns (bool ok) {
-            if (!ok) return (0, false);
-        } catch {
-            return (0, false);
-        }
-        try nft.isFinalized(tokenId) returns (bool f) {
-            finalized = f;
-        } catch {
-            return (0, false);
-        }
+        if (nft.ownerOf(tokenId) != account) return (0, false);
+        if (!nft.isValid(tokenId)) return (0, false);
+        if (nft.isFinalized(tokenId)) return (nft.getClaimableAmount(tokenId), true);
 
-        if (finalized) {
-            try nft.getClaimableAmount(tokenId) returns (uint256 claimable) {
-                return (claimable, true);
-            } catch {
-                return (0, false);
-            }
-        }
-
-        IEtherFiWithdrawRequestNFT.WithdrawRequest memory req;
-        try nft.getRequest(tokenId) returns (IEtherFiWithdrawRequestNFT.WithdrawRequest memory r) {
-            req = r;
-        } catch {
-            return (0, false);
-        }
-        uint256 byShare;
-        try IEtherFiLiquidityPool(LIQUIDITY_POOL).amountForShare(req.shareOfEEth) returns (uint256 s) {
-            byShare = s;
-        } catch {
-            return (0, false);
-        }
+        IEtherFiWithdrawRequestNFT.WithdrawRequest memory req = nft.getRequest(tokenId);
+        uint256 byShare = IEtherFiLiquidityPool(LIQUIDITY_POOL).amountForShare(req.shareOfEEth);
         uint256 gross = uint256(req.amountOfEEth) < byShare ? uint256(req.amountOfEEth) : byShare;
         uint256 fee = uint256(req.feeGwei) * 1 gwei;
         return (gross > fee ? gross - fee : 0, false);

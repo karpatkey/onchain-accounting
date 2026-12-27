@@ -3,6 +3,9 @@ pragma solidity ^0.8.0;
 
 import {UnsafeUpgrades} from "openzeppelin-foundry-upgrades/Upgrades.sol";
 import {Client} from "@chainlink/src/v0.8/ccip/libraries/Client.sol";
+import {IRouterClient} from "@chainlink/src/v0.8/ccip/interfaces/IRouterClient.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {CcipBridgeAdapter} from "src/bridge/adapters/CcipBridgeAdapter.sol";
 import {ICcipBridgeAdapter} from "src/bridge/adapters/interfaces/ICcipBridgeAdapter.sol";
 import {BridgeEscrow} from "src/bridge/BridgeEscrow.sol";
@@ -16,6 +19,35 @@ import {BridgeScenarioHelper} from "test/bridge/BridgeScenarioHelper.sol";
 import "test/bridge/mocks/MockBridgeProtocols.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "test/mocks/tokens.sol";
+
+/// @notice CCIP Router stand-in that pulls like the real one: the fee token first, then each token amount, both
+///         from `msg.sender` through ERC20 allowances.
+contract FeePullingCcipRouter is IRouterClient {
+    using SafeERC20 for IERC20;
+
+    uint256 public immutable fee;
+
+    constructor(uint256 fee_) {
+        fee = fee_;
+    }
+
+    function isChainSupported(uint64) external pure override returns (bool) {
+        return true;
+    }
+
+    function getFee(uint64, Client.EVM2AnyMessage memory) external view override returns (uint256) {
+        return fee;
+    }
+
+    function ccipSend(uint64, Client.EVM2AnyMessage calldata message) external payable override returns (bytes32) {
+        if (message.feeToken != address(0)) IERC20(message.feeToken).safeTransferFrom(msg.sender, address(this), fee);
+        for (uint256 i = 0; i < message.tokenAmounts.length; i++) {
+            IERC20(message.tokenAmounts[i].token)
+                .safeTransferFrom(msg.sender, address(this), message.tokenAmounts[i].amount);
+        }
+        return keccak256(message.data);
+    }
+}
 
 /// @title CcipBridgeAdapterTest
 /// @notice Test suite for CCIP Bridge Adapter
@@ -157,6 +189,68 @@ contract CcipBridgeAdapterTest is BridgeScenarioHelper {
         adapter.bridge(messagePayload);
     }
 
+    /// @notice CCIP carries only ERC20 token amounts: a native invoice would send no tokens, so the destination
+    ///         could never fund it while the source invoice sits BRIDGING. It must be refused at the source.
+    function test_bridge_revertsForNativeAsset() public {
+        _assertNativeAssetRejected(address(0));
+    }
+
+    function test_bridge_revertsForNativeAssetErc7528() public {
+        _assertNativeAssetRejected(0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE);
+    }
+
+    function _assertNativeAssetRejected(address nativeAsset) internal {
+        uint256 amount = 1 ether;
+        vm.prank(admin);
+        bridgeEscrow.registerAsset(WETH_SYMBOL, nativeAsset);
+
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount)
+        );
+
+        // Pranks the escrow to reach the guard directly: the real escrow's native forward already reverts
+        // `TransferFailed`, as the adapter has no `receive()`. A native-fee config with ETH dealt in makes the
+        // send otherwise affordable.
+        vm.prank(admin);
+        adapter.setFeeToken(address(0));
+        vm.deal(address(adapter), amount + 1 ether);
+
+        vm.prank(address(bridgeEscrow));
+        vm.expectRevert(ICcipBridgeAdapter.NativeTokenNotSupported.selector);
+        adapter.bridge(messagePayload);
+    }
+
+    /// @notice When the bridged asset is also the fee token, the Router draws fee and amount from one allowance:
+    ///         approving only the amount (and clobbering the standing max fee allowance) reverts every such send.
+    function test_bridge_assetIsFeeToken_coversFeeAndAmountThenRestoresMaxAllowance() public {
+        uint256 amount = 1000 * 10 ** usdc.decimals();
+        uint256 fee = 2 * 10 ** usdc.decimals();
+        FeePullingCcipRouter feeRouter = new FeePullingCcipRouter(fee);
+        vm.startPrank(admin);
+        adapter.setFeeToken(address(usdc));
+        adapter.setRouter(address(feeRouter));
+        vm.stopPrank();
+        usdc.mint(address(adapter), fee); // fee float
+
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, USDC_SYMBOL_BYTES6, amount)
+        );
+        vm.prank(account);
+        // forge-lint: disable-next-line(erc20-unchecked-transfer)
+        usdc.transfer(address(bridgeEscrow), amount);
+        vm.prank(address(bridgeEscrow));
+        usdc.approve(address(adapter), amount);
+
+        vm.prank(address(bridgeEscrow));
+        adapter.bridge(messagePayload);
+
+        assertEq(usdc.balanceOf(address(feeRouter)), amount + fee, "router pulled fee and amount");
+        assertEq(usdc.balanceOf(address(adapter)), 0, "adapter spent exactly its fee float");
+        assertEq(
+            usdc.allowance(address(adapter), address(feeRouter)), type(uint256).max, "standing fee allowance restored"
+        );
+    }
+
     function test_bridge_withNativeTokenFee() public {
         // CCIP doesn't bridge native tokens directly - it only uses native tokens for fees
         // This test verifies that CCIP can pay fees with native tokens (when feeToken is address(0))
@@ -250,6 +344,47 @@ contract CcipBridgeAdapterTest is BridgeScenarioHelper {
         assertEq(usdc.balanceOf(account) - initialPortfolioBalance, amount, "Account should receive tokens");
         assertEq(usdc.balanceOf(address(destBridgeEscrow)), 0, "Escrow should have zero balance after release");
         assertTrue(destBridgeEscrow.isInvoiceCompleted(invoiceHash), "Invoice should be marked as completed");
+    }
+
+    /// @notice CCIP never carries native value as a token amount, so a MANAGER completing a native invoice would
+    ///         fund the release from the adapter's own ETH (the native-fee float), counting it on both chains.
+    function test_completeBridge_revertsForNativeInvoice() public {
+        uint256 amount = 1 ether;
+        InvoiceDataLib.InvoiceData memory invoiceData =
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount);
+        (BridgeEscrow destBridgeEscrow, bytes memory messagePayload) =
+            _setupDestinationChainForCompletion(invoiceData, address(0));
+
+        CcipBridgeAdapter destAdapter = CcipBridgeAdapter(
+            UnsafeUpgrades.deployUUPSProxy(
+                address(new CcipBridgeAdapter()),
+                abi.encodeCall(
+                    CcipBridgeAdapter.initialize,
+                    (admin, address(destBridgeEscrow), address(router), address(0), "1.0.0")
+                )
+            )
+        );
+        vm.startPrank(admin);
+        destBridgeEscrow.registerAsset(WETH_SYMBOL, address(0));
+        destAdapter.setTrustedRemoteAdapter(SOURCE_CHAIN_ID, bytes32(uint256(uint160(address(destAdapter)))));
+        destAdapter.grantRole(MANAGER, manager);
+        destBridgeEscrow.authorizeAdapter(address(destAdapter));
+        vm.stopPrank();
+
+        // ETH forced onto the adapter (it has no payable entry) is not this invoice's delivery.
+        vm.deal(address(destAdapter), amount);
+
+        Client.Any2EVMMessage memory message = Client.Any2EVMMessage({
+            messageId: bytes32(0),
+            sourceChainSelector: SOURCE_CHAIN_SELECTOR,
+            sender: abi.encode(address(destAdapter)),
+            data: messagePayload,
+            destTokenAmounts: new Client.EVMTokenAmount[](0)
+        });
+        vm.prank(manager);
+        vm.expectRevert(ICcipBridgeAdapter.InvalidBridgeData.selector);
+        destAdapter.completeBridge(messagePayload, abi.encode(message));
+        assertEq(address(destAdapter).balance, amount, "fee float untouched");
     }
 
     function test_completeBridge_validatesChecksum() public {
@@ -505,6 +640,31 @@ contract CcipBridgeAdapterTest is BridgeScenarioHelper {
         // Verify router was updated (check via getFee which calls router)
         // This is indirect verification since router is private
         assertTrue(true, "Router should be updated");
+    }
+
+    /// @notice With an ERC20 fee token the Router pulls fees from the adapter, so rotating the router must move
+    ///         the allowance: otherwise every bridge reverts on the new router and the old one keeps a max approval.
+    function test_setRouter_rotatesErc20FeeTokenAllowance() public {
+        MockCcipRouter newRouter = new MockCcipRouter();
+        assertEq(link.allowance(address(adapter), address(router)), type(uint256).max, "precondition");
+
+        vm.prank(admin);
+        adapter.setRouter(address(newRouter));
+
+        assertEq(link.allowance(address(adapter), address(router)), 0, "old router allowance revoked");
+        assertEq(link.allowance(address(adapter), address(newRouter)), type(uint256).max, "new router approved");
+    }
+
+    function test_setRouter_nativeFeeToken_grantsNoAllowance() public {
+        MockCcipRouter newRouter = new MockCcipRouter();
+        vm.startPrank(admin);
+        adapter.setFeeToken(address(0));
+        adapter.setRouter(address(newRouter));
+        vm.stopPrank();
+
+        assertEq(address(adapter.router()), address(newRouter), "router updated");
+        assertEq(link.allowance(address(adapter), address(router)), 0, "old router holds no allowance");
+        assertEq(link.allowance(address(adapter), address(newRouter)), 0, "new router holds no allowance");
     }
 
     function test_setRouter_revertsIfNotAdmin() public {

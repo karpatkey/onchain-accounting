@@ -61,6 +61,10 @@ import {
 ///      by re-deriving under several `chainId` values — if someone adds a chain-varying constructor argument,
 ///      that test fails rather than the fleet quietly fragmenting into per-chain addresses, which is exactly
 ///      how the pre-2026-08-19 deployment ended up with 14 registry addresses and up to 5 per adapter.
+///
+///      **A pin can run ahead of the deployment.** When a PR changes a deployed adapter's code, it re-pins here to
+///      the successor's address before anything is deployed there; `script/deploy/PENDING_REDEPLOYS.md` lists
+///      every such pin with the live address it will replace.
 contract Create2FleetWideAddressesTest is Test {
     address constant CANONICAL_CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address constant NAV_PROXY = 0x54EaD2A1dB7456cA917675Ea8908ec8A997c6214;
@@ -170,7 +174,7 @@ contract Create2FleetWideAddressesTest is Test {
                 "FluidVaultsMetaBalanceAdapter",
                 DeploySalts.FLUID_VAULTS_META
             ),
-            0x161EB6952Ffc4319a05bd8FEBB1B90283F267005,
+            0x7c7658E2F43809b9C05FA4FeF483E81B67023a41,
             "FluidVaultsMeta address moved - see DEPLOYED_ADDRESSES.md"
         );
 
@@ -215,7 +219,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("YoVaultsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0x64Fb8b1d04b28B0389beEB76E844e2935E25f4b3,
+            0x3225007768075497497F858a6634b7533D743536,
             "YoVaultsMeta address moved - re-derive the governance batch calldata"
         );
     }
@@ -229,7 +233,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("OriginARMsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0xc99CbDdbd5f02CA6f678B730DD3905A04E53A179,
+            0x8A1Fbc52FC6E5D0BCc828F8dfb00536A73E36220,
             "OriginARMsMeta address moved - re-derive the governance batch calldata"
         );
     }
@@ -258,12 +262,12 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("OriginARMWithdrawalQueueAssistant CREATE2 address", assistant);
         assertEq(
             adapter,
-            0x87fEECcF22B9CE436E71c3921d6124957abc119F,
+            0xe715caDE30924b7DA7D0252358E67a2407Ad8f21,
             "OriginARMWithdrawalQueueAssisted address moved - re-derive the governance batch calldata"
         );
         assertEq(
             assistant,
-            0xfb700f422Aeea701B721983d515c4D4B7dE1cD5E,
+            0x0544DA1A7d29F186C9b9755d8Ab9d53b033615e4,
             "OriginARMWithdrawalQueueAssistant address moved - update the roles that DELEGATECALL it"
         );
     }
@@ -277,7 +281,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("YieldBasisMarketsMeta CREATE2 address", derived);
         assertEq(
             derived,
-            0x8A301651eD393029E75eDC8383A90bF79332c2d3,
+            0x9255AD908b0bd1966183EdE1E9e60Be9C6293f1b,
             "YieldBasisMarketsMeta address moved - re-derive the governance batch calldata"
         );
     }
@@ -409,7 +413,7 @@ contract Create2FleetWideAddressesTest is Test {
                 "MorphoVaultsMetaBalanceAdapter",
                 DeploySalts.MORPHO_VAULTS_META
             ),
-            0x72a012B30b240458C3f79fd20E5c2A907d77e54f,
+            0x9E0B211cd81f0119E4faA08e345B7fc18fdAFBDc,
             "MorphoVaultsMeta moved"
         );
         assertEq(
@@ -418,7 +422,7 @@ contract Create2FleetWideAddressesTest is Test {
                 "SymbioticVaultsMetaBalanceAdapter",
                 DeploySalts.SYMBIOTIC_VAULTS_META
             ),
-            0x320699dE0693d71C28f5559a68635495AdA0826c,
+            0xF736fCE59B83B3aD2f5BD8930e88d71125017CC9,
             "SymbioticVaultsMeta moved"
         );
     }

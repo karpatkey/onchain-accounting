@@ -310,9 +310,8 @@ contract PaginatedNavStarvationTest is SuperTest {
     ///      It is the **enforcement of the adapter-layer invariant** recorded on `INAVCalculator.PartialNAV.value`:
     ///      *no adapter may emit an `isDebt == true` leg from behind any fail-open read.* This is what happens the
     ///      day one does. That framing is stronger than "here is a bug", because the invariant is written down and
-    ///      enforced nowhere else, and three shipped adapters already sit close to violating it
-    ///      (`EulerVaultsMeta._safeDebt`, `FluidVaultLib.aggregate`,
-    ///      `GearboxV3CreditAccountsMeta._appendBorrow`).
+    ///      enforced nowhere else, and two shipped adapters already sit close to violating it
+    ///      (`EulerVaultsMeta._safeDebt`, `FluidVaultLib.aggregate`).
     function test_sliceOrderingCanManufactureAnOverReport() public {
         address[] memory all = nav.getAllAdapters();
         INAVCalculator.NAV memory complete = _completeAt(BUDGET);

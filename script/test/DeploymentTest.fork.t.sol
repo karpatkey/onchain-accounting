@@ -397,27 +397,42 @@ contract DeploymentTest is TestEnvConfigurator {
         assertEq(deployed.code.length > 0, true, "Contract not deployed");
     }
 
-    /// @notice Test that getAlchemyUrl returns valid RPC URLs
-    function test_GetAlchemyUrlReturnsValidUrl() public view {
-        // Test mainnet URL
-        string memory mainnetUrl = getAlchemyUrl("eth-mainnet");
-        assertTrue(bytes(mainnetUrl).length > 0, "Mainnet URL should not be empty");
+    /// @notice Every network the fork tests use forks the chain its name says. Without `*_URL` overrides (as in CI)
+    ///         `getAlchemyUrl` returns the `foundry.toml` `[rpc_endpoints]` alias, so this checks each hand-written
+    ///         endpoint. Skipped without `ALCHEMY_API_KEY`: overrides alone do not cover every network.
+    function test_GetAlchemyUrlForksTheNamedChain() public {
+        vm.skip(!_hasAlchemyKey());
+        string[7] memory networks = [
+            "eth-mainnet",
+            "arb-mainnet",
+            "base-mainnet",
+            "opt-mainnet",
+            "gnosis-mainnet",
+            "avax-mainnet",
+            "robinhood-mainnet"
+        ];
+        uint256[7] memory chainIds = [uint256(1), 42161, 8453, 10, 100, 43114, 4663];
+        for (uint256 i; i < networks.length; ++i) {
+            vm.createSelectFork(getAlchemyUrl(networks[i]));
+            assertEq(block.chainid, chainIds[i], networks[i]);
+        }
+    }
 
-        // Test Arbitrum URL
-        string memory arbitrumUrl = getAlchemyUrl("arb-mainnet");
-        assertTrue(bytes(arbitrumUrl).length > 0, "Arbitrum URL should not be empty");
+    /// @notice A network with no `[rpc_endpoints]` alias reverts instead of forking from a raw URL with forge's
+    ///         default retries. Skipped without `ALCHEMY_API_KEY`, where every network reverts `RpcUrlNotSet`.
+    function test_GetAlchemyUrlRevertsWithoutAlias() public {
+        vm.skip(!_hasAlchemyKey());
+        try this.alchemyUrl("unaliased-mainnet") returns (string memory) {
+            fail();
+        } catch {}
+    }
 
-        // Test Base URL
-        string memory baseUrl = getAlchemyUrl("base-mainnet");
-        assertTrue(bytes(baseUrl).length > 0, "Base URL should not be empty");
+    function alchemyUrl(string calldata network) external view returns (string memory) {
+        return getAlchemyUrl(network);
+    }
 
-        // Test Optimism URL
-        string memory optimismUrl = getAlchemyUrl("opt-mainnet");
-        assertTrue(bytes(optimismUrl).length > 0, "Optimism URL should not be empty");
-
-        // Test Gnosis URL
-        string memory gnosisUrl = getAlchemyUrl("gnosis-mainnet");
-        assertTrue(bytes(gnosisUrl).length > 0, "Gnosis URL should not be empty");
+    function _hasAlchemyKey() private view returns (bool) {
+        return bytes(vm.envOr("ALCHEMY_API_KEY", string(""))).length != 0;
     }
 }
 

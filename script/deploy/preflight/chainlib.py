@@ -671,6 +671,17 @@ CANONICAL_KEYS = {
     "OriginARMWithdrawalQueueAssistant": "OriginARMWithdrawalQueueAssistant",
 }
 
+# The assisted adapters and their paired assistants. `04._deployAssistantsIfEnabled`
+# (grep `Assistant(` in 04_DeployBalanceAdapters.s.sol) deploys an assistant iff its adapter's address is in
+# the record, so the expectation is record-driven, not config-driven. Shared by `verify_step` and
+# `bytecode_audit`'s pointer check, so the two cannot disagree about which adapter an assistant must feed.
+ASSISTED_PAIRS = [
+    ("EtherFiWithdrawalQueueAssisted", "EtherFiWithdrawalQueueAssistant"),
+    ("NexusMutualStakingPoolsAssisted", "NexusMutualStakingPoolsAssistant"),
+    ("StakeWiseV3ExitQueueAssisted", "StakeWiseV3ExitQueueAssistant"),
+    ("OriginARMWithdrawalQueueAssisted", "OriginARMWithdrawalQueueAssistant"),
+]
+
 # `retiredCustomPriceFeeds` is here for COMPLETENESS, and leaving it out was the trap. A section that
 # is not listed falls through to the `is_address(v)` branch below, where `v` is a dict and the check is
 # False — so the whole section is skipped SILENTLY, and `enumerate_deployed`'s own promise ("walks the

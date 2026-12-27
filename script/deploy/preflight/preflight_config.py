@@ -7,8 +7,8 @@ reverting — a run "succeeds", writes nothing, and leaves a half-configured NAV
   * `04_DeployBalanceAdapters._deployIfEnabled` looks up `enabled` via `ConfigReader.isAdapterEnabled`,
     which returns **false when the key is absent** (ConfigReader.sol:367-368). An adapter that is
     enabled in `nav-config/` but has no entry in either deploy-config folder is simply never deployed.
-  * `06_Configure` then does `if (deployed == address(0)) continue;` (06_Configure.s.sol:113 for meta,
-    same shape for plain), so the missing adapter is skipped without an error.
+  * `06_Configure` then reads that adapter's key as absent (`_readEnabledAdapterDeployed`), so the missing
+    adapter is skipped with a `[SKIP]` log line, not an error. (A key present but blank reverts.)
   * `addMetaInstances` is all-or-nothing and reverts `DuplicateMetaInstance`, so a coordinate repeated
     within one adapter's configured set aborts that chain's `06` mid-run.
   * A `Custom` price feed named in `nav-config/assets-and-price-feeds` resolves through

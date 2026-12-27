@@ -12,6 +12,8 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 import {InvalidArguments, NotAContract} from "src/errors.sol";
+import {SuperTest} from "test/SuperTest.sol";
+import {aa} from "test/helpers/AdapterArray.sol";
 
 /// @notice Minimal mock of Stader's UserWithdrawalManager for the plain (on-chain-enumerating) adapter.
 /// @dev Models the two reads the adapter uses: `getRequestIdsByUser(owner)` (the live, claim-pruned id array) and the
@@ -64,12 +66,16 @@ contract MockUserWithdrawalManager {
     }
 }
 
-/// @notice Mock StaderStakePoolManager — `previewWithdraw` returns a settable value (the live ETHx→ETH re-conversion).
+/// @notice Mock StaderStakePoolManager — `previewWithdraw` returns a settable value (the live ETHx→ETH re-conversion),
+///         or fails cheaply (`shouldRevert`), by burning everything (`burnAll`), or after burning a set amount
+///         (`burnThenRevert`).
 ///         Default `type(uint256).max` so the pending cap `min(ethExpected, preview)` never bites (picks ethExpected),
 ///         keeping the non-cap tests unaffected; a test lowers it to exercise the cap.
 contract MockStaderStakePoolManager {
     uint256 public previewReturn = type(uint256).max;
     bool public shouldRevert;
+    bool public burnAll;
+    uint256 public burnThenRevert;
 
     function setPreviewReturn(uint256 v) external {
         previewReturn = v;
@@ -79,7 +85,27 @@ contract MockStaderStakePoolManager {
         shouldRevert = v;
     }
 
+    function setBurnAll(bool v) external {
+        burnAll = v;
+    }
+
+    function setBurnThenRevert(uint256 v) external {
+        burnThenRevert = v;
+    }
+
     function previewWithdraw(uint256) external view returns (uint256) {
+        if (burnAll) {
+            // Hash one word forever: grows no memory, so it spends the stipend steadily.
+            assembly {
+                for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+            }
+        }
+        uint256 burn = burnThenRevert;
+        if (burn != 0) {
+            uint256 start = gasleft();
+            while (start - gasleft() < burn) {}
+            revert("expensive revert");
+        }
         require(!shouldRevert, "preview revert");
         return previewReturn;
     }
@@ -191,12 +217,41 @@ contract StaderWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
         assertEq(amount, 5 ether, "request-time estimate retained when the live value is higher");
     }
 
-    /// @notice If the live re-conversion reverts, the pending value fails open to the request-time estimate.
-    function test_pendingRequest_liveRevert_failsOpenToEstimate() public {
-        manager.addRequest(holder, 8196, 5 ether, 0);
+    /// @notice A live re-conversion that genuinely reverts values the pending request at 0 — never at the
+    ///         unslashed request-time estimate — and omits its leg, while the finalized request still reports.
+    function test_pendingRequest_liveRevert_reportsZeroAndOmitsLeg() public {
+        manager.addRequest(holder, 1, 0, 3 ether); // finalized
+        manager.addRequest(holder, 8196, 5 ether, 0); // pending
+        manager.addRequest(other, 8197, 5 ether, 0); // pending-only account
         spm.setShouldRevert(true);
+
         (uint256 amount,) = adapter.getAdapterBalanceForAsset(holder, address(weth));
-        assertEq(amount, 5 ether, "falls back to ethExpected when previewWithdraw reverts");
+        assertEq(amount, 3 ether, "pending request contributes nothing when previewWithdraw reverts");
+
+        INAVCalculator.PositionBalance[] memory p = adapter.getAdapterPositions(holder, address(0));
+        assertEq(p.length, 1, "no zero-amount leg for the unvalued pending request");
+        assertEq(p[0].amount, 3 ether);
+        assertEq(p[0].isLocked, false, "the surviving leg is the finalized one");
+
+        (address[] memory assets,,) = adapter.getAdapterBalances(other);
+        assertEq(assets.length, 0, "a pending-only account reports no balance");
+        assertEq(adapter.getAdapterPositions(other, address(0)).length, 0, "and no legs");
+    }
+
+    /// @notice A live re-conversion starved of gas must make the whole read fail, on both surfaces — not report
+    ///         the finalized leg with the pending request silently missing.
+    function test_pendingRequest_starvedLiveRead_reverts() public {
+        manager.addRequest(holder, 1, 0, 3 ether); // finalized
+        manager.addRequest(holder, 8196, 5 ether, 0); // pending
+        spm.setBurnAll(true);
+
+        // Selector only: budget/consumed are whatever the capped frame held. The cap keeps the bomb from burning
+        // the configured 1 GiB test gas limit.
+        vm.expectPartialRevert(StaderWithdrawalQueueBalanceAdapter.PreviewWithdrawGasExhausted.selector);
+        adapter.getAdapterPositions{gas: 10_000_000}(holder, address(0));
+
+        vm.expectPartialRevert(StaderWithdrawalQueueBalanceAdapter.PreviewWithdrawGasExhausted.selector);
+        adapter.getAdapterBalanceForAsset{gas: 10_000_000}(holder, address(weth));
     }
 
     function test_finalizedRequest_valuedAtEthFinalized_notLocked() public {
@@ -275,5 +330,79 @@ contract StaderWithdrawalQueueBalanceAdapterTest is BalanceAdapterTestBase {
         assertTrue(adapter.supportsInterface(type(IPositionDescribable).interfaceId));
         assertTrue(adapter.supportsInterface(type(IERC165).interfaceId));
         assertFalse(adapter.supportsInterface(0xffffffff));
+    }
+}
+
+/// @title Stader withdrawal queue gas band, through the real NAV read
+/// @notice An expensive live `previewWithdraw` must never make the WHOLE adapter — its healthy finalized leg
+///         included — vanish from a successful NAV read.
+/// @dev Pins the adapter's composition with `StaticCallLib.probeWordMetered`, not a threshold of its own: the
+///      starvation classification lives in that library, and `_cappedPending` only decides what each verdict does
+///      to the NAV (a genuine revert values the pending request 0; starvation raises `PreviewWithdrawGasExhausted`).
+///      The raise happens inline in the adapter's frame, beneath `PriceFeedLib._getAdapterPositions`'s per-adapter
+///      guard, which scores a failed adapter by the gas it consumed against the stipend it forwarded. If the raise
+///      did not imply that guard's 7/8 — e.g. a read moved behind its own try/catch and measured against the 63/64
+///      slice it forwards (~0.861 of the frame) — a burn between the two would reach the guard as a benign revert
+///      and drop every leg from a read that succeeds with clean flags. Real NAVCalculator rather than a copy of its
+///      guard, so the test follows the guard if it moves.
+contract StaderWithdrawalQueueNAVBandTest is SuperTest {
+    StaderWithdrawalQueueBalanceAdapter internal adapter;
+    MockStaderStakePoolManager internal spm;
+
+    /// @dev The fixed gas limit of every read in the sweep.
+    uint256 internal constant BUDGET = 3_000_000;
+
+    /// @dev Sweep bounds and step. The bounds straddle the guard's flip at this budget with margin for compiler
+    ///      gas drift; the step is several times finer than the ~0.861-vs-0.875 band, so a composition that
+    ///      classified against the forwarded slice instead of the frame lands inside it.
+    uint256 internal constant BURN_FROM = 2_100_000;
+    uint256 internal constant BURN_TO = 2_800_000;
+    uint256 internal constant BURN_STEP = 5_000;
+
+    function setUp() public {
+        setupAll();
+        MockUserWithdrawalManager manager = new MockUserWithdrawalManager();
+        spm = new MockStaderStakePoolManager();
+        manager.setStaderConfig(address(new MockStaderConfig(address(spm))));
+        // `weth` is registered and priced on the SuperTest NAV; it stands in for the native-ETH payout.
+        adapter = new StaderWithdrawalQueueBalanceAdapter(address(manager), address(weth), address(nav));
+        vm.prank(navCalculatorManager);
+        nav.addBalanceAdapters(aa(address(adapter)));
+        manager.addRequest(safe, 1, 0, 3 ether); // finalized
+        manager.addRequest(safe, 8196, 5 ether, 0); // pending
+    }
+
+    /// @notice For every burn at a fixed gas limit, the NAV read either keeps the finalized leg (the pending read
+    ///         genuinely reverted and is valued 0) or reverts `AdapterGasExhausted`.
+    /// @dev The two `saw*` assertions keep the sweep honest: it must reach both regimes, or it is not bracketing
+    ///      anything.
+    function test_expensiveLiveReadSweep_neverDropsTheFinalizedLeg() public {
+        bool sawFinalizedLeg;
+        bool sawAdapterExhausted;
+        for (uint256 burn = BURN_FROM; burn <= BURN_TO; burn += BURN_STEP) {
+            spm.setBurnThenRevert(burn);
+            try nav.getAccountPositions{gas: BUDGET}(safe, address(0)) returns (INAVCalculator.Position[] memory p) {
+                uint256 legs;
+                uint256 amount;
+                for (uint256 i; i < p.length; ++i) {
+                    if (p[i].balanceAdapter == address(adapter)) {
+                        ++legs;
+                        amount = p[i].amount;
+                    }
+                }
+                assertEq(legs, 1, string.concat("successful read without exactly one leg at burn ", vm.toString(burn)));
+                assertEq(amount, 3 ether, "the surviving leg is the finalized one");
+                sawFinalizedLeg = true;
+            } catch (bytes memory err) {
+                assertEq(
+                    bytes4(err),
+                    INAVCalculator.AdapterGasExhausted.selector,
+                    string.concat("a failed read must be AdapterGasExhausted at burn ", vm.toString(burn))
+                );
+                sawAdapterExhausted = true;
+            }
+        }
+        assertTrue(sawFinalizedLeg, "the sweep must reach a genuine revert that keeps the finalized leg");
+        assertTrue(sawAdapterExhausted, "the sweep must reach a starvation the NAV read surfaces");
     }
 }

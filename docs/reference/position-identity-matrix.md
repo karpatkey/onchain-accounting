@@ -28,6 +28,9 @@ Identity is the tuple `(chainId, protocolSubId, positionId, balanceAsset.asset, 
 | MorphoMarketsMeta | `morpho-markets` | `abi.encode(bytes32 marketId)` | market collateral | `Collateral` | false | collateral token |
 | | | | loan-side supply | `Supplied` | false | loan token |
 | | | | borrow | `Borrowed` | true | loan token |
+| MorphoMidnightMarketsMeta | `morpho-midnight-markets` | `abi.encode(bytes32 marketId)` (the maturity is part of the id) | each collateral held (up to 16; the loan token can be one) | `Collateral` | false | collateral token |
+| | | | credit withdrawable at par, after losses and accrued fees | `Supplied` | false | loan token |
+| | | | debt at face value (units owed at maturity, ADR 0033) | `Borrowed` | true | loan token |
 | MorphoVaultsMeta | `morpho-vaults` | `abi.encode(address vault)` | vault deposit (`previewRedeem`, net of any exit fee) | `Supplied` | false | `vault.asset()` |
 | GearboxV3MarketsMeta | `gearbox-v3-markets` | `abi.encode(address market)` | passive-pool deposit | `Supplied` | false | `market.asset()` |
 | GearboxV3CreditAccountsMeta | `gearbox-v3-credit-accounts` | `abi.encode(address creditAccount)` | credit-account collateral | `Collateral` | false | collateral token |
@@ -102,9 +105,9 @@ split legs of the withdrawal-queue / cooldown adapters, which each emit a `Suppl
 | `PositionKind` | Emission sites | Emitting adapters |
 |---|---|---|
 | `Wallet` | 1 | ERC20DefaultBalanceAdapter |
-| `Supplied` | 22 | lending supply, vaults, Cap cUSD, unstaked LP, withdrawal/exit queues (claimable + locked legs), Ethena cooldown, Euler vaults |
-| `Borrowed` | 8 | Aave V3, Spark, Compound V3, Morpho Markets, Fluid Vaults, StakeWise V3, Euler vaults, Gearbox credit accounts |
-| `Collateral` | 8 | Aave V3, Spark, Compound V3, Morpho Markets, Fluid Vaults, Euler vaults, Gearbox credit accounts, Derive (attested) |
+| `Supplied` | 23 | lending supply, vaults, Cap cUSD, unstaked LP, withdrawal/exit queues (claimable + locked legs), Ethena cooldown, Euler vaults |
+| `Borrowed` | 9 | Aave V3, Spark, Compound V3, Morpho Markets, Morpho Midnight Markets, Fluid Vaults, StakeWise V3, Euler vaults, Gearbox credit accounts |
+| `Collateral` | 9 | Aave V3, Spark, Compound V3, Morpho Markets, Morpho Midnight Markets, Fluid Vaults, Euler vaults, Gearbox credit accounts, Derive (attested) |
 | `Staking` | 13 | Safety Module (locked + unlocked stake), Umbrella (locked + unlocked stake), StakeWise V3, Cap stcUSD, Nexus staked NXM, Balancer gauges ×2, Curve gauge ×2, Convex ×2 (each: per-coin split + undecomposable-pool LP fallback) |
 | `Rewards` | 11 | SM, Umbrella, Nexus staked NXM, Compound V3, Balancer gauges ×2, Curve gauge, Convex |
 | `Fees` | 4 | Uniswap V3 (PancakeSwap V3 inherits), kpk Uniswap V3 position vaults |

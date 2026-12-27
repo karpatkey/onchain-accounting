@@ -43,3 +43,4 @@ Short, numbered records of *why* the codebase looks the way it does. Read these 
 | 0029 | [Staleness flags a price, it never changes the NAV value](0029-staleness-flags-never-changes-value.md) | proposed |
 | 0030 | [Assisted adapters: keeper-fed `submitFor` + cache-free `previewPositions`](0030-assisted-adapters-keeper-submit-and-preview.md) | accepted |
 | 0031 | [Derive v3 balances: an attested member verified against Derive's Celestia blob commitment](0031-derive-celestia-attested-adapter.md) | proposed |
+| 0033 | [Morpho Midnight positions: debt at face value](0033-midnight-debt-at-face-value.md) | proposed |

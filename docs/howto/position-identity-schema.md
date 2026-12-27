@@ -413,6 +413,22 @@ PositionBalance({
 })
 ```
 
+#### `MorphoMidnightMarketsMeta` — Morpho Midnight fixed-term market
+
+```solidity
+// Per-market: positionId = raw bytes32 market id, one per maturity. Other legs: Collateral (one per token held),
+// Supplied (credit withdrawable at par).
+PositionBalance({
+    balanceAsset:  Asset({ asset: 0xdAC17F958D2ee523a2206206994597C13D831ec7, symbol: "USDT", decimals: 6 }),
+    balanceAdapter: 0x<MorphoMidnightMarketsMeta>,
+    amount:        45_000_000_000,         // 45 000 USDT owed at maturity (face value, ADR 0033)
+    isDebt:        true,
+    protocolSubId: keccak256("morpho-midnight-markets"),
+    positionId:    abi.encode(bytes32(0x…marketId)),
+    positionKind:  PositionKind.Borrowed
+})
+```
+
 #### `EulerVaultsMeta` — Euler V2 vault supply
 
 ```solidity
@@ -1082,6 +1098,7 @@ schemas are in the next section and in the per-adapter table above.)
 | `aave-v3-umbrella` | `AAVE_V3_UMBRELLA` | `AaveUmbrellaBalanceAdapter` — Umbrella stake-token principal + rewards |
 | `morpho-vaults` | `MORPHO_VAULTS` | `MorphoVaultsMetaBalanceAdapter` — MetaMorpho (ERC4626) vault supply |
 | `morpho-markets` | `MORPHO_MARKETS` | `MorphoMarketsMetaBalanceAdapter` — Morpho isolated-market collateral/supply/borrow |
+| `morpho-midnight-markets` | `MORPHO_MIDNIGHT_MARKETS` | `MorphoMidnightMarketsMetaBalanceAdapter`: Morpho Midnight fixed-term market collateral/credit/debt at face value |
 | `euler-vaults` | `EULER_VAULTS` | `EulerVaultsMetaBalanceAdapter` — Euler V2 vault supply/collateral/borrow |
 | `symbiotic-vaults` | `SYMBIOTIC_VAULTS` | `SymbioticVaultsMetaBalanceAdapter` — Symbiotic **ERC-4626** vault supply. NOT Symbiotic core vaults (epoch-based `activeBalanceOf` + withdrawal queue), which this adapter does not value |
 | `yo-vaults` | `YO_VAULTS` | `YoVaultsMetaBalanceAdapter` — YO Protocol vaults (`YoVault`): held shares + pending escrowed redeem |
@@ -1140,6 +1157,7 @@ rather than overloading an existing one.
 | `aave-v3-umbrella` | `(address stakeToken)` — both staking legs (locked active stake + unlocked in-window cooldown) and the reward leg share it; told apart by `isLocked` and `positionKind` |
 | `morpho-vaults` | `(address vault)` |
 | `morpho-markets` | `(bytes32 marketId)` |
+| `morpho-midnight-markets` | `(bytes32 marketId)`: static; the id includes the maturity, so each maturity is its own position |
 | `euler-vaults` | `(address vault)` |
 | `symbiotic-vaults` | `(address vault)` |
 | `yo-vaults` | `(address vault)` — static; up to two legs (held `isLocked=false` + pending `isLocked=true`) sharing it |
@@ -1310,6 +1328,7 @@ decodes use `AbiCoder.defaultAbiCoder()` from ethers.js. Protocol ID constants c
 | `AaveUmbrella` | `aave-v3-umbrella` | `Staking`, `Rewards` |
 | `MorphoVaultsMeta` | `morpho-vaults` | `Supplied` |
 | `MorphoMarketsMeta` | `morpho-markets` | `Collateral`, `Supplied`, `Borrowed` |
+| `MorphoMidnightMarketsMeta` | `morpho-midnight-markets` | `Collateral` (one per token held), `Supplied` or `Borrowed` |
 | `EulerVaultsMeta` | `euler-vaults` | `Supplied`, `Collateral`, `Borrowed` |
 | `SymbioticVaultsMeta` | `symbiotic-vaults` | `Supplied` |
 | `YoVaultsMeta` | `yo-vaults` | `Supplied` (held, unlocked) + `Supplied` (pending redeem, `isLocked`) |
@@ -1410,6 +1429,19 @@ const [marketId] = abi.decode(["bytes32"], pos.positionId);
 // Collateral → collateral token supplied
 // Supplied   → loan token supplied (lending side)
 // Borrowed   → loan token borrowed
+```
+
+#### Morpho Midnight Markets — `morpho-midnight-markets`
+
+Per-market positionId: one positionId per Midnight market, and a market has one maturity, so a loan rolled into the
+next maturity is a new position. Every collateral, credit and debt leg of the market shares it.
+
+```typescript
+const [marketId] = abi.decode(["bytes32"], pos.positionId);
+// marketId — Midnight market id (toMarket(marketId) gives the tokens and the maturity)
+// Collateral → one leg per collateral token held; can be the loan token itself
+// Supplied   → credit, withdrawable at par
+// Borrowed   → debt at face value, the units owed at maturity (ADR 0033)
 ```
 
 #### Euler Vaults — `euler-vaults`
@@ -1745,6 +1777,7 @@ the same on every chain. Default `positionId` = base `_instancePositionId` (inst
 | `GearboxV3MarketsMetaBalanceAdapter` | `gearbox-v3-markets` | `"Gearbox"` | `["Market", <market.name()>]` (derived) | `abi.encode(address market)` | Supplied | `["Gearbox","Market","dDAI"]` |
 | `GearboxV3CreditAccountsMetaBalanceAdapter` | `gearbox-v3-credit-accounts` | `"Gearbox"` | `["Credit Account", <creditManager.name() / underlying symbol>]` (derived) | `abi.encode(address creditAccount)` | Collateral / Borrowed | `["Gearbox","Credit Account","USDC v3"]` |
 | `MorphoMarketsMetaBalanceAdapter` | `morpho-markets` | `"Morpho"` | `["Market", "<coll>/<loan>"]` (derived) | **override** `abi.encode(bytes32 marketId)` (raw) | Collateral / Supplied / Borrowed | `["Morpho","Market","wETH/USDC"]` |
+| `MorphoMidnightMarketsMetaBalanceAdapter` | `morpho-midnight-markets` | `"Morpho"` | `["Midnight Market", "<coll>[+<coll>]/<loan> <maturity>"]` (derived) | **override** `abi.encode(bytes32 marketId)` (raw) | Collateral (one per token held) / Supplied or Borrowed | `["Morpho","Midnight Market","XAUt+USDT/USDT 2027-01-29"]` |
 | `MorphoVaultsMetaBalanceAdapter` | `morpho-vaults` | `"Morpho"` | `["Vault", <vault.name()>]` (derived) | `abi.encode(address vault)` | Supplied | `["Morpho","Vault","Morpho DAI"]` |
 | `StakeWiseV3VaultsMetaBalanceAdapter` | `stakewise-v3-vaults` | `"StakeWise V3"` | `["Vault", <vault.name()>]`, falling back to `["Vault", "<underlying symbol> <vault address>"]` (derived; only the `…Erc20Vault` variants answer `name()`) | `abi.encode(address vault)` | Staking / Borrowed (osToken) | `["StakeWise V3","Vault","Stakers Union GNO"]` / `["StakeWise V3","Vault","GNO 0x4b4406ed…"]` |
 | `PolygonStakingMetaBalanceAdapter` | `polygon-staking` | `"Polygon Staking"` | `["Validator", "#<validatorId>"]`, falling back to `["Validator", "<POL symbol> <share address>"]` (derived; the share's own `name()` is opaque — "Delegated POL #c0" — so `validatorId()` is used instead) | `abi.encode(address validatorShare)` | Staking / Rewards | `["Polygon Staking","Validator","#192"]` |
@@ -1798,6 +1831,7 @@ what each argument refers to:
 | `address market` (Gearbox) | The Gearbox V3 pool contract (an ERC4626 "diesel" pool, e.g. `dUSDC`) for `gearbox-v3-markets`. |
 | `address creditAccount` (Gearbox) | A Gearbox V3 credit account for `gearbox-v3-credit-accounts`; all its legs (collateral / borrow) share it. |
 | `bytes32 marketId` (Morpho) | Morpho's `Id` for one isolated market — `keccak256` of the market params `(loanToken, collateralToken, oracle, irm, lltv)`. **Raw `bytes32`, not an address.** Collateral, supply and borrow legs of the market share it. |
+| `bytes32 marketId` (Morpho Midnight) | Midnight's id for one market: one loan token, its collaterals (token, LLTV, oracle), one maturity. `Midnight.toMarket(marketId)` returns them, and reverts for a market that does not exist yet. |
 | `address stakeToken` | The Aave staking-token contract: a Safety Module `stk*` token (stkAAVE / stkGHO / stkABPT) or an Aave Umbrella stake token. All legs share it — both staking legs (locked active stake + unlocked in-window cooldown, told apart by `isLocked`) and the claimable-rewards leg (told apart by `positionKind`). |
 | `address CUSD` / `address STCUSD` | The Cap protocol's cUSD (synthetic dollar) or stcUSD (staked cUSD / savings) token contract — one per leg, so the two legs carry different addresses. |
 | `address wrapper` | The generic ERC4626 wrapper share token the adapter was deployed for (e.g. `waEthLidoGHO`, `sGHO`). Distinct deployments carry distinct wrapper addresses. |

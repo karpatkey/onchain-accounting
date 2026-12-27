@@ -1,0 +1,105 @@
+# 0033 — Morpho Midnight positions: debt at face value
+
+**Status:** proposed (2026-12-27)
+
+## Context
+
+Morpho Midnight is Morpho's fixed-rate, fixed-term lending contract (Ethereum
+`0x471686c42792F93528B000beF54bC10E3aa2045f`). A market has one loan token, one or more collateral tokens and a
+maturity. A borrower sells **units** at a discount and owes one loan token per unit at maturity: selling 10,000
+units at 98.77% of face pays out 9,877 now for a debt of 10,000. The difference is the interest of the whole term.
+
+What the contract gives a balance adapter to work with:
+
+- **The debt is stored in units**, so at face. It does not grow with time and carries no late interest.
+- **The entry price is not stored.** It exists only in the `Take` event, which a view cannot read.
+- **`repay` takes one loan token per unit on any day**, before or after maturity. It uses no oracle and needs no
+  counterparty. The other way out is to buy units back from a lender's offer, which costs at most face (Midnight
+  prices units at 1 or less) but only works while somebody is offering.
+- **There is no on-chain market price for units.** Offers live off-chain and only reach Midnight when taken.
+
+The variable-rate debts this repo reports accrue over time, so what is owed today is also what closing costs today. A
+fixed-term debt has two figures, its face and its value before maturity, and the adapter has to pick one.
+
+## Decision
+
+`MorphoMidnightMarketsMetaBalanceAdapter` reports a borrower's debt at **face value**: `position(id, account).debt`,
+unchanged from the borrow to the repayment.
+
+1. **It is the cost of the exit that is always open.** Paying the reported amount closes the position in any block.
+2. **It needs no trusted input.** No rate, no price and no record of the entry: one storage read.
+3. **It errs low.** An early exit costs face or less, so while the loan runs the debt is never understated.
+
+The other rows:
+
+- **Collateral:** one row per collateral the account holds, at the full amount. One that is not a registered asset is
+  left out, which understates. If the **loan token** is not registered and there is debt, the whole position is left
+  out, so that collateral never stands alone (the same guard as `MorphoMarketsMeta`).
+- **Credit:** `updatePositionView(...)`, the contract's own figure for what the account can withdraw at par after
+  losses and accrued fees. The stored `credit` still includes losses taken since the account's last update.
+  `isLocked` is false: `withdraw` has no time gate, only a pot of repaid units, and idle liquidity is not modelled
+  ([ADR 0016](0016-islocked-position-status.md)). A continuous fee that has not accrued yet is not deducted.
+
+**The adapter is meant for borrowers.** For a lender, face value is wrong in the other direction: a loan bought at
+98.77 would show as 100 on the day it is made, and the NAV would be too high until maturity. No KPK fund should lend
+on Midnight before that has its own valuation decision. The adapter does not prevent it, so the fund's permissions have to.
+
+## Consequences
+
+**The NAV steps down when a loan is opened**, by the interest of the whole term, and does not move for interest again.
+At 5% a year, for a loan of half the fund's NAV:
+
+| Term | Discount on face | Step in the fund's NAV |
+|---|---|---|
+| 28 days | 0.38% | 0.19% |
+| 91 days | 1.23% | 0.62% |
+| 182 days | 2.43% | 1.22% |
+| 365 days | 4.76% | 2.38% |
+
+(discount = `1 - 1 / (1 + 5% × days / 365)`; the step scales with the size of the loan)
+
+**Repaying early at par does not move the NAV.** The interest was booked at the start, and paying par gives none of it
+back. Buying units back below face raises the NAV by the discount obtained.
+
+**It moves value between depositors.** After the step the NAV carries interest for days that have not passed yet. Who
+subscribes then buys in too cheaply and gains as those days go by; who redeems then is paid too little. The amount is
+the unearned interest times the newcomer's share of the fund: if a subscription doubles the fund right after the
+91-day loan above, the newcomer gains 0.31% of the old NAV from the existing depositors. It is largest on the day of
+the borrow and zero at maturity. Settling pending subscriptions and redemptions **before** opening or rolling a
+loan avoids it, and short terms or small loans keep it small.
+
+**After maturity the debt still shows at face, but the position is at risk.** From the first second past maturity
+anyone can liquidate it, healthy or not, for a bonus that grows over 60 minutes. The adapter reports what is owed and
+held; it does not price that loss in advance. Repay or roll before maturity.
+
+### Register every maturity before the first borrow in it
+
+A market id includes the maturity, so each roll is a **new** id that `NAVCalculator` does not know. Until it is added,
+the collateral and the debt are both missing from the NAV while the borrowed cash in the wallet is counted. Nothing
+reverts and nothing is flagged.
+
+Order of work for each maturity:
+
+1. Add the id to `instancesRaw` of `MorphoMidnightMarketsMeta` in `script/config/nav-config/meta-balance-adapters/`.
+2. Execute `addMetaInstances(adapter, [id])` (`addMetaBalanceAdapter(adapter, ids)` the first time). On Ethereum the
+   MANAGER is a timelock with a 3-day delay.
+3. Check `getMetaInstances(adapter)` lists the id.
+4. Only then borrow in it.
+
+An id whose market does not exist yet returns no rows and does not revert, so ids can be added months ahead. Remove an
+id only once the position in it is closed.
+
+## Alternatives rejected
+
+- **Present value (discount the debt at a market rate).** The most accurate figure while the loan runs, but the rate
+  has to come from somewhere, and Midnight has no on-chain one. An off-chain rate would be a trusted input that moves
+  the share price, and a rate taken from trades could be set by anyone willing to make a small one. An early
+  repayment at par would also drop the NAV by the unearned interest, on a day the fund chooses.
+- **Book value (debt at the cash received).** No step at the start, but the entry price is not in storage. It also
+  overstates the NAV more each day, up to the whole interest at maturity.
+- **Amortised cost (from the cash received up to face, day by day).** The usual accounting treatment, with neither a
+  step nor a transfer between depositors. It needs the entry price of every borrow, so an assisted adapter
+  ([ADR 0015](0015-assisted-balance-adapter-family.md)). That family is safe because it caches only *where* a position
+  is and always reads *how much* live; a cached entry price is an amount, and a wrong or missing one (a second borrow,
+  a partial repayment, a buyback) would overstate the NAV. Worth its own ADR if terms get long or loans get large
+  against a fund's NAV.

@@ -346,6 +346,7 @@ script/verify/verify-all.sh
 - `AaveUmbrellaBalanceAdapter` - Aave Umbrella stake tokens
 - `CompoundV3CometsMetaBalanceAdapter` - Compound V3 (Comet) base + collateral + rewards
 - `MorphoMarketsMetaBalanceAdapter` - Morpho direct market positions
+- `MorphoMidnightMarketsMetaBalanceAdapter` - Morpho Midnight fixed-term markets (config key `MorphoMidnightMarketsMeta`), debt at face value (ADR 0033); CREATE2 with `(midnight, navCalculator)`
 - `MorphoVaultsMetaBalanceAdapter` - MetaMorpho vault positions
 - `EulerVaultsMetaBalanceAdapter` - Euler V2 vaults (EulerEarn aggregator + core eVault lend/borrow)
 - `SparkLendBalanceAdapter` - Spark Lend positions

@@ -96,7 +96,8 @@
     "LBTCCrossRateMarket": "0x04FBB733112300c09125E91cC500FE4033df7842",
     "syrupUSDT": "0x25b10769a991cEdD1DAf522ff36AaFBE2510a827",
     "WBTCCrossRate": "0xEA2a1DAEe93626d2F8f06dCB74F808b77a13513D",
-    "WBTCCrossRateRedstone": "0x2B6b43852Cf181e04C620FEB55B602D3b1Da8663"
+    "WBTCCrossRateRedstone": "0x2B6b43852Cf181e04C620FEB55B602D3b1Da8663",
+    "DeriveHypeSpot": "0xd5ba940da64F62074df22aD94F44375AA6B9934f"
   },
   "retiredCustomPriceFeeds": {
     "$comment": "Deployed feed contracts no longer configured as NAV price sources. A SIBLING of customPriceFeeds, not a member of it, and that is the whole point: reset_deployment_records.CLEAR_SECTIONS is [\"balanceAdapters\", \"customPriceFeeds\"] and its loop blanks EVERY non-empty value in a listed section, so a retirement note stored inside customPriceFeeds is destroyed by the very step-1.1 reset that makes the record worth annotating. Measured, not assumed: both the address and the note come back as \"\". This section is in neither CLEAR_TOP nor CLEAR_SECTIONS, so plan_for never touches it.",

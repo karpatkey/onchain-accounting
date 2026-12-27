@@ -426,9 +426,14 @@ preflight: `--preflight SAFE` in the same script (decision 6). Plan: `docs/plans
    Pricing does not wait on it: a short is priced at the signed rate and a long at the rate floored at 0, so the
    answer only decides how conservative the figure is.
 5. Audit pass, deployment config and the settlement-guard integration. The HYPE price's deploy entry is
-   `custom-price-feeds/1.json` `DeriveHypeSpot`, `"enabled": false` until 5 and 5a close; enabling it adds the `HYPE`
-   asset to `nav-config/assets-and-price-feeds/1.json` in the same change (`src/prices/PRICE_ADAPTERS.md`); re-read
-   VAPP's `programVKey()` and `verifier()` onchain before `03` runs.
+   `custom-price-feeds/1.json` `DeriveHypeSpot`; it was `"enabled": false` until 5 and 5a close, and enabling it adds
+   the `HYPE` asset to `nav-config/assets-and-price-feeds/1.json` in the same change (`src/prices/PRICE_ADAPTERS.md`);
+   re-read VAPP's `programVKey()` and `verifier()` onchain before `03` runs. **Enabled on 23 Dec 2026 ahead of 5 and 5a**
+   (a decision of the repository's owners, taken with the audit and Derive's answers still open) for the feed already
+   deployed at `0xd5ba940da64F62074df22aD94F44375AA6B9934f`: its code equals a clean compile of this tree with every
+   immutable masked, and `PINNED_VKEY` and `PINNED_VERIFIER` equal VAPP's `programVKey()` and `verifier()` that day, so
+   `03` skips it and the address is recorded in `deployments/1.json`. Registering it on the NAV is a separate
+   Security Council operation behind the 3-day timelock.
 5a. Derive's answers on the blob's oracle-feed layout (section "A HYPE price from the same batch"); until then the
    price depends on a reverse-engineered layout.
 6. One deposit and one withdrawal of the fund's dust: record the queue-to-batch time, confirm the payout in a

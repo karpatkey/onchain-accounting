@@ -8,8 +8,8 @@
   "nativeTokenSymbol": "HYPE",
   "addresses": {
     "securityCouncil": "0x8b884f80B3B839F52b6cE168f133e7a5D1f0A537",
-    "admin": "0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72",
-    "manager": "0xAa5A7C7Ea51F276301f881F9CCB501a1dFeF4F72"
+    "admin": "0xAB92EA75D07792915eB1f29259354866B880dFC2",
+    "manager": "0xAB92EA75D07792915eB1f29259354866B880dFC2"
   },
-  "$comment": "NAV impl+proxy only (not one of the 5 full-deploy chains). chainlinkSequencerFeed=address(0): no assets are priced here in this deploy so the sequencer-uptime check never runs; set a real feed via setChainlinkL2SequencerUptimeFeed before registering assets. admin+manager=deployer EOA per script/deploy/README.md (07 deferred; securityCouncil is the end-state admin). Contract verification: Etherscan V2 (api.etherscan.io/v2, ETHERSCAN_API_KEY)."
+  "$comment": "NAV impl+proxy + AssetKindRegistry + TimelockController (not one of the 5 full-deploy chains). Roles read on chain 2026-12-23: the NAV's MANAGER and DEFAULT_ADMIN are held by the governance TimelockController (deployments/999.json; getMinDelay 259200 = 3 days), whose PROPOSER is the Security Council Safe 0x8b88…A537 (5 of 8) and whose EXECUTOR_ROLE is open; the deployer EOA holds nothing. admin and manager therefore name the timelock, not the deployer (this file said the deployer until 2026-12-23: the deploy-time state, stale since the hand-over). RegisterAssets plans as the timelock (--sender) and script/deploy/preflight/timelock_wrap.py wraps the result for the Council. chainlinkSequencerFeed=address(0): HyperEVM has no Chainlink L2 sequencer-uptime feed; with the zero address the NAV's sequencer check does not run (PriceFeedLib.checkSequencerUptime returns false), so Chainlink prices here are bounded by their heartbeat alone. Contract verification: Etherscan V2 (api.etherscan.io/v2, ETHERSCAN_API_KEY)."
 }

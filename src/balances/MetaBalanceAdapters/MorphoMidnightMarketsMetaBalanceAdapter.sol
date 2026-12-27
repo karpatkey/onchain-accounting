@@ -22,8 +22,9 @@ import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 ///      earlier day. The interest of the whole term is therefore booked on the day of the borrow. ADR 0033 has the
 ///      reasons and the alternatives.
 ///
-///      **Meant for borrowers.** A credit row is the account's claim at par, withdrawable only as borrowers repay, and
-///      face value overstates a loan before its maturity. Lending from a fund needs its own valuation decision first (ADR 0033).
+///      **Meant for borrowers.** Credit counts only up to what can be withdrawn at par now, so a loan made by the
+///      account is understated until borrowers repay. Lending from a fund needs its own valuation decision first
+///      (ADR 0033).
 ///
 ///      ⚠️ **Register each new maturity on NAVCalculator BEFORE the first borrow in it.** Until then the collateral
 ///      and the debt are both missing from the NAV while the borrowed cash is counted. An id whose market does not
@@ -82,7 +83,10 @@ contract MorphoMidnightMarketsMetaBalanceAdapter is MetaBalanceAdapter, ICompute
             bytes memory pid = _instancePositionId(instance);
             if (storedCredit > 0) {
                 // The stored figure predates losses and fees taken since the account's last update.
-                (uint128 credit,,) = MIDNIGHT.updatePositionView(market, instance, account);
+                (uint256 credit,,) = MIDNIGHT.updatePositionView(market, instance, account);
+                // Beyond the repaid units, credit is a claim that may have been bought below par.
+                uint256 withdrawable = MIDNIGHT.withdrawable(instance);
+                if (credit > withdrawable) credit = withdrawable;
                 if (credit > 0) temp[count++] = _leg(loanAsset, credit, false, pid, PositionKind.Supplied);
             }
             if (debt > 0) temp[count++] = _leg(loanAsset, debt, true, pid, PositionKind.Borrowed);
@@ -241,6 +245,9 @@ interface IMidnight {
 
     /// @notice The amount an account holds of the market's collateral number `index`.
     function collateral(bytes32 id, address user, uint256 index) external view returns (uint128);
+
+    /// @notice The repaid units lenders can withdraw at par, shared by all of them.
+    function withdrawable(bytes32 id) external view returns (uint128);
 
     /// @notice Zero if and only if the market does not exist.
     function tickSpacing(bytes32 id) external view returns (uint8);

@@ -222,6 +222,7 @@ contract MorphoMidnightMarketsMetaBalanceAdapterTest is BalanceAdapterTestBase {
     /// @dev Losses and fees since the account's last update are not in the stored figure.
     function test_credit_isTheClaimableAmountNotTheStoredOne() public {
         midnight.setCredit(MARKET, alice, 1_000e6, 950e6);
+        midnight.setWithdrawable(MARKET, 950e6);
 
         INAVCalculator.PositionBalance[] memory rows = _rows(MARKET, address(0));
         assertEq(rows.length, 1);
@@ -229,14 +230,27 @@ contract MorphoMidnightMarketsMetaBalanceAdapterTest is BalanceAdapterTestBase {
         assertFalse(rows[0].isLocked);
     }
 
+    /// @dev Beyond what borrowers have repaid, credit cannot be taken out at par.
+    function test_credit_isCappedAtWhatCanBeWithdrawn() public {
+        midnight.setCredit(MARKET, alice, 1_000e6, 950e6);
+        assertEq(_rows(MARKET, address(0)).length, 0, "nothing repaid yet");
+
+        midnight.setWithdrawable(MARKET, 400e6);
+        INAVCalculator.PositionBalance[] memory rows = _rows(MARKET, address(0));
+        assertEq(rows.length, 1);
+        _assertRow(rows[0], address(usdc), 400e6, false, PositionKind.Supplied, "credit");
+    }
+
     function test_credit_fullyLost_givesNoRow() public {
         midnight.setCredit(MARKET, alice, 1_000e6, 0);
+        midnight.setWithdrawable(MARKET, 1_000e6);
         assertEq(_rows(MARKET, address(0)).length, 0);
     }
 
     function test_credit_nextToCollateral() public {
         midnight.setCollateral(MARKET, alice, 0, 1e18);
         midnight.setCredit(MARKET, alice, 1_000e6, 1_000e6);
+        midnight.setWithdrawable(MARKET, 1_000e6);
 
         INAVCalculator.PositionBalance[] memory rows = _rows(MARKET, address(0));
         assertEq(rows.length, 2);
@@ -377,6 +391,11 @@ contract MockMidnight {
 
     mapping(bytes32 => address) private _markets;
     mapping(bytes32 => mapping(address => Stored)) private _positions;
+    mapping(bytes32 => uint128) public withdrawable;
+
+    function setWithdrawable(bytes32 id, uint128 units) external {
+        withdrawable[id] = units;
+    }
 
     function createMarket(bytes32 id, address loanToken, address[] memory collaterals, uint256 maturity) external {
         IMidnight.Market memory market;

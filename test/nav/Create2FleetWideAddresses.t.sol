@@ -336,7 +336,7 @@ contract Create2FleetWideAddressesTest is Test {
         emit log_named_address("MorphoMidnightMarketsMeta (Ethereum) CREATE2 address", derived);
         assertEq(
             derived,
-            0x11A5693268425327A971359530183FfcCe52C7A5,
+            0x78725964EDFCb67c7CdAd4F5c33b2759b171A3F7,
             "MorphoMidnightMarketsMeta (Ethereum) address moved - re-derive the governance batch calldata"
         );
     }

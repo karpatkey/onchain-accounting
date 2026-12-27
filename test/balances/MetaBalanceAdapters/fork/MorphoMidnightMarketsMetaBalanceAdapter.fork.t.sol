@@ -10,6 +10,7 @@ import {
 } from "src/balances/MetaBalanceAdapters/MorphoMidnightMarketsMetaBalanceAdapter.sol";
 import {INAVCalculator} from "src/nav/INAVCalculator.sol";
 import {PositionKind} from "src/utils/PositionKind.sol";
+import {ConfigReader} from "script/utils/ConfigReader.sol";
 import {BalanceAdapterTestBase} from "test/balances/BalanceAdapterTestBase.fork.sol";
 
 interface IOraclePrice {
@@ -174,7 +175,11 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
     }
 
     function _supplyCollateral() internal {
-        IMidnight.Market memory market = MIDNIGHT.toMarket(XAUT_JAN);
+        _supplyCollateral(XAUT_JAN);
+    }
+
+    function _supplyCollateral(bytes32 id) internal {
+        IMidnight.Market memory market = MIDNIGHT.toMarket(id);
         vm.startPrank(borrower);
         IERC20(XAUT).forceApprove(address(MIDNIGHT), XAUT_COLLATERAL);
         IERC20(USDT).forceApprove(address(MIDNIGHT), USDT_COLLATERAL);
@@ -185,6 +190,10 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
 
     /// @return cash The USDT received for a debt of `UNITS`.
     function _borrow() internal returns (uint256 cash) {
+        return _borrow(XAUT_JAN);
+    }
+
+    function _borrow(bytes32 id) internal returns (uint256 cash) {
         address ratifier = address(new AcceptingRatifier());
         deal(USDT, lender, UNITS);
         vm.startPrank(lender);
@@ -193,12 +202,13 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
         vm.stopPrank();
 
         IMidnightFull.Offer memory offer;
-        offer.market = MIDNIGHT.toMarket(XAUT_JAN);
+        offer.market = MIDNIGHT.toMarket(id);
         offer.buy = true;
         offer.maker = lender;
         offer.expiry = type(uint256).max;
         offer.tick = TICK;
         offer.ratifier = ratifier;
+        offer.group = bytes32(bytes20(ratifier)); // one per offer: a maker's offers in the same group share their limit
         offer.maxUnits = uint128(UNITS);
         offer.continuousFeeCap = type(uint256).max;
 
@@ -206,6 +216,38 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
         vm.prank(borrower);
         MIDNIGHT.take(offer, "", UNITS, borrower, borrower, address(0), "");
         cash = IERC20(USDT).balanceOf(borrower) - before;
+    }
+
+    /// @notice The borrower buys `units` of January debt from another borrower, below par.
+    /// @return cost The USDT paid.
+    function _buyBack(uint256 units) internal returns (uint256 cost) {
+        IMidnight.Market memory market = MIDNIGHT.toMarket(XAUT_JAN);
+        address seller = makeAddr("midnightSeller");
+        address ratifier = address(new AcceptingRatifier());
+        deal(XAUT, seller, XAUT_COLLATERAL);
+        vm.startPrank(seller);
+        IERC20(XAUT).forceApprove(address(MIDNIGHT), XAUT_COLLATERAL);
+        MIDNIGHT.supplyCollateral(market, 0, XAUT_COLLATERAL, seller);
+        MIDNIGHT.setIsAuthorized(ratifier, true, seller);
+        vm.stopPrank();
+
+        IMidnightFull.Offer memory offer;
+        offer.market = market;
+        offer.maker = seller;
+        offer.expiry = type(uint256).max;
+        offer.tick = TICK;
+        offer.ratifier = ratifier;
+        offer.group = bytes32(bytes20(ratifier)); // one per offer: a maker's offers in the same group share their limit
+        offer.receiverIfMakerIsSeller = seller;
+        offer.maxUnits = uint128(units);
+        offer.continuousFeeCap = type(uint256).max;
+
+        uint256 before = IERC20(USDT).balanceOf(borrower);
+        vm.startPrank(borrower);
+        IERC20(USDT).forceApprove(address(MIDNIGHT), units);
+        MIDNIGHT.take(offer, "", units, borrower, address(0), address(0), "");
+        vm.stopPrank();
+        cost = before - IERC20(USDT).balanceOf(borrower);
     }
 
     function _fundBorrower() internal {
@@ -217,9 +259,15 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
     // Configured markets
     //
 
-    /// @notice DECLARED PIN: the three ids in nav-config are one XAUt/USDT market in three maturities.
+    /// @notice DECLARED PIN: the ids in nav-config are one XAUt/USDT market in three maturities, the ones used here.
     function test_fork_configuredIds_areTheXautUsdtMaturities() public {
-        bytes32[3] memory ids = [XAUT_JAN, XAUT_FEB, XAUT_MAR];
+        bytes32[] memory ids = ConfigReader.readAdapterBytes32Array(
+            vm, 1, "navMetaBalanceAdapters", "MorphoMidnightMarketsMeta", "instancesRaw"
+        );
+        assertEq(ids.length, 3);
+        assertEq(ids[0], XAUT_JAN);
+        assertEq(ids[1], XAUT_FEB);
+        assertEq(ids[2], XAUT_MAR);
         uint256[3] memory maturities = [uint256(1_801_234_800), 1_803_654_000, 1_806_073_200];
         string[3] memory dates = ["2027-01-29", "2027-02-26", "2027-03-26"];
         for (uint256 i; i < ids.length; ++i) {
@@ -292,9 +340,12 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
         );
     }
 
-    /// @dev The stored credit still includes a loss the market has taken. The row must be what the contract itself
-    ///      leaves once it updates the position.
+    /// @dev The stored credit still includes a loss the market has taken. With enough repaid units to withdraw, the row
+    ///      must be what the contract itself leaves once it updates the position.
     function test_fork_liveLender_afterALoss_matchesTheUpdatedCredit() public {
+        vm.mockCall(
+            address(MIDNIGHT), abi.encodeCall(IMidnight.withdrawable, (LOSS_MARKET)), abi.encode(type(uint128).max)
+        );
         uint256 stored = MIDNIGHT.credit(LOSS_MARKET, LOSS_LENDER);
         INAVCalculator.PositionBalance[] memory rows = _rows(LOSS_LENDER, LOSS_MARKET);
         assertEq(rows.length, 1);
@@ -374,9 +425,30 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
 
         rows = _rows(lender, XAUT_JAN);
         assertEq(rows.length, 1);
-        assertLt(rows[0].amount, UNITS, "the lender bears the write-off");
-        MIDNIGHT.updatePosition(market, lender);
-        _assertRow(rows[0], USDT, MIDNIGHT.credit(XAUT_JAN, lender), false, PositionKind.Supplied, "credit left");
+        _assertRow(rows[0], USDT, repaid, false, PositionKind.Supplied, "what the liquidator repaid");
+    }
+
+    /// @notice After maturity a healthy loan can be liquidated. What is left must read as Midnight then stores it.
+    function test_fork_xautLoan_liquidatedAfterMaturity_matchesDirectReads() public {
+        _fundBorrower();
+        _supplyCollateral();
+        _borrow();
+        IMidnight.Market memory market = MIDNIGHT.toMarket(XAUT_JAN);
+        vm.warp(market.maturity + 61 minutes);
+
+        address liquidator = makeAddr("liquidator");
+        deal(USDT, liquidator, UNITS);
+        vm.startPrank(liquidator);
+        IERC20(USDT).forceApprove(address(MIDNIGHT), UNITS);
+        (uint256 seized,) = MIDNIGHT.liquidate(market, 0, 0, 30_000e6, borrower, true, liquidator, address(0), "");
+        vm.stopPrank();
+        assertGt(seized, 0);
+
+        INAVCalculator.PositionBalance[] memory rows = _rows(borrower, XAUT_JAN);
+        assertEq(rows.length, 3);
+        _assertRow(rows[0], XAUT, XAUT_COLLATERAL - seized, false, PositionKind.Collateral, "XAUt left");
+        _assertRow(rows[1], USDT, USDT_COLLATERAL, false, PositionKind.Collateral, "USDT collateral");
+        _assertRow(rows[2], USDT, UNITS - 30_000e6, true, PositionKind.Borrowed, "debt left");
     }
 
     /// @notice The largest position Midnight allows, 16 held collaterals of a market's 128, all registered on the live
@@ -429,15 +501,28 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
         }
     }
 
-    /// @notice The lender's side of the same loan, before maturity: its credit is face, above what it paid.
-    function test_fork_xautLoan_lenderCreditIsFace() public {
+    /// @notice The lender's side of the same loan: nothing until the borrower repays, then exactly what it can take out.
+    function test_fork_xautLoan_lenderCreditIsWhatCanBeWithdrawn() public {
         _fundBorrower();
         _supplyCollateral();
-        uint256 cash = _borrow();
+        _borrow();
+        assertEq(MIDNIGHT.credit(XAUT_JAN, lender), UNITS);
+        assertEq(_rows(lender, XAUT_JAN).length, 0, "nothing repaid yet");
+
+        IMidnight.Market memory market = MIDNIGHT.toMarket(XAUT_JAN);
+        vm.startPrank(borrower);
+        IERC20(USDT).forceApprove(address(MIDNIGHT), 10_000e6);
+        MIDNIGHT.repay(market, 10_000e6, borrower, address(0), "");
+        vm.stopPrank();
         INAVCalculator.PositionBalance[] memory rows = _rows(lender, XAUT_JAN);
         assertEq(rows.length, 1);
-        _assertRow(rows[0], USDT, UNITS, false, PositionKind.Supplied, "credit");
-        assertGt(rows[0].amount, cash, "face overstates a loan before maturity");
+        _assertRow(rows[0], USDT, 10_000e6, false, PositionKind.Supplied, "credit");
+
+        vm.startPrank(lender);
+        vm.expectRevert();
+        MIDNIGHT.withdraw(market, 10_000e6 + 1, lender, lender);
+        MIDNIGHT.withdraw(market, 10_000e6, lender, lender);
+        vm.stopPrank();
     }
 
     //
@@ -464,6 +549,54 @@ contract MorphoMidnightMarketsMetaBalanceAdapterForkTest is BalanceAdapterTestBa
         MIDNIGHT.repay(MIDNIGHT.toMarket(XAUT_JAN), 10_000e6, borrower, address(0), "");
         vm.stopPrank();
         assertApproxEqAbs(_nav(borrower), opened, 1, "repaying early moves nothing");
+    }
+
+    /// @notice Buying debt back below par raises the NAV by the discount. Buying more than the debt makes the account a
+    ///         lender, and the extra units must not count above what they cost.
+    function test_fork_nav_buyback_countsNoMoreThanTheDebtClosed() public {
+        _register();
+        _fundBorrower();
+        deal(USDT, borrower, 20_000e6); // the second buyback costs more than the loan leaves
+        _supplyCollateral();
+        _borrow();
+        int256 opened = _nav(borrower);
+
+        uint256 cost = _buyBack(20_000e6);
+        assertEq(MIDNIGHT.debt(XAUT_JAN, borrower), UNITS - 20_000e6);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        assertApproxEqAbs(_nav(borrower) - opened, int256(20_000e6 - cost), 1, "the discount obtained");
+
+        int256 before = _nav(borrower);
+        cost = _buyBack(UNITS - 20_000e6 + 10_000e6);
+        assertEq(MIDNIGHT.debt(XAUT_JAN, borrower), 0);
+        assertEq(MIDNIGHT.credit(XAUT_JAN, borrower), 10_000e6, "now a lender");
+        // forge-lint: disable-next-line(unsafe-typecast)
+        int256 change = int256(UNITS - 20_000e6) - int256(cost);
+        assertApproxEqAbs(_nav(borrower) - before, change, 1, "the extra units count for nothing");
+    }
+
+    /// @notice A roll: both maturities are open at once, each with its own collateral and debt, then January closes.
+    function test_fork_nav_twoMaturities_countOnceEach() public {
+        _register();
+        deal(XAUT, borrower, 2 * XAUT_COLLATERAL);
+        deal(USDT, borrower, 2 * USDT_COLLATERAL);
+        int256 start = _nav(borrower);
+
+        _supplyCollateral(XAUT_JAN);
+        uint256 cash = _borrow(XAUT_JAN);
+        _supplyCollateral(XAUT_FEB);
+        cash += _borrow(XAUT_FEB);
+        int256 both = _nav(borrower);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        assertApproxEqAbs(start - both, int256(2 * UNITS - cash), 2, "the interest of both terms");
+
+        vm.startPrank(borrower);
+        IERC20(USDT).forceApprove(address(MIDNIGHT), UNITS);
+        MIDNIGHT.repay(MIDNIGHT.toMarket(XAUT_JAN), UNITS, borrower, address(0), "");
+        vm.stopPrank();
+        assertApproxEqAbs(_nav(borrower), both, 2, "closing January at par moves nothing");
+        assertEq(_rows(borrower, XAUT_JAN).length, 2);
+        assertEq(_rows(borrower, XAUT_FEB).length, 3);
     }
 
     /// @notice DECLARED PIN: without the adapter the same loan loses its collateral and its debt, and the NAV is left

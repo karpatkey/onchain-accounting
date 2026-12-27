@@ -417,7 +417,7 @@ PositionBalance({
 
 ```solidity
 // Per-market: positionId = raw bytes32 market id, one per maturity. Other legs: Collateral (one per token held),
-// Supplied (credit withdrawable at par).
+// Supplied (credit that can be withdrawn at par now).
 PositionBalance({
     balanceAsset:  Asset({ asset: 0xdAC17F958D2ee523a2206206994597C13D831ec7, symbol: "USDT", decimals: 6 }),
     balanceAdapter: 0x<MorphoMidnightMarketsMeta>,
@@ -1440,7 +1440,7 @@ next maturity is a new position. Every collateral, credit and debt leg of the ma
 const [marketId] = abi.decode(["bytes32"], pos.positionId);
 // marketId — Midnight market id (toMarket(marketId) gives the tokens and the maturity)
 // Collateral → one leg per collateral token held; can be the loan token itself
-// Supplied   → credit, withdrawable at par
+// Supplied   → credit that can be withdrawn at par now
 // Borrowed   → debt at face value, the units owed at maturity (ADR 0033)
 ```
 

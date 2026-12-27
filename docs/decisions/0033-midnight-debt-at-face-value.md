@@ -35,17 +35,16 @@ The other rows:
 - **Collateral:** one row per collateral the account holds, at the full amount. One that is not a registered asset is
   left out, which understates. If the **loan token** is not registered and there is debt, the whole position is left
   out, so that collateral never stands alone (the same guard as `MorphoMarketsMeta`).
-- **Credit:** `updatePositionView(...)`, the contract's own figure for what the account can withdraw at par after
-  losses and accrued fees. The stored `credit` still includes losses taken since the account's last update.
-  `isLocked` is false: `withdraw` has no time gate, only a pot of repaid units, and idle liquidity is not modelled
-  ([ADR 0016](0016-islocked-position-status.md)). A continuous fee that has not accrued yet is not deducted.
+- **Credit:** `updatePositionView(...)`, the contract's own figure after losses and accrued fees (the stored `credit`
+  still includes losses taken since the account's last update), and **at most `withdrawable(id)`**: the units borrowers
+  have repaid, which any lender can take out at par. The rest is a claim that may have been bought below par, so it is
+  left out. `isLocked` is false ([ADR 0016](0016-islocked-position-status.md)).
 
-**The adapter is meant for borrowers.** For a lender, face value is wrong in the other direction: a loan bought at
-98.77 would show as 100 on the day it is made, and the NAV would be too high until maturity. No KPK fund should lend
-on Midnight before that has its own valuation decision. The adapter does not prevent it, so the fund's permissions have to:
-**`take` only on buy offers (`offer.buy == true`)**, with exits through `repay`. Buying debt back and lending are the
-same call, so a buyback larger than the debt leaves the account with credit that was bought below par and is reported
-at par.
+**The adapter is meant for borrowers.** A loan made by the account is worth less than par until it matures, and this
+adapter shows it as nothing until borrowers repay. No KPK fund should lend on Midnight before that has its own
+valuation decision. The adapter does not prevent it, so the fund's permissions have to: **`take` only on buy offers
+(`offer.buy == true`)**, with exits through `repay`. Buying debt back and lending are the same call, so a buyback larger
+than the debt makes the account a lender, and the NAV drops by what the extra units cost.
 
 ## Consequences
 
@@ -72,13 +71,32 @@ the borrow and zero at maturity, and every new loan starts it again.
 
 Settling pending subscriptions and redemptions **before** opening or rolling a loan avoids it for those requests
 only. One that arrives during the term still moves value: in the example, a subscription that doubles the fund on day
-10 gains 0.27% of the old NAV instead of 0.31%. What bounds that is the size of the step, so the proposal is to also
-keep each opening **below 0.25% of the fund's NAV**. Someone who doubles the fund right after such an opening then
-gains at most 0.125% of the old NAV. **Accepting this ADR means accepting that remainder.**
+10 gains 0.27% of the old NAV instead of 0.31%. So the proposal is to also cap the **unearned interest of all open
+loans together at 0.25% of the fund's NAV**, checked before each opening and before a redemption is settled:
+
+> sum over open loans of (face − cash received) × days left / days of the term ≤ 0.25% × NAV
+
+A subscriber then gains, and a redeemer loses, at most 0.25% of the money they bring or take out. For a single loan at
+5% a year, the cap allows:
+
+| Term | Largest loan, as a share of NAV |
+|---|---|
+| 28 days | 65% |
+| 91 days | 20% |
+| 182 days | 10% |
+| 365 days | 5% |
+
+Nothing in this repo enforces either rule: the process that opens the loan has to. **Accepting this ADR means accepting
+what is left under the cap.**
+
+**Fees.** The step is a loss on the day of the borrow, and the carry that follows shows as a gain. With a high-water mark
+that only defers the performance fee. A performance fee without one, or a mark that is reset during a term, would
+charge depositors for the recovery.
 
 **After maturity the debt still shows at face, but the position is at risk.** From the first second past maturity
-anyone can liquidate it, healthy or not, for a bonus that grows over 60 minutes. The adapter reports what is owed and
-held; it does not price that loss in advance. Repay or roll before maturity.
+anyone can liquidate it, healthy or not, for a bonus that grows over 60 minutes to 7.41% of the amount repaid on the
+XAUt/USDT markets (LLTV 77%). The adapter reports what is owed and held; it does not price that loss in advance. Repay
+or roll before maturity. To roll, the next maturity has to be registered, so start its timelock well over 3 days ahead.
 
 ### Register every maturity before the first borrow in it
 
@@ -88,17 +106,29 @@ reverts and nothing is flagged.
 
 Order of work for each maturity:
 
-1. Add the id to `instancesRaw` of `MorphoMidnightMarketsMeta` in `script/config/nav-config/meta-balance-adapters/`.
-2. Execute `addMetaInstances(adapter, [id])` (`addMetaBalanceAdapter(adapter, ids)` the first time). On Ethereum the
+1. Make sure the market exists: `touchMarket(market)` creates it, and anyone can call it. Its label can then be read.
+2. Add the id to `instancesRaw` of `MorphoMidnightMarketsMeta` in `script/config/nav-config/meta-balance-adapters/`.
+3. Execute `addMetaInstances(adapter, [id])` (`addMetaBalanceAdapter(adapter, ids)` the first time). On Ethereum the
    MANAGER is a timelock with a 3-day delay.
-3. Check `getMetaInstances(adapter)` lists the id, that the id is the one of the market in the borrow transaction, and
+4. Check `getMetaInstances(adapter)` lists the id, that the id is the one of the market in the borrow transaction, and
    that `positionLabels(abi.encode(id))` names the expected pair and date. A mistyped id looks the same as a market
    that does not exist yet: no rows, no revert.
-4. Post the collateral and check that its row appears in the NAV.
-5. Only then borrow.
+5. Post the collateral and check that its row appears in the NAV.
+6. Only then borrow.
 
-An id whose market does not exist yet returns no rows and does not revert, so ids can be added months ahead. Remove an
-id only once the position in it is closed.
+An id whose market does not exist yet returns no rows and does not revert. Remove an id only once the position in it is
+closed.
+
+### Turning the adapter on
+
+It is disabled in both Ethereum config files until this ADR is accepted. In one PR:
+
+1. Set this ADR to accepted, and `enabled` to `true` in `contracts-deployment-config` and `nav-config`.
+2. Declare `MorphoMidnightMarketsMeta` in `test/integration/undispatched-adapters.json` and in the chain-1 list of
+   `UndispatchedAdapterGuard.t.sol`: Midnight has no code at the integration fork block (25,735,412). Once that block
+   is moved past Midnight's deployment, add a dispatch branch instead.
+3. Deploy with script 04 and register in the same wave (`script/deploy/PENDING_REDEPLOYS.md`): an adapter that is
+   recorded but not registered fails the wave's post-check.
 
 ## Alternatives rejected
 
@@ -108,9 +138,13 @@ id only once the position in it is closed.
   repayment at par would also drop the NAV by the unearned interest, on a day the fund chooses.
 - **Book value (debt at the cash received).** No step at the start, but the entry price is not in storage. It also
   overstates the NAV more each day, up to the whole interest at maturity.
-- **Amortised cost (from the cash received up to face, day by day).** The usual accounting treatment, with neither a
-  step nor a transfer between depositors. It needs the entry price of every borrow, so an assisted adapter
-  ([ADR 0015](0015-assisted-balance-adapter-family.md)). That family is safe because it caches only *where* a position
-  is and always reads *how much* live; a cached entry price is an amount, and a wrong or missing one (a second borrow,
-  a partial repayment, a buyback) would overstate the NAV. Worth its own ADR if terms get long or loans get large
-  against a fund's NAV.
+- **Amortised cost (from the cash received up to face, day by day).** The usual accounting treatment: no step at the
+  start and no transfer between depositors while the loan runs. Repaying early at par does step the NAV down. It needs the
+  entry price of every borrow, so an assisted adapter ([ADR 0015](0015-assisted-balance-adapter-family.md)) that also
+  caches an amount, which that family avoids. A design that falls back to face when an entry is missing would not
+  overstate; the cost is keeping entries right through second borrows, partial repayments and buybacks. Worth its own
+  ADR if the cap above becomes a limit.
+- **Face value here, with the unearned interest added back when shares are priced.** The adapter stays as it is, and the
+  process that sets the share price adds the interest not yet earned, computed from the fund's own `Take` events. That
+  removes the transfer between depositors without an on-chain entry price, but the share price then no longer equals
+  the on-chain NAV. Also an option if the cap becomes a limit.

@@ -29,7 +29,7 @@ Identity is the tuple `(chainId, protocolSubId, positionId, balanceAsset.asset, 
 | | | | loan-side supply | `Supplied` | false | loan token |
 | | | | borrow | `Borrowed` | true | loan token |
 | MorphoMidnightMarketsMeta | `morpho-midnight-markets` | `abi.encode(bytes32 marketId)` (the maturity is part of the id) | each collateral held (up to 16; the loan token can be one) | `Collateral` | false | collateral token |
-| | | | credit withdrawable at par, after losses and accrued fees | `Supplied` | false | loan token |
+| | | | credit after losses and accrued fees, up to what can be withdrawn at par now | `Supplied` | false | loan token |
 | | | | debt at face value (units owed at maturity, ADR 0033) | `Borrowed` | true | loan token |
 | MorphoVaultsMeta | `morpho-vaults` | `abi.encode(address vault)` | vault deposit (`previewRedeem`, net of any exit fee) | `Supplied` | false | `vault.asset()` |
 | GearboxV3MarketsMeta | `gearbox-v3-markets` | `abi.encode(address market)` | passive-pool deposit | `Supplied` | false | `market.asset()` |

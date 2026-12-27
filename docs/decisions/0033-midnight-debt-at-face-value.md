@@ -1,6 +1,8 @@
 # 0033 — Morpho Midnight positions: debt at face value
 
-**Status:** proposed (2026-12-27)
+**Status:** proposed (2026-12-27). Giel agreed the method for the pilot on 2026-12-27; it becomes accepted when the
+adapter is turned on. Look again before large loans of 90 to 120 days: at 5% a year the cap below limits those to about a fifth of the NAV or
+less, and adding the unearned interest back when shares are priced is then the option to weigh first.
 
 ## Context
 
@@ -29,6 +31,8 @@ unchanged from the borrow to the repayment.
 1. **It is the cost of the exit that is always open.** Paying the reported amount closes the position in any block.
 2. **It needs no trusted input.** No rate, no price and no record of the entry: one storage read.
 3. **It errs low.** Repaying at par is always possible, so while the loan runs the debt is never understated.
+4. **DeBank reports it the same way** (checked against a live Midnight borrower on 2026-12-27). KPK's settlement
+   automations compare the NAV with DeBank and stop at a difference above 2%.
 
 The other rows:
 

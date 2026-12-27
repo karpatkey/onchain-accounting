@@ -240,6 +240,8 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
                 (other, P, YES, "CURRENT", "MISPAIRED", "CURRENT_CODE_STALE_POINTER"),
                 (own, P, NO, "CURRENT", "ORPHAN", "CURRENT_CODE_ORPHAN_POINTER"),
                 (own, P, RuntimeError("rpc"), "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
+                (own, P, "0x00", "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
+                (own, P, "0x" + "0" * 63 + "2", "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
                 (own, RuntimeError("429"), NO, "CURRENT", "UNREADABLE", "CURRENT_CODE_STALE_POINTER"),
                 (own, P, NO, "CURRENT_UNEXPECTED_NAME", "ORPHAN", "CURRENT_UNEXPECTED_NAME")):
             c.deployment = lambda _cid, a=record: {"NAVCalculatorProxy": "0x" + "2" * 40, "balanceAdapters": a}
@@ -544,7 +546,9 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
                     reg = c.eth_call(
                         url, proxy,
                         _sel("isAdapterRegistered(address)") + "0" * 24 + ptr[2:].lower())
-                    registered = int(reg, 16) == 1
+                    # Only a canonical ABI bool word answers. Anything else (short, or a word other than 0/1) stays
+                    # None -> UNKNOWN: reading it as False would make an ORPHAN, which a baseline entry may excuse.
+                    registered = {0: False, 1: True}.get(int(reg, 16)) if len(reg) == 66 else None
                 except Exception:  # noqa: BLE001
                     registered = None
             e["adapterRegisteredOnNav"] = registered

@@ -122,6 +122,9 @@ import {
     GearboxV3MarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/GearboxV3MarketsMetaBalanceAdapter.sol";
 import {MorphoMarketsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoMarketsMetaBalanceAdapter.sol";
+import {
+    MorphoMidnightMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/MorphoMidnightMarketsMetaBalanceAdapter.sol";
 import {MorphoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoVaultsMetaBalanceAdapter.sol";
 import {
     BalancerV2GaugesMetaBalanceAdapter
@@ -272,7 +275,7 @@ contract ProtocolNameConsistencyTest is Test {
 
     /// @dev Number of concrete meta adapters. Pinned so adding one fails `test_metaAdapterCensus` until the
     ///      author also adds it to `test_everyMetaAdapterReportsItsProtocolName`.
-    uint256 internal constant META_ADAPTER_COUNT = 45;
+    uint256 internal constant META_ADAPTER_COUNT = 46;
 
     /// @dev Number of concrete plain + assisted adapters, i.e. the family whose name is a bytecode LITERAL rather
     ///      than derived. Pinned so adding one fails `test_hardcodedAdapterCensus` until the author also adds it to
@@ -505,6 +508,11 @@ contract ProtocolNameConsistencyTest is Test {
         );
         i += _expectName(
             new MorphoMarketsMetaBalanceAdapter(stub, n).protocolName(), ProtocolNames.MORPHO, "MorphoMarkets"
+        );
+        i += _expectName(
+            new MorphoMidnightMarketsMetaBalanceAdapter(stub, n).protocolName(),
+            ProtocolNames.MORPHO,
+            "MorphoMidnightMarkets"
         );
         i += _expectName(new MorphoVaultsMetaBalanceAdapter(n).protocolName(), ProtocolNames.MORPHO, "MorphoVaults");
         i += _expectName(

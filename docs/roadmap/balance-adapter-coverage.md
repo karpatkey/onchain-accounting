@@ -79,6 +79,7 @@ These are not queues but represent value that lives outside the wallet and is no
 
 - **Morpho Vaults**: ✅ covered — `MorphoVaultsMeta` (meta-adapter, ADR 0010).
 - **Morpho Markets**: ✅ covered — `MorphoMarketsMeta` (meta-adapter, ADR 0010).
+- **Morpho Midnight** (fixed-rate, fixed-term): ✅ covered for borrowers — `MorphoMidnightMarketsMeta` (meta-adapter, ADR 0033). Lending needs its own valuation decision first.
 - **Aave V3 (all instances)**: ✅ covered — `AaveV3InstancesMeta` (meta-adapter, ADR 0010).
 - **Aave V4 (all Spokes)**: ✅ covered — `AaveV4SpokesMeta` (meta-adapter, ADR 0010). Mainnet Gold, Bluechip and Main Spokes configured. The address book lists 14 chain-1 Spokes, 13 of them readable (`TREASURY_SPOKE` reverts `getReserveCount()`); the other 10 are un-blocked — every borrowable underlying across them is a registered NAV asset — and are added on mandate rather than wholesale, since each costs ~18.5k gas per reserve on every account's NAV read.
 - **Compound V3**: ✅ covered — `CompoundV3CometsMeta` (meta-adapter, ADR 0010).

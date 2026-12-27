@@ -104,6 +104,9 @@ import {
     GearboxV3MarketsMetaBalanceAdapter
 } from "src/balances/MetaBalanceAdapters/GearboxV3MarketsMetaBalanceAdapter.sol";
 import {MorphoMarketsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoMarketsMetaBalanceAdapter.sol";
+import {
+    MorphoMidnightMarketsMetaBalanceAdapter
+} from "src/balances/MetaBalanceAdapters/MorphoMidnightMarketsMetaBalanceAdapter.sol";
 import {MorphoVaultsMetaBalanceAdapter} from "src/balances/MetaBalanceAdapters/MorphoVaultsMetaBalanceAdapter.sol";
 import {
     BalancerV2GaugesMetaBalanceAdapter
@@ -504,7 +507,7 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
 
     /// @dev Pinned so adding an adapter fails `test_metaAdapterEnumerationCensus` until the author also adds it to
     ///      `test_everyMetaAdapter_advertisesItsCoordinateUnlessItDeclaresOtherwise`.
-    uint256 internal constant META_ADAPTER_COUNT = 45;
+    uint256 internal constant META_ADAPTER_COUNT = 46;
 
     /// @dev A coordinate with dirty high bits, for the two adapters whose instance is a raw `bytes32` rather than
     ///      an address. Deliberately un-address-like: it proves those adapters really do override
@@ -560,6 +563,13 @@ contract MetaBalanceAdapterAdvertisedShapeTest is PositionIdJoinAsserts {
         // --- Raw-bytes32 coordinates: the id is the coordinate verbatim, never widened through an address -----
         i += _assertAdvertisedId(
             nav, new MorphoMarketsMetaBalanceAdapter(stub, n), RAW_COORD, abi.encode(RAW_COORD), "MorphoMarkets"
+        );
+        i += _assertAdvertisedId(
+            nav,
+            new MorphoMidnightMarketsMetaBalanceAdapter(stub, n),
+            RAW_COORD,
+            abi.encode(RAW_COORD),
+            "MorphoMidnightMarkets"
         );
         i += _assertAdvertisedId(
             nav, new BalancerV2PoolsMetaBalanceAdapter(stub, n), RAW_COORD, abi.encode(RAW_COORD), "BalancerV2Pools"

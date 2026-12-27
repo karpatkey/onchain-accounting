@@ -21,6 +21,13 @@
       "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb"
     }
   },
+  "MorphoMidnightMarketsMeta": {
+    "enabled": false,
+    "$comment": "DISABLED until ADR 0033 (debt at face value) is accepted: enable here and in nav-config together, following \"Turning the adapter on\" in the ADR. Meta-adapter (ADR 0010, valuation in ADR 0033): one immutable adapter serving every market of Morpho Midnight, Morpho's fixed-rate, fixed-term lending contract. The active marketId set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instancesRaw in nav-config). One marketId per maturity: register it BEFORE the first borrow in it.",
+    "constructor": {
+      "midnight": "0x471686c42792F93528B000beF54bC10E3aa2045f"
+    }
+  },
   "GearboxV3MarketsMeta": {
     "enabled": true,
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every Gearbox V3 ERC4626 farming pool. Emits one Supply leg per market (convertToAssets(balanceOf)) in the pool's underlying. The active market set lives on NAVCalculator (addMetaInstances/removeMetaInstances, from instances below — each entry is the market/pool address). Identity derived on-chain: positionId = market address; name = market name(). Supersedes the per-market GearboxMarket_* adapters (removed from config 2026-11).",

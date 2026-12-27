@@ -24,6 +24,9 @@ import {
     MorphoMarketsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/MorphoMarketsMetaBalanceAdapter.sol";
 import {
+    MorphoMidnightMarketsMetaBalanceAdapter
+} from "../../src/balances/MetaBalanceAdapters/MorphoMidnightMarketsMetaBalanceAdapter.sol";
+import {
     GearboxV3MarketsMetaBalanceAdapter
 } from "../../src/balances/MetaBalanceAdapters/GearboxV3MarketsMetaBalanceAdapter.sol";
 import {EulerVaultsMetaBalanceAdapter} from "../../src/balances/MetaBalanceAdapters/EulerVaultsMetaBalanceAdapter.sol";
@@ -233,6 +236,7 @@ contract DeployBalanceAdapters is BaseDeployScript {
         // --- Morpho Vaults meta-adapter (one adapter for all vaults; instance set on NAV, ADR 0010) ---
         _deployIfEnabled("MorphoVaultsMeta"); // Meta-adapter: all Morpho vaults; instance set configured on NAV (ADR 0010)
         _deployIfEnabled("MorphoMarketsMeta"); // Meta-adapter: all Morpho markets; marketId set configured on NAV (ADR 0010)
+        _deployIfEnabled("MorphoMidnightMarketsMeta"); // Meta-adapter: Morpho Midnight fixed-term markets; one marketId per maturity, set configured on NAV (ADR 0010, 0033)
         _deployIfEnabled("EulerVaultsMeta"); // Meta-adapter: all Euler V2 vaults (EulerEarn + core eVaults); supply/collateral + borrow legs; instance set on NAV (ADR 0010)
         _deployIfEnabled("SymbioticVaultsMeta"); // Meta-adapter: Symbiotic ERC-4626 vaults (NOT core vaults); single Supplied leg; instance set on NAV (ADR 0010)
         _deployIfEnabled("YoVaultsMeta"); // Meta-adapter: YO vaults (YoVault); held + pending-redeem legs; instance set on NAV (ADR 0010)
@@ -489,6 +493,11 @@ contract DeployBalanceAdapters is BaseDeployScript {
         // Morpho Markets meta-adapter (per-instance adapters removed — superseded by MorphoMarketsMeta)
         if (_equals(adapterName, "MorphoMarketsMeta")) {
             return _deployMorphoMarketsMeta(adapterName, navCalculator);
+        }
+
+        // Morpho Midnight fixed-term markets (marketId set on NAV, ADR 0010)
+        if (_equals(adapterName, "MorphoMidnightMarketsMeta")) {
+            return _deployMorphoMidnightMarketsMeta(adapterName, navCalculator);
         }
 
         // Morpho Vaults meta-adapter (per-instance adapters removed — superseded by MorphoVaultsMeta)
@@ -773,6 +782,24 @@ contract DeployBalanceAdapters is BaseDeployScript {
             abi.encode(morpho, navCalculator),
             "MorphoMarketsMetaBalanceAdapter",
             DeploySalts.MORPHO_MARKETS_META
+        );
+    }
+
+    /// @notice Deploys the Morpho Midnight markets meta-adapter. Constructor takes (midnight, navCalculator); the
+    ///         market-id set, one id per maturity, is configured on NAVCalculator (ADR 0010).
+    function _deployMorphoMidnightMarketsMeta(string memory adapterName, address navCalculator)
+        internal
+        returns (address)
+    {
+        address midnight = vm.parseAddress(
+            ConfigReader.readAdapterParam(vm, currentChainId, "balanceAdapters", adapterName, "midnight")
+        );
+
+        return _create2WithArgs(
+            type(MorphoMidnightMarketsMetaBalanceAdapter).creationCode,
+            abi.encode(midnight, navCalculator),
+            "MorphoMidnightMarketsMetaBalanceAdapter",
+            DeploySalts.MORPHO_MIDNIGHT_MARKETS_META
         );
     }
 

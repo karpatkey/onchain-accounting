@@ -215,6 +215,23 @@ library ConfigReader {
         return readAddrOrZero(vm, json, jsonPath);
     }
 
+    /// @notice `readDeployedAdapterAddress`, but zero only when the record lacks the key: a recorded key that reads as
+    ///         zero (blank or placeholder) reverts. For a caller that skips an enabled adapter read as zero.
+    function readDeployedAdapterAddressOrZeroIfMissing(
+        Vm vm,
+        uint256 chainId,
+        string memory adapterType,
+        string memory name
+    ) internal view returns (address) {
+        return readAddrOrZeroIfMissing(
+            vm, _readOrEmpty(vm, _deploymentsPath(vm, chainId)), _adapterRecordPath(adapterType, name)
+        );
+    }
+
+    function _adapterRecordPath(string memory adapterType, string memory name) private pure returns (string memory) {
+        return string(abi.encodePacked(".", _deploymentsSection(adapterType), ".", name));
+    }
+
     /// @notice Writes a deployed adapter/feed address to the deployments file.
     function writeAdapterAddress(
         Vm vm,

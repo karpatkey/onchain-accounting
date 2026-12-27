@@ -1632,13 +1632,14 @@ Idempotent and reconciling; safe to re-run. If a chain hits an RPC nonce race, r
 with `--slow`.
 
 `06` also configures `BridgeEscrow`, but it reads `BridgeEscrowProxy` from the deployment record
-(`06:33`) and **no chain has one** — so it logs `WARNING: BridgeEscrow not deployed, skipping Bridge
-configuration` (`06:39`) and skips the entire bridge block. The deferred bridge is therefore not
+(`run()`, top) and **no chain has one** — so it logs `WARNING: BridgeEscrow not deployed, skipping Bridge
+configuration` and skips the entire bridge block. The deferred bridge is therefore not
 touched at all by this step, not merely touched idempotently.
 
 - **Precondition:** 1.5, 1.6 **and 1.7** done. 1.7 (`04`) is the step that DEPLOYS the adapters this
-  step registers — run `06` without it and every adapter is absent from the record, so `06` takes
-  `if (deployed == address(0)) continue;` for all of them, registers nothing, and exits 0.
+  step registers — run `06` without it and every enabled adapter's key is still the blank 1.1 left, so
+  `06` reverts `RecordedAddressBlank` at the first one. (An adapter whose key is absent altogether is
+  skipped with a `[SKIP] enabled but not in the deployment record` line.)
 - **Post-condition:** `python3 script/deploy/preflight/verify_step.py 1.8` — `getAdapterCount()`
   matches 1.7 (`04` is what deploys adapters; 1.6 is `RegisterAssets` and produces no adapter count),
   every recorded adapter reports `isAdapterRegistered`, nothing is registered that is not

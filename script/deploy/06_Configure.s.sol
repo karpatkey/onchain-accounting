@@ -21,6 +21,8 @@ import {console2} from "forge-std/console2.sol";
 ///      registered to the same address, so it can be re-run safely.
 ///      Run with: forge script script/deploy/06_Configure.s.sol --rpc-url $RPC_URL --account $DEPLOYER_NAME --broadcast
 contract Configure is BaseDeployScript {
+    /// @dev Neither proxy is recorded: exiting 0 here would report a configuration that never happened.
+    error NothingToConfigure(uint256 chainId);
     function run() public override {
         setUp();
         validateAddresses();
@@ -38,10 +40,7 @@ contract Configure is BaseDeployScript {
         if (bridgeProxy == address(0)) {
             console2.log("WARNING: BridgeEscrow not deployed, skipping Bridge configuration");
         }
-        if (navProxy == address(0) && bridgeProxy == address(0)) {
-            console2.log("ERROR: No contracts deployed to configure!");
-            return;
-        }
+        if (navProxy == address(0) && bridgeProxy == address(0)) revert NothingToConfigure(currentChainId);
         if (navProxy != address(0)) {
             require(navProxy.code.length > 0, "No code at NAVCalculator proxy. Provide --rpc-url.");
         }
@@ -131,7 +130,7 @@ contract Configure is BaseDeployScript {
                 console2.log("[OK] Deregistered retired balance adapter:", plain[i], retired);
                 continue;
             }
-            address deployed = _readAdapterDeployed("balanceAdapters", plain[i]);
+            address deployed = _readEnabledAdapterDeployed(plain[i]);
             if (deployed == address(0)) continue;
             if (IBalances(navProxy).isAdapterRegistered(deployed)) {
                 console2.log("[SKIP] Already registered:", plain[i], deployed);
@@ -151,7 +150,7 @@ contract Configure is BaseDeployScript {
         string[] memory meta = ConfigReader.getEnabledAdapters(vm, currentChainId, "navMetaBalanceAdapters");
         for (uint256 i = 0; i < meta.length; i++) {
             if (!ConfigReader.isAdapterEnabled(vm, currentChainId, "navMetaBalanceAdapters", meta[i])) continue;
-            address deployed = _readAdapterDeployed("balanceAdapters", meta[i]);
+            address deployed = _readEnabledAdapterDeployed(meta[i]);
             if (deployed == address(0)) continue;
 
             bytes32[] memory desired = _readMetaInstances(meta[i]);

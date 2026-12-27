@@ -16,6 +16,14 @@ contract ConfigReaderHarness {
     function readAddrOrZeroIfMissing(string memory json, string memory ptr) external view returns (address) {
         return ConfigReader.readAddrOrZeroIfMissing(VM, json, ptr);
     }
+
+    function readDeployedAdapterAddressOrZeroIfMissing(uint256 chainId, string memory name)
+        external
+        view
+        returns (address)
+    {
+        return ConfigReader.readDeployedAdapterAddressOrZeroIfMissing(VM, chainId, "balanceAdapters", name);
+    }
 }
 
 /// @notice Every deploy and manage script reads record addresses through `ConfigReader.readAddrOrZero`, and

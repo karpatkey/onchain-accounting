@@ -26,6 +26,7 @@ pragma solidity ^0.8;
 ///        STAKEWISE_V3_VAULTS / FLUID_VAULTS / SYMBIOTIC_VAULTS → (address vault / market / credit account)
 ///        CAP                             → (address token: cUSD or stcUSD) — one leg per token
 ///        MORPHO_MARKETS                  → (bytes32 marketId)
+///        MORPHO_MIDNIGHT_MARKETS         → (bytes32 marketId): the Midnight market id, which includes the maturity
 ///        BALANCER_V3_POOLS                → (address pool)
 ///        BALANCER_V3_GAUGES / V2_GAUGES                  → (address gauge)
 ///        CONVEX_CURVE_LP_STAKING                        → (address rewarder)
@@ -148,6 +149,7 @@ library ProtocolIds {
     // Morpho
     bytes32 internal constant MORPHO_VAULTS = keccak256("morpho-vaults");
     bytes32 internal constant MORPHO_MARKETS = keccak256("morpho-markets");
+    bytes32 internal constant MORPHO_MIDNIGHT_MARKETS = keccak256("morpho-midnight-markets");
 
     // Balancer
     bytes32 internal constant BALANCER_V3_POOLS = keccak256("balancer-v3-pools");

@@ -188,6 +188,10 @@ contract DeployBalanceAdapters is BaseDeployScript {
     ///         leave nobody able to grant the keeper's `SUBMITTER_ROLE`.
     error AssistedAdminUnset();
 
+    /// @dev An enabled adapter needs the NAV and none is recorded (not even blank). Logging and skipping instead would
+    ///      exit 0 with every NAV-dependent adapter missing, e.g. after an unpersisted proxy deploy on a new chain.
+    error NavCalculatorNotRecorded(string adapter);
+
     function run() public override {
         setUp();
 
@@ -455,13 +459,11 @@ contract DeployBalanceAdapters is BaseDeployScript {
         if (bytes(navCalculatorStr).length > 0 && vm.parseAddress(navCalculatorStr) != address(0)) {
             navCalculator = vm.parseAddress(navCalculatorStr);
         } else {
-            navCalculator = readDeployedAddress("NAVCalculatorProxy");
+            // A recorded-but-blank proxy reverts rather than skipping every adapter that needs the NAV (see 07).
+            navCalculator = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "NAVCalculatorProxy");
         }
 
-        if (navCalculator == address(0)) {
-            console2.log("ERROR: NAVCalculator not configured or deployed, cannot deploy adapter");
-            return address(0);
-        }
+        if (navCalculator == address(0)) revert NavCalculatorNotRecorded(adapterName);
 
         // AaveV3 adapters
         // Aave V3 instances meta-adapter (one adapter for all instances; DataProvider set lives on NAV — ADR 0010)

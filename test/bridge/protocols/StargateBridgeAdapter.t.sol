@@ -522,6 +522,32 @@ contract StargateBridgeAdapterTest is BridgeScenarioHelper {
         assertTrue(destEscrow.isInvoiceCompleted(invoiceHash), "invoice completed");
     }
 
+    /// @notice Stargate `_bridge` refuses native, so a native invoice reaching the MANAGER path can only be a
+    ///         destination registry mismatch; funding it would pay out of the adapter's LayerZero fee float.
+    function test_completeBridge_revertsForNativeInvoice() public {
+        uint256 amount = 1 ether;
+        vm.chainId(uint256(DEST_CHAIN_ID));
+        (BridgeEscrow destEscrow, StargateBridgeAdapter destAdapter,, MockLZEndpointV2 destEndpoint) =
+            _setupDestination();
+        vm.prank(admin);
+        destEscrow.registerAsset(WETH_SYMBOL, address(0));
+
+        bytes memory messagePayload = InvoiceDataLib.encode(
+            _createInvoiceData(SOURCE_CHAIN_ID, DEST_CHAIN_ID, account, WETH_SYMBOL_BYTES6, amount)
+        );
+        bytes memory protocolData = destEndpoint.encodeComposeMessage(
+            1, SOURCE_EID, amount, bytes32(uint256(uint160(address(adapter)))), messagePayload
+        );
+
+        // The fee float covers the invoice.
+        vm.deal(address(destAdapter), amount);
+
+        vm.prank(manager);
+        vm.expectRevert(IStargateBridgeAdapter.InvalidBridgeData.selector);
+        destAdapter.completeBridge(messagePayload, protocolData);
+        assertEq(address(destAdapter).balance, amount, "fee float untouched");
+    }
+
     function test_completeBridge_revertsIfNotManager() public {
         uint256 amount = 1000 * 10 ** usdc.decimals();
         vm.chainId(uint256(DEST_CHAIN_ID));

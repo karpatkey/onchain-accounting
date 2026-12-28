@@ -8,17 +8,20 @@
 
 - **Inheritance:** extends `BalanceAdapterBase` (the shared plain-adapter base, which declares the `IBalanceAdapter` + `IPositionDescribable` surface and implements the common `supportsInterface`). The adapter adds the balance/position reads and the `IPositionDescribable` display hooks; it does not override the base's `supportsInterface`.
 - **Per-chain scope:** Kelp's `LRTWithdrawalManager` is **mainnet-only**. So mainnet (chainId 1) is the only chain that enables `KelpWithdrawalQueue` — see `script/config/nav-config/balance-adapters/1.json` and `script/config/contracts-deployment-config/balance-adapters/1.json`. A single mainnet fork test suffices.
-- **Multi-asset (the distinguishing feature):** when a user unstakes rsETH, the rsETH is burned and a per-`(asset, user)` request is recorded denominated in the LST the user chose to receive. Kelp's payout assets are **discovered at runtime** from `lrtConfig().getSupportedAssetList()` — at the fork block: **stETH** (`0xae7a…`), **ETHx** (`0xA35b…`), **native ETH** (`0xEeee…`, ERC-7528 sentinel). The adapter emits **one `Supplied` leg per open request** — each carrying its own `isLocked` (`false` for claimable, `true` for pending) and its `userNonce` in `positionInstanceId`, all sharing the static `positionId = abi.encode(address(WITHDRAWAL_MANAGER))` (the payout asset is in `balanceAsset.asset`) — for every supported asset that is also registered in NAV (ADR 0016).
+- **Multi-asset (the distinguishing feature):** when a user unstakes rsETH, the rsETH moves to the manager (it is burned at unlock) and a per-`(asset, user)` request is recorded denominated in the LST the user chose to receive. Kelp's payout assets are **discovered at runtime** from `lrtConfig().getSupportedAssetList()` — at the fork block: **stETH** (`0xae7a…`), **ETHx** (`0xA35b…`), **native ETH** (`0xEeee…`, ERC-7528 sentinel). The adapter emits **one `Supplied` leg per open request** — each carrying its own `isLocked` (`false` for claimable, `true` for pending) and its `userNonce` in `positionInstanceId`, all sharing the static `positionId = abi.encode(address(WITHDRAWAL_MANAGER))` (the payout asset is in `balanceAsset.asset`) — for every supported asset that is also registered in NAV (ADR 0016).
 - **Registration gating (asymmetric, same as sGHO / Aave Umbrella / Lido / Stader):** `getAdapterPositions` drops any asset not registered on NAVCalculator (registered-asset intersection). On the dev NAV, native ETH is registered at bootstrap (`01_DeployNAV.s.sol` pre-registers the sentinel and wires its Chainlink feed); **stETH and ETHx are not** — both now carry a **Custom** primary feed (`stETHFundamental` / `ETHx` in `script/config/nav-config/assets-and-price-feeds/1.json`), and `register-assets.sh` registers only assets whose first price feed is `Chainlink`, so a request in either asset is dropped from positions until it is registered against its custom feed — but `getAdapterBalanceForAsset` / `getAdapterBalances` still return the raw owed value (they don't consult the registry). The fork test registers stETH + native ETH directly in its harness, so §7's legs are unaffected.
 
 ### Math — one leg per request, with a two-gate claimable/locked flag (ADR 0016)
 
-The no-arg balance getters (`_owedForAsset`) return a straight sum of `expectedAssetAmount`
+The no-arg balance getters (`_owedForAsset`) return the sum of each open request's value (below)
 across an asset's open requests. `getAdapterPositions` instead emits **one leg per open request**,
 all under the static `positionId = abi.encode(address(WITHDRAWAL_MANAGER))` (the payout asset is
 carried in `balanceAsset.asset`) and distinguished by the request's `userNonce` in
 `positionInstanceId`. Each leg's `isLocked` flag uses the two-gate claimability predicate (matching
-`LRTWithdrawalManager.completeWithdrawal`):
+`LRTWithdrawalManager.completeWithdrawal`). A request the cursor has passed holds the exact payout
+Kelp rewrote at unlock; a pending one is capped at what Kelp would pay if it unlocked now, because
+unlock pays `min(expectedAssetAmount, rsETHUnstaked * rsETHPrice / assetPrice)` — unless Kelp's
+oracle is paused (its price frozen at the pre-drop value), in which case every pending request reads 0:
 
 ```text
 (begin, end) = WITHDRAWAL_MANAGER.userAssociatedNonces(asset, account)   # OZ DoubleEndedQueue cursors
@@ -27,8 +30,14 @@ cursor = WITHDRAWAL_MANAGER.nextLockedNonce(asset)
 delay  = WITHDRAWAL_MANAGER.withdrawalDelayBlocks()
 pid    = abi.encode(WITHDRAWAL_MANAGER)   # static; payout asset is in balanceAsset.asset
 for i in 0 .. count-1:
-    (_, owed, startBlock, userNonce) = getUserWithdrawalRequest(asset, account, i)
+    (rsETH, owed, startBlock, userNonce) = getUserWithdrawalRequest(asset, account, i)
     if owed == 0: continue
+    if userNonce >= cursor:                                                  # pending
+        # paused gate, read lazily once per getter call (only if a pending request exists):
+        # lrtConfig() → getContract(keccak256("LRT_ORACLE")) → paused(); unreadable/bad address → paused; starved → revert
+        if oraclePaused: continue                                            # pending reads 0 (leg dropped)
+        owed = min(owed, getExpectedAssetAmount(asset, rsETH))               # live cap; failed read → 0 (leg dropped); starved → revert
+        if owed == 0: continue
     unlocked = (userNonce < cursor) && (block.number >= startBlock + delay)   # BOTH gates
     emit PositionBalance(asset, owed, Supplied, positionId=pid,
                          isLocked=!unlocked, positionInstanceId=bytes32(userNonce))
@@ -43,7 +52,7 @@ predicate above corrects it (ADR 0016).
 
 ## 2. Existing fork test coverage
 
-`test/balances/BalanceAdapters/fork/KelpWithdrawalQueueBalanceAdapter.fork.t.sol` already had `KelpWithdrawalQueueBalanceAdapterForkTest` covering the Slack-incident holder `0x99b9F5…` (one open **stETH** request, 160.44 stETH) @ block `25_094_940`, plus the position **vanishing after claim** @ `25_150_000`, and empty / unknown-holder / unsupported-asset / asset-filter-mismatch / interface / immutables.
+`test/balances/BalanceAdapters/fork/KelpWithdrawalQueueBalanceAdapter.fork.t.sol` already had `KelpWithdrawalQueueBalanceAdapterForkTest` covering the Slack-incident holder `0x99b9F5…` (one open **stETH** request, nonce 6895): it reads **0** @ block `25_094_940` (request pending, Kelp's oracle paused — the pause gate) and the exact **160.441554282426606450 stETH** @ `25_095_115` (request unlocked; the oracle is still paused, but an unlocked request never reads it), plus the position **vanishing after claim** @ `25_150_000`, and empty / unknown-holder / unsupported-asset / asset-filter-mismatch / interface / immutables.
 
 The unit test (`test/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.t.sol`) covers the mock-only edges: constructor reverts, single/multi-request summing, the **no-cap full summing** of a large request list, the **claimed-front skip** (deque pop), **multi-asset** balances + positions, the **registered-vs-unregistered drop**, and the asset filter.
 
@@ -61,7 +70,7 @@ Plus this evidence pack and a **per-request-id drill-down** in the dev dashboard
 
 ## 4. Adapter formula recap
 
-See §1. One `Supplied` leg per open request, for every supported + NAV-registered asset; each leg's `amount = expectedAssetAmount` for that request, and the per-asset legs sum to `Σ expectedAssetAmount` over the account's live requests for that asset (no cap — the full open-request set is summed).
+See §1. One `Supplied` leg per open request, for every supported + NAV-registered asset; each leg's `amount` is the request's `expectedAssetAmount` once the cursor has passed it, else `min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHAmount))` — or 0 (leg omitted) while Kelp's oracle reports `paused()` — and the per-asset legs sum over the account's live requests for that asset (no count cap — the full open-request set is summed).
 
 ## 5. Cherry-picked accounts
 
@@ -112,12 +121,14 @@ See §1. One `Supplied` leg per open request, for every supported + NAV-register
 
 ## 8. Ground-truth cross-check
 
-Live reads of Kelp's own LRTWithdrawalManager (no closed-form re-derivation):
+Live reads of Kelp's own LRTWithdrawalManager (no closed-form re-derivation). Precondition for both rows: Kelp's LRTOracle is **unpaused** at the fork block (`paused() == false`, asserted by the fork test) — while it is paused every pending request reads 0.
 
 | Leg | Check |
 |---|---|
-| stETH | `userAssociatedNonces(stETH, holder) == (1, 3)`; `adapter == Σ getUserWithdrawalRequest(stETH, holder, i).expectedAssetAmount` for `i ∈ {0,1}`. |
-| native ETH | `adapter == getUserWithdrawalRequest(ETH, holder, 0).expectedAssetAmount`. |
+| stETH | Oracle unpaused; `userAssociatedNonces(stETH, holder) == (1, 3)`; `adapter == Σ min(expectedAssetAmount, getExpectedAssetAmount(stETH, rsETHAmount))` over `getUserWithdrawalRequest(stETH, holder, i)` for `i ∈ {0,1}` (both pending at the fork block). |
+| native ETH | Oracle unpaused; `adapter == min(expectedAssetAmount, getExpectedAssetAmount(ETH, rsETHAmount))` of `getUserWithdrawalRequest(ETH, holder, 0)` (pending). |
+
+At the fork block the live value is at least the request-time amount for all three requests, so each leg equals its `expectedAssetAmount`; the branch where the cap lowers a leg is pinned by the fork test that mocks a lower oracle `rsETHPrice()`.
 
 Multi-asset emission, summing, the claimed-front skip (deque pop), the no-cap full summing, and the registered-vs-unregistered drop are also exercised with mocks in `test/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.t.sol`. The tests assert `protocolId == keccak256("kelp")` and `protocolSubId == keccak256("kelp-withdrawal")`, `positionId == abi.encode(address(WITHDRAWAL_MANAGER))` (payout asset in `balanceAsset.asset`), `PositionKind.Supplied`, the per-request `isLocked` flag (the two-gate claimable/locked predicate) with the `userNonce` in `positionInstanceId`, and `balanceAdapter == address(this)`.
 

@@ -146,7 +146,7 @@ Required secrets / repo vars:
 
 | Name | Where | Notes |
 |---|---|---|
-| `ALCHEMY_API_KEY` | repo secrets | Sole RPC source. The workflow deliberately sets no per-chain `*_URL` overrides — `getAlchemyUrl` prefers any `*_URL` that is present, so setting them would only shadow the Alchemy URL the helper already builds. |
+| `ALCHEMY_API_KEY` | repo secrets | Sole RPC source. The workflow deliberately sets no per-chain `*_URL` overrides — `getAlchemyUrl` prefers any `*_URL` that is present over the `foundry.toml` `[rpc_endpoints]` alias, so setting one would fork that chain from a raw URL with forge's default retries instead of the alias's (the alias exists for CI's HTTP 429s). |
 | `DEBANK_API_KEY` | repo secrets | New. Used only when the workflow is triggered with `include_debank: true` (default for cron runs). |
 
 ---

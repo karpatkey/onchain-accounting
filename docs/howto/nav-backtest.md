@@ -27,7 +27,7 @@ A point's `value` is the metric's stringified output. For the `nav` metric it is
 - **`forge`** on PATH (Foundry).
 - **`ALCHEMY_API_KEY`** in the environment, the **only** required RPC credential for mainnet.
 
-The fork RPC URL is resolved by `TestEnvConfigurator.getAlchemyUrl(network)` (see `test/TestEnvConfigurator.sol`). The chain config in `test/integration/accounts.json` selects the Alchemy network slug per chain (mainnet → `eth-mainnet`), and `getAlchemyUrl` builds `https://<network>.g.alchemy.com/v2/<ALCHEMY_API_KEY>`. To override, set the chain-specific env var instead: `MAINNET_URL`, `ARBITRUM_URL`, `BASE_URL`, `OP_URL`, `GNOSIS_URL`, `BSC_URL`, `AVALANCHE_URL`. If neither is set, the test reverts with `RpcUrlNotSet`.
+The fork RPC URL is resolved by `TestEnvConfigurator.getAlchemyUrl(network)` (see `test/TestEnvConfigurator.sol`). The chain config in `test/integration/accounts.json` selects the Alchemy network slug per chain (mainnet → `eth-mainnet`), and `getAlchemyUrl` returns that slug, which is the network's `foundry.toml` `[rpc_endpoints]` alias for `https://<network>.g.alchemy.com/v2/<ALCHEMY_API_KEY>` (the alias also carries the fork's retry settings). To override, set the chain-specific env var instead: `MAINNET_URL`, `ARBITRUM_URL`, `BASE_URL`, `OP_URL`, `GNOSIS_URL`, `BSC_URL`, `AVALANCHE_URL`; a fork from an override gets forge's default retries. If neither is set, the test reverts with `RpcUrlNotSet`.
 
 `BACKTEST_BLOCKS_FILE` and `BACKTEST_WINDOW` are read by the Solidity test, not the driver. The driver sets them in the `forge` subprocess env automatically (see "Internal env" below). You do not need to export them yourself.
 
@@ -119,7 +119,7 @@ In all modes, a failing sweep is fatal: the driver exits with `2` and prints the
 | `test/integration/backtest-blocks.json` | Window definitions. `windows.<name>.chains.<chainId>` = `{ fromBlock, toBlock, blockStep, metrics, accounts }`. One window today: `w1-1d`. |
 | `test/integration/nav-timeseries.json` | Fixture. `windows.<name>.chains.<chainId>` = `{ generatedAtCommit, accounts: { <addr>: { <metric>: Point[] } } }`. One entry today: `w1-1d` / chain `1` (50 points = 25 points/account × 2 accounts, 8,469 bytes). |
 | `test/integration/IntegrationFromConfigBase.fork.sol` | Inherited base: chain config loader, `createSelectForkWithCadence(getAlchemyUrl(network), forkBlock)`. |
-| `test/TestEnvConfigurator.sol` | `getAlchemyUrl` builds the URL from `ALCHEMY_API_KEY` as `https://<network>.g.alchemy.com/v2/<key>`, with chain-specific env var overrides. |
+| `test/TestEnvConfigurator.sol` | `getAlchemyUrl` returns the network's `foundry.toml` `[rpc_endpoints]` alias (an Alchemy URL keyed by `ALCHEMY_API_KEY`), with chain-specific env var overrides. |
 
 ### Fixture schema (one account, one point)
 
@@ -185,7 +185,7 @@ Nothing else changes: the driver picks it up automatically from the window confi
 
 ### Running on another chain
 
-Set `BACKTEST_CHAIN` (driver: `--chain <id>`) to any chain registered in `test/integration/accounts.json` (Arbitrum, Base, Optimism, Gnosis today). The driver forwards the chain id to the test, which reads `chains.<id>.alchemyNetwork` and `chains.<id>.forkBlock` from `accounts.json`. The fixture will be written under `windows.<name>.chains.<id>`, keyed independently of the mainnet entry. RPC resolution: `ALCHEMY_API_KEY` works for all supported chains, or set the chain-specific env var (`ARBITRUM_URL`, `BASE_URL`, `OP_URL`, `GNOSIS_URL`) for a custom endpoint.
+Set `BACKTEST_CHAIN` (driver: `--chain <id>`) to any chain registered in `test/integration/accounts.json` (Arbitrum, Base, Optimism, Gnosis today). The driver forwards the chain id to the test, which reads `chains.<id>.alchemyNetwork` and `chains.<id>.forkBlock` from `accounts.json`. The fixture will be written under `windows.<name>.chains.<id>`, keyed independently of the mainnet entry. RPC resolution: `ALCHEMY_API_KEY` works for all supported chains, or set the chain-specific env var (`ARBITRUM_URL`, `BASE_URL`, `OP_URL`, `GNOSIS_URL`) for a custom endpoint, which forks with forge's default retries rather than the alias's.
 
 ---
 

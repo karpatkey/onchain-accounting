@@ -15,6 +15,7 @@ import {PositionKind} from "src/utils/PositionKind.sol";
 import {ProtocolIds} from "src/utils/ProtocolIds.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/errors.sol";
+import {CoordinateGasExhausted} from "src/balances/AssistedBalanceAdapters/AssistedCoordCache.sol";
 
 /// @notice Minimal mock of a StakeWise V3 vault's exit-queue reads (identical to the assisted-adapter unit-test mock).
 contract MockStakeWiseVault {
@@ -31,6 +32,12 @@ contract MockStakeWiseVault {
     bool public revertIndex;
     bool public revertCalc;
     bool public revertConvert;
+    bool public burnCalc;
+
+    /// @notice Makes `calculateExitedAssets` consume every unit of gas it is given — a read that never answers.
+    function setBurnCalc(bool v) external {
+        burnCalc = v;
+    }
 
     function setIndex(uint256 ticket, int256 idx) external {
         _idx[ticket] = idx;
@@ -73,6 +80,11 @@ contract MockStakeWiseVault {
         view
         returns (uint256 leftTickets, uint256 exitedTickets, uint256 exitedAssets)
     {
+        if (burnCalc) {
+            assembly {
+                for {} 1 {} { mstore(0x00, keccak256(0x00, 0x20)) }
+            }
+        }
         require(!revertCalc, "calc revert");
         int256 idx = _idxSet[ticket] ? _idx[ticket] : int256(0);
         if (idx < 0) require(queryIdx == type(uint256).max, "InvalidCheckpointIndex");
@@ -423,6 +435,43 @@ contract StakeWiseV3ExitQueueAssistedBalanceAdapterTest is BalanceAdapterTestBas
         vault.setRevertConvert(true);
         (uint256 amt,) = adapter.getAdapterBalanceForAsset(holder, NATIVE);
         assertEq(amt, 0);
+    }
+
+    // ---- Starvation vs. genuine revert inside a coordinate's valuation ----
+
+    /// @dev A claimable 1 ETH position in `vault`, then a claimable 3 ETH position in a second vault, cached in
+    ///      that order — so a fault injected into the second vault hits only the LAST coordinate.
+    function _healthyThenSecondVault() internal returns (MockStakeWiseVault second) {
+        second = new MockStakeWiseVault();
+        registry.setVault(address(second), true);
+        vault.setIndex(TICKET, 1);
+        vault.setRequest(holder, TICKET, TS, 0, 1 ether);
+        second.setIndex(TICKET, 1);
+        second.setRequest(holder, TICKET, TS, 0, 3 ether);
+        _submit(holder, TICKET, TS);
+        vm.prank(holder);
+        adapter.submit(address(second), TICKET, TS);
+    }
+
+    /// @notice A valuation read that runs out of gas must not yield a successful read missing that position.
+    /// @dev The starved coordinate is LAST, so nothing after it can trip the loop's guard on its behalf. With
+    ///      the read wrapped in try/catch inside the valuation, the out-of-gas was absorbed there, the position
+    ///      valued 0, and the read returned the first vault alone — 3 ETH gone, flags clean.
+    function test_starvedValuationRead_isNotSilentlyOmitted() public {
+        MockStakeWiseVault second = _healthyThenSecondVault();
+        second.setBurnCalc(true);
+        vm.expectPartialRevert(CoordinateGasExhausted.selector);
+        adapter.getAdapterPositions{gas: 3_000_000}(holder, address(0));
+    }
+
+    /// @notice A cheap genuine revert in one position's valuation drops only that position.
+    function test_revertingValuationRead_dropsOnlyThatPosition() public {
+        MockStakeWiseVault second = _healthyThenSecondVault();
+        second.setRevertCalc(true);
+        INAVCalculator.PositionBalance[] memory p = adapter.getAdapterPositions{gas: 3_000_000}(holder, address(0));
+        assertEq(p.length, 1, "the first vault's position must survive the second's revert");
+        assertEq(p[0].positionId, abi.encode(address(vault)));
+        assertEq(p[0].amount, 1 ether);
     }
 
     // ---- Positions / identity ----

@@ -29,6 +29,8 @@ import {IPrices} from "../../src/prices/IPrices.sol";
 library ConfigReader {
     using stdJson for string;
 
+    error RecordedAddressBlank(string jsonPath);
+
     struct ChainConfig {
         uint256 chainId;
         string name;
@@ -178,7 +180,18 @@ library ConfigReader {
     function readDeployedAddress(Vm vm, uint256 chainId, string memory contractName) internal view returns (address) {
         string memory json = _readOrEmpty(vm, _deploymentsPath(vm, chainId));
         string memory jsonPath = string(abi.encodePacked(".", contractName));
-        return _readAddrOrZero(vm, json, jsonPath);
+        return readAddrOrZero(vm, json, jsonPath);
+    }
+
+    /// @notice `readDeployedAddress`, but zero only when the record lacks the key: a recorded key that reads as zero
+    ///         (blank or placeholder) reverts. For a caller that skips a contract read as zero.
+    function readDeployedAddressOrZeroIfMissing(Vm vm, uint256 chainId, string memory contractName)
+        internal
+        view
+        returns (address)
+    {
+        string memory json = _readOrEmpty(vm, _deploymentsPath(vm, chainId));
+        return readAddrOrZeroIfMissing(vm, json, string(abi.encodePacked(".", contractName)));
     }
 
     /// @notice Writes a top-level deployed contract address to the deployments file.
@@ -197,9 +210,26 @@ library ConfigReader {
         view
         returns (address)
     {
-        string memory json = _readOrEmpty(vm, _deploymentsPath(vm, chainId));
-        string memory jsonPath = string(abi.encodePacked(".", _deploymentsSection(adapterType), ".", name));
-        return _readAddrOrZero(vm, json, jsonPath);
+        return readAddrOrZero(
+            vm, _readOrEmpty(vm, _deploymentsPath(vm, chainId)), _adapterRecordPath(adapterType, name)
+        );
+    }
+
+    /// @notice `readDeployedAdapterAddress`, but zero only when the record lacks the key: a recorded key that reads as
+    ///         zero (blank or placeholder) reverts. For a caller that skips an enabled adapter read as zero.
+    function readDeployedAdapterAddressOrZeroIfMissing(
+        Vm vm,
+        uint256 chainId,
+        string memory adapterType,
+        string memory name
+    ) internal view returns (address) {
+        return readAddrOrZeroIfMissing(
+            vm, _readOrEmpty(vm, _deploymentsPath(vm, chainId)), _adapterRecordPath(adapterType, name)
+        );
+    }
+
+    function _adapterRecordPath(string memory adapterType, string memory name) private pure returns (string memory) {
+        return string(abi.encodePacked(".", _deploymentsSection(adapterType), ".", name));
     }
 
     /// @notice Writes a deployed adapter/feed address to the deployments file.
@@ -210,15 +240,30 @@ library ConfigReader {
         string memory adapterName,
         address deployedAddress
     ) internal {
-        string memory jsonPath = string(abi.encodePacked(".", _deploymentsSection(adapterType), ".", adapterName));
-        vm.writeJson(vm.toString(deployedAddress), _deploymentsPath(vm, chainId), jsonPath);
+        vm.writeJson(
+            vm.toString(deployedAddress), _deploymentsPath(vm, chainId), _adapterRecordPath(adapterType, adapterName)
+        );
     }
 
-    function _readAddrOrZero(Vm vm, string memory json, string memory jsonPath) private view returns (address) {
+    /// @notice Reads an address at `jsonPath`, or zero when the key is missing, blank (`""`) or a placeholder.
+    ///         Records blank disabled entries this way (e.g. `RenzoRestakedEthWalletMeta: ""`). Any other value that
+    ///         is not an address reverts, JSON `null` included: no record writer emits `null`, and reading it as
+    ///         absent would let `04` deploy a duplicate or `07` skip an admin handoff on a hand-edited record.
+    function readAddrOrZero(Vm vm, string memory json, string memory jsonPath) internal view returns (address) {
         if (!vm.keyExists(json, jsonPath)) return address(0);
         string memory addrStr = json.readString(jsonPath);
         if (bytes(addrStr).length == 0 || _isPlaceholder(addrStr)) return address(0);
         return vm.parseAddress(addrStr);
+    }
+
+    /// @notice `readAddrOrZero`, except a key that is present but reads as zero (blank or placeholder) reverts.
+    function readAddrOrZeroIfMissing(Vm vm, string memory json, string memory jsonPath)
+        internal
+        view
+        returns (address addr)
+    {
+        addr = readAddrOrZero(vm, json, jsonPath);
+        if (addr == address(0) && vm.keyExists(json, jsonPath)) revert RecordedAddressBlank(jsonPath);
     }
 
     // -------------------------------------------------------------------------
@@ -673,7 +718,7 @@ library ConfigReader {
         returns (address)
     {
         string memory json = _readOrEmpty(vm, _deployBridgeEscrowPath(vm, chainId));
-        return _readAddrOrZero(vm, json, string(abi.encodePacked(".assets.", symbol)));
+        return readAddrOrZero(vm, json, string(abi.encodePacked(".assets.", symbol)));
     }
 
     /// @notice Number of price feeds configured for an asset (length of its `priceFeeds[]`).

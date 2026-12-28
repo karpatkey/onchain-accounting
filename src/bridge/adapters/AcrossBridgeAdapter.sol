@@ -95,19 +95,17 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
     ///      sibling adapter (`address(this)`, same address via CREATE2) so the destination SpokePool delivers
     ///      tokens to it and calls `handleV3AcrossMessage` on it directly.
     function _bridge(InvoiceDataLib.InvoiceData memory data) internal override {
+        address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
+        // Native is refused rather than wrapped: the SpokePool accepts value only with `inputToken` = its wrapped
+        // native token and delivers WETH (never ETH) to contract recipients, so a native invoice could never be
+        // funded on the destination. Wrapped natives are bridged as plain ERC20s.
+        if (_isNativeToken(asset)) revert NativeTokenNotSupported();
+
         // Encode messagePayload carried in the V3 `message` field
         bytes memory messagePayload = InvoiceDataLib.encode(data);
 
-        // Get asset address from escrow
-        address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
-
-        // Check if asset is native token (address(0) or NATIVE_ADDRESS_ERC7528)
-        bool isNative = _isNativeToken(asset);
-
-        // Pull ERC20 tokens from escrow if not native (escrow approved us in depositAndBridge)
-        if (!isNative) {
-            IERC20(asset).safeTransferFrom(bridgeEscrow, address(this), data.amount);
-        }
+        // Pull the tokens from the escrow (it approved us in depositAndBridge)
+        IERC20(asset).safeTransferFrom(bridgeEscrow, address(this), data.amount);
 
         // Recipient is the sibling adapter on the destination chain (same address via CREATE2).
         // The destination SpokePool transfers tokens to it and calls handleV3AcrossMessage on it.
@@ -118,21 +116,17 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
         uint256 inputAmount = data.amount;
         uint256 outputAmount = data.amount;
 
-        // Approve SpokePool to spend tokens (if ERC20)
-        if (!isNative) {
-            IERC20(asset).forceApprove(address(spokePool), inputAmount);
-        }
+        IERC20(asset).forceApprove(address(spokePool), inputAmount);
 
-        // Across V3 deposit. originToken on the SpokePool side: address(0) for native, asset otherwise.
-        // outputToken address(0) lets Across deliver the canonical equivalent token on the destination chain.
-        address inputToken = isNative ? address(0) : asset;
         uint32 nowTs = uint32(block.timestamp);
 
-        spokePool.depositV3{value: isNative ? inputAmount : 0}(
+        spokePool.depositV3(
             address(this), // depositor
             recipient, // recipient (sibling adapter on destination)
-            inputToken, // inputToken
-            address(0), // outputToken (canonical equivalent on destination)
+            asset, // inputToken
+            // outputToken: the live SpokePool rejects zero (`InvalidOutputToken()`), which keeps this lane closed
+            // until output-token routing with fee and decimals handling lands.
+            address(0),
             inputAmount, // inputAmount
             outputAmount, // outputAmount (== inputAmount; amount tracked intact)
             uint256(data.destinationChainId), // destinationChainId
@@ -201,14 +195,10 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
         InvoiceDataLib.InvoiceData memory data = InvoiceDataLib.decode(message);
         address asset = IBridgeEscrow(bridgeEscrow).assetRegistry(InvoiceDataLib.bytes6ToStr(data.assetSymbol));
 
-        // Across enforces tokenSent/amount, but we still bind them to the invoice the message claims.
-        // For native deliveries the SpokePool sends value (tokenSent == address(0)); for ERC20 it must
-        // match the registered asset. The delivered amount must cover the invoice amount.
-        if (_isNativeToken(asset)) {
-            if (!_isNativeToken(tokenSent)) revert InvalidBridgeData();
-        } else if (tokenSent != asset) {
-            revert InvalidBridgeData();
-        }
+        // Across enforces tokenSent/amount, but we still bind them to the invoice the message claims: the
+        // delivered token must be the registered asset (a native invoice is refused by `_verifyDelivered`) and the
+        // delivered amount must cover the invoice amount.
+        if (tokenSent != asset) revert InvalidBridgeData();
         if (amount < data.amount) revert InvalidBridgeData();
 
         // Source authentication: Across gives no source sender, so bind the payload's source chain to the
@@ -257,9 +247,12 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
         if (trusted == bytes32(0) || trusted != _toBytes32(address(this))) revert InvalidBridgeData();
     }
 
-    /// @dev Reverts unless this adapter holds at least `amount` of `asset` (delivered by the protocol).
+    /// @dev Reverts unless this adapter holds at least `amount` of `asset` (delivered by the protocol). A native
+    ///      invoice is never genuine here — the SpokePool delivers WETH, not ETH, to contract recipients — so any
+    ///      ETH the adapter holds is not its delivery and must not fund a release.
     function _verifyDelivered(address asset, uint256 amount) internal view {
-        uint256 bal = _isNativeToken(asset) ? address(this).balance : IERC20(asset).balanceOf(address(this));
+        if (_isNativeToken(asset)) revert InvalidBridgeData();
+        uint256 bal = IERC20(asset).balanceOf(address(this));
         if (bal < amount) revert InsufficientBalance(asset, amount, bal);
     }
 
@@ -282,11 +275,4 @@ contract AcrossBridgeAdapter is BridgeAdapter, IAcrossBridgeAdapter {
     function supportsInterface(bytes4 interfaceId) public view virtual override returns (bool) {
         return interfaceId == type(IAcrossV3Receiver).interfaceId || super.supportsInterface(interfaceId);
     }
-
-    //
-    // Receive Function
-    //
-
-    /// @notice Allows contract to receive native tokens (for ETH deposits/deliveries)
-    receive() external payable {}
 }

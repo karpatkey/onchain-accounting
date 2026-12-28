@@ -32,10 +32,11 @@ env:
   FOUNDRY_VERSION: v1.7.1
   # Sole RPC source. The chain-specific *_URL overrides the retired internal RPC proxy used to set are
   # deliberately ABSENT rather than repointed: `getAlchemyUrl` prefers a *_URL env var whenever one is
-  # present and otherwise builds https://<network>.g.alchemy.com/v2/<key> from this key, so setting
-  # them to an Alchemy URL would only duplicate what the helper already does. Setting them to an empty
-  # or malformed value would be actively worse than setting none — they would still be preferred, and
-  # every RPC call would fail. This now matches foundry.yml, which has never set them.
+  # present and otherwise returns the network's foundry.toml `[rpc_endpoints]` alias, built from this key
+  # (a network with no alias reverts), so setting them to an Alchemy URL would only bypass the alias's
+  # retries. Setting them to an empty or malformed value would be actively worse than setting none — they
+  # would still be preferred, and every RPC call would fail. This now matches foundry.yml, which has never
+  # set them.
   #
   # Do not reintroduce per-chain *_URL vars without measuring first: with the old proxy at roughly a second
   # per call, the integration suite ran 35 minutes without completing, versus 12 seconds on Alchemy.
@@ -47,6 +48,8 @@ jobs:
   refresh:
     name: Refresh
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    # No job timeout: cancelling the job inside "Run refresh script" skips the report, PR and draft steps below, so a
+    # slow (throttled) run must finish and report. An outage fails each fork after ~30 s of retries, so it ends early.
     steps:
       - uses: actions/checkout@v4
         with:

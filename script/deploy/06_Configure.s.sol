@@ -21,14 +21,19 @@ import {console2} from "forge-std/console2.sol";
 ///      registered to the same address, so it can be re-run safely.
 ///      Run with: forge script script/deploy/06_Configure.s.sol --rpc-url $RPC_URL --account $DEPLOYER_NAME --broadcast
 contract Configure is BaseDeployScript {
+    /// @dev Neither proxy is recorded: exiting 0 here would report a configuration that never happened.
+    error NothingToConfigure(uint256 chainId);
+
     function run() public override {
         setUp();
         validateAddresses();
 
         console2.log("\n=== Post-Deployment Configuration (EOA broadcast) ===");
 
-        address navProxy = readDeployedAddress("NAVCalculatorProxy");
-        address bridgeProxy = readDeployedAddress("BridgeEscrowProxy");
+        // A recorded-but-blank proxy is a redeploy that was not persisted; reading it as "not deployed" would skip
+        // the whole configuration and exit 0, so it reverts (as in 07).
+        address navProxy = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "NAVCalculatorProxy");
+        address bridgeProxy = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "BridgeEscrowProxy");
 
         if (navProxy == address(0)) {
             console2.log("WARNING: NAVCalculator not deployed, skipping NAV configuration");
@@ -36,10 +41,7 @@ contract Configure is BaseDeployScript {
         if (bridgeProxy == address(0)) {
             console2.log("WARNING: BridgeEscrow not deployed, skipping Bridge configuration");
         }
-        if (navProxy == address(0) && bridgeProxy == address(0)) {
-            console2.log("ERROR: No contracts deployed to configure!");
-            return;
-        }
+        if (navProxy == address(0) && bridgeProxy == address(0)) revert NothingToConfigure(currentChainId);
         if (navProxy != address(0)) {
             require(navProxy.code.length > 0, "No code at NAVCalculator proxy. Provide --rpc-url.");
         }
@@ -129,7 +131,7 @@ contract Configure is BaseDeployScript {
                 console2.log("[OK] Deregistered retired balance adapter:", plain[i], retired);
                 continue;
             }
-            address deployed = _readAdapterDeployed("balanceAdapters", plain[i]);
+            address deployed = _readEnabledAdapterDeployed(plain[i]);
             if (deployed == address(0)) continue;
             if (IBalances(navProxy).isAdapterRegistered(deployed)) {
                 console2.log("[SKIP] Already registered:", plain[i], deployed);
@@ -149,7 +151,7 @@ contract Configure is BaseDeployScript {
         string[] memory meta = ConfigReader.getEnabledAdapters(vm, currentChainId, "navMetaBalanceAdapters");
         for (uint256 i = 0; i < meta.length; i++) {
             if (!ConfigReader.isAdapterEnabled(vm, currentChainId, "navMetaBalanceAdapters", meta[i])) continue;
-            address deployed = _readAdapterDeployed("balanceAdapters", meta[i]);
+            address deployed = _readEnabledAdapterDeployed(meta[i]);
             if (deployed == address(0)) continue;
 
             bytes32[] memory desired = _readMetaInstances(meta[i]);
@@ -414,6 +416,15 @@ contract Configure is BaseDeployScript {
         for (uint256 i = 0; i < raw.length; i++) {
             instances[addrs.length + i] = raw[i];
         }
+    }
+
+    /// @notice An enabled balance adapter's recorded address; zero (skip, logged) only when the record lacks the key.
+    /// @dev A blank key is a reset (`reset_deployment_records.py`) that `04` never refilled: skipping it would print
+    ///      "Configuration complete" with the adapter unregistered and the NAV under-reporting, so it reverts.
+    function _readEnabledAdapterDeployed(string memory adapterName) internal view returns (address deployed) {
+        deployed =
+            ConfigReader.readDeployedAdapterAddressOrZeroIfMissing(vm, currentChainId, "balanceAdapters", adapterName);
+        if (deployed == address(0)) console2.log("[SKIP] enabled but not in the deployment record:", adapterName);
     }
 
     /// @notice Helper to read a deployed adapter address (from the deployments state file).

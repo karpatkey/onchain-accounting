@@ -27,8 +27,11 @@ contract TransferAdminToSecurityCouncil is BaseDeployScript {
     function run() public override {
         setUp();
 
-        address navProxy = readDeployedAddress("NAVCalculatorProxy");
-        address bridgeProxy = readDeployedAddress("BridgeEscrowProxy");
+        // A recorded-but-blank key is a proxy whose redeploy was not persisted (`reset_deployment_records.py` blanks
+        // `NAVCalculatorProxy`; `02_2` writes it back only with PERSIST_DEPLOYMENTS=1). Read as "not deployed", it
+        // would skip that proxy's handoff and still print "Handoff complete", so it reverts instead.
+        address navProxy = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "NAVCalculatorProxy");
+        address bridgeProxy = ConfigReader.readDeployedAddressOrZeroIfMissing(vm, currentChainId, "BridgeEscrowProxy");
         require(navProxy != address(0) || bridgeProxy != address(0), "No proxies deployed.");
 
         address deployer = vm.envAddress("DEPLOYER_EOA");

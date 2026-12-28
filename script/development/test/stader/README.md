@@ -17,7 +17,7 @@
 `_owedAmount` sums `_owedForRequest` across the account's open (un-claimed) requests:
 
 - **finalized** request (`ethFinalized > 0`) → use `ethFinalized` (the exact ETH owed once the batch is finalized).
-- **not yet finalized** (`ethFinalized == 0`) → the **conservative** `min(ethExpected, previewWithdraw(ethXAmount))`: `ethExpected` is frozen at request time, so a later ETHx/ETH rate drop (slashing / exit penalty) would leave it overstating the true owed amount until finalization — the live `StaderStakePoolsManager.previewWithdraw(ethXAmount)` re-conversion caps it down (mirrors the Lido adapter's `_cappedOwed`). Fail-open: if the live read reverts, it falls back to `ethExpected`.
+- **not yet finalized** (`ethFinalized == 0`) → the **conservative** `min(ethExpected, previewWithdraw(ethXAmount))`: `ethExpected` is frozen at request time, so a later ETHx/ETH rate drop (slashing / exit penalty) would leave it overstating the true owed amount until finalization — the live `StaderStakePoolsManager.previewWithdraw(ethXAmount)` re-conversion caps it down (mirrors the Lido adapter's `_cappedOwed`). If the live read reverts the request is valued 0 rather than at the `ethExpected` upper bound; if it runs out of gas the read reverts `PreviewWithdrawGasExhausted`.
 - a request whose recorded `owner != account` (a claimed/unknown id, or a foreign id sitting in the array) contributes **0** — the defensive per-request owner re-check.
 
 Registration gating is asymmetric (same as sGHO / Aave Umbrella / Lido WQ): `getAdapterPositions` drops the leg if WETH isn't registered on NAVCalculator (registered-asset intersection — the "discard if no price" policy), whereas the balance methods (`getAdapterBalanceForAsset` / `getAdapterBalances`) do **not** consult the registry and still return the value.
@@ -28,7 +28,7 @@ Registration gating is asymmetric (same as sGHO / Aave Umbrella / Lido WQ): `get
 - un-finalized holder `0x5066bc62…` (id 8056, `ethExpected = 37.440331321957283515 ETH`, `ethFinalized = 0`) @ block `25_015_000`.
 - plus zero-address / unknown-holder / unsupported-asset / asset-filter-mismatch / interface / immutables.
 
-The unit test (`test/balances/BalanceAdapters/StaderWithdrawalQueueBalanceAdapter.t.sol`) covers the mock-only edges: constructor reverts, `ethExpected` vs `ethFinalized` preference, the **live-rate pending cap** (`min(ethExpected, previewWithdraw)`) and its **fail-open** fallback when the live read reverts, **multi-request summing**, the **per-request owner re-check** (a foreign-owned id in the enumeration contributes 0), the **no-cap full read** of a large (600-request) queue, wrong-asset / asset-filter-mismatch, and the `IPositionDescribable` / ERC165 surface.
+The unit test (`test/balances/BalanceAdapters/StaderWithdrawalQueueBalanceAdapter.t.sol`) covers the mock-only edges: constructor reverts, `ethExpected` vs `ethFinalized` preference, the **live-rate pending cap** (`min(ethExpected, previewWithdraw)`), a pending request valued **0** (leg omitted) when the live read genuinely reverts, a **starved** live read reverting `PreviewWithdrawGasExhausted`, the same starvation surfacing through the real NAV read as `AdapterGasExhausted` rather than dropping the finalized leg (`StaderWithdrawalQueueNAVBandTest`), **multi-request summing**, the **per-request owner re-check** (a foreign-owned id in the enumeration contributes 0), the **no-cap full read** of a large (600-request) queue, wrong-asset / asset-filter-mismatch, and the `IPositionDescribable` / ERC165 surface.
 
 All kept as regression nets.
 
@@ -117,7 +117,7 @@ The value is a live read of Stader's own UserWithdrawalManager — there is no c
 | `FINALIZED` (finalized) | `adapter == userWithdrawRequests(8214).ethFinalized`, which is **strictly less than** that request's `ethExpected` (…347 < …356) — proving the branch precedence. |
 | `MULTI` (two requests) | `aggregate balance == userWithdrawRequests(8196).ethFinalized + userWithdrawRequests(8197).ethFinalized` — both finalized, so two claimable (`isLocked=false`) legs (one per request) that sum on-chain to that total. |
 
-The per-request owner re-check (`owner != account` → contributes 0) is exercised with mocks in `test/balances/BalanceAdapters/StaderWithdrawalQueueBalanceAdapter.t.sol` (`test_foreignOwnedRequest_contributesZero` plants a foreign-owned id in the account's enumeration), alongside the live-rate pending cap (`test_pendingRequest_cappedByLiveRate`), its fail-open fallback (`test_pendingRequest_liveRevert_failsOpenToEstimate`), and the no-cap full read of a large queue (`test_largeList_readInFull`). The tests also assert `protocolId == keccak256("stader")` and `protocolSubId == keccak256("stader-withdrawal")`, `positionId == abi.encode(userWithdrawalManager)`, `PositionKind.Supplied`, per-request legs each carrying their own `positionInstanceId` with the appropriate `isLocked`, and `balanceAdapter == address(this)`.
+The per-request owner re-check (`owner != account` → contributes 0) is exercised with mocks in `test/balances/BalanceAdapters/StaderWithdrawalQueueBalanceAdapter.t.sol` (`test_foreignOwnedRequest_contributesZero` plants a foreign-owned id in the account's enumeration), alongside the live-rate pending cap (`test_pendingRequest_cappedByLiveRate`), the zero value on a genuine live-read revert (`test_pendingRequest_liveRevert_reportsZeroAndOmitsLeg`), the revert on a starved live read (`test_pendingRequest_starvedLiveRead_reverts`), and the no-cap full read of a large queue (`test_largeList_readInFull`). The tests also assert `protocolId == keccak256("stader")` and `protocolSubId == keccak256("stader-withdrawal")`, `positionId == abi.encode(userWithdrawalManager)`, `PositionKind.Supplied`, per-request legs each carrying their own `positionInstanceId` with the appropriate `isLocked`, and `balanceAdapter == address(this)`.
 
 ## 9. Wiring the live dev-anvil dashboard
 
@@ -142,7 +142,7 @@ The position renders under **Stader** as one **Supplied** leg per open request, 
 
 | Aspect | Status |
 |---|---|
-| Un-finalized requests valued via `min(ethExpected, previewWithdraw)` (live-rate cap) | ✅ (PENDING exact @ block; cap + fail-open in unit mocks) |
+| Un-finalized requests valued via `min(ethExpected, previewWithdraw)` (live-rate cap) | ✅ (PENDING exact @ block; cap, 0-on-revert and revert-on-starvation in unit mocks) |
 | Finalized requests valued via `ethFinalized`, preferred over `ethExpected` | ✅ (FINALIZED, exact + 9-wei inequality) |
 | Multi-request summing across the account | ✅ (MULTI holder, real on-chain fork + unit mocks) |
 | Per-request owner re-check (foreign/claimed id contributes 0); full queue read, no adapter cap | ✅ (unit test) |

@@ -217,10 +217,13 @@ jobs:
         run: forge test --no-match-path "*fork*" -vvv
 
   # Per-protocol fork tests (slow profile, RPC). Excludes the NAV integration harness.
+  # The timeouts on the fork-heavy jobs bound an RPC outage: each failing fork retries ~30 s (foundry.toml
+  # `[rpc_endpoints]`), so without one a whole-run 429/503 runs to GitHub's 360-minute default before going red.
   fork:
     name: Fork tests
     needs: build
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -246,6 +249,7 @@ jobs:
     name: Integration tests
     needs: build
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:

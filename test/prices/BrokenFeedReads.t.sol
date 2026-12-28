@@ -96,6 +96,30 @@ contract NavSourcedFeed is BaseCustomPriceFeed {
     }
 }
 
+/// @dev A working feed that needs `cost` gas to answer `slow`, and nothing much for its other reads.
+contract CostlyFeed {
+    bytes4 internal immutable SLOW;
+    uint256 internal immutable COST;
+    int256 internal immutable ANSWER;
+
+    constructor(bytes4 slow, uint256 cost, int256 answer) {
+        SLOW = slow;
+        COST = cost;
+        ANSWER = answer;
+    }
+
+    fallback() external {
+        uint256 start = gasleft();
+        if (msg.sig == SLOW) while (start - gasleft() < COST) {}
+        bytes memory words = msg.sig == IRound.latestRoundData.selector
+            ? abi.encode(uint256(1), ANSWER, block.timestamp, block.timestamp, uint256(1))
+            : abi.encode(ANSWER, uint256(0));
+        assembly {
+            return(add(words, 0x20), mload(words))
+        }
+    }
+}
+
 interface IRound {
     function getLatestPrice() external view returns (uint256, bool);
     function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80);
@@ -280,13 +304,14 @@ contract BrokenFeedReadsTest is SuperTest {
     }
 
     /// @dev Too little gas is the caller's fault, not the feed's: a read must revert, never answer with price 0 or
-    ///      without a monitor. The feed is about as expensive as the costliest live one (NXM), so the 1/64 of gas left
-    ///      after starving it is enough to finish the read with a wrong answer.
+    ///      without a monitor. The feed is expensive, so the 1/64 of gas left after starving it can be enough to finish
+    ///      the read with a wrong answer.
     function test_tooLittleGas_revertsInsteadOfDroppingTheFeed() public {
         for (uint256 i; i < placements.length; ++i) {
             uint256 snapshot = vm.snapshotState();
             Placement memory p = placements[i];
-            vm.etch(p.feed, address(new SlowFeed(p.feed.code, 500_000)).code);
+            // Custom feeds (1 and 5) get the cost of the costliest live one; the others must fit their lower limit.
+            vm.etch(p.feed, address(new SlowFeed(p.feed.code, i == 1 || i == 5 ? 500_000 : 400_000)).code);
             bytes memory full = _priceData(p.asset, gasleft());
             uint256 answered;
             uint256 refused;
@@ -318,8 +343,75 @@ contract BrokenFeedReadsTest is SuperTest {
         _assertNavSourcedNeverStarvesSilently(500_000);
     }
 
-    function test_tooLittleGas_navSourcedFeed_2500kInnerRead() public {
-        _assertNavSourcedNeverStarvesSilently(2_500_000);
+    function test_tooLittleGas_navSourcedFeed_900kInnerRead() public {
+        _assertNavSourcedNeverStarvesSilently(900_000);
+    }
+
+    // A healthy feed that needs almost its whole limit. Just above it, the caller can hold 3M (or 500k) when the read
+    // is prepared and forward less than that. The feed is the last one read, so little is needed to finish without it.
+
+    function test_tooLittleGas_directFeedCostingAlmostItsLimit() public {
+        _assertCostlyMonitorNeverDropped(placements[4], IRound.latestRoundData.selector, 500_000, 1 ether);
+    }
+
+    function test_tooLittleGas_customFeedCostingAlmostItsLimit() public {
+        _assertCostlyMonitorNeverDropped(placements[5], IRound.getLatestPrice.selector, 3_000_000, 324_057_000_000);
+    }
+
+    function _assertCostlyMonitorNeverDropped(Placement memory p, bytes4 slow, uint256 limit, int256 answer) internal {
+        vm.etch(p.feed, address(new CostlyFeed(slow, limit - 500, answer)).code);
+        uint256 count = nav.getPriceData(p.asset).monitorFeedCount;
+        bytes memory full = _priceData(p.asset, gasleft());
+        assertEq(count, p.asset == address(weth) ? 1 : 3, "premise: the costly monitor counts");
+        // Find where reads start to answer, then look closely just below it.
+        uint256 first = limit;
+        while (!_answersInFull(p, first, full)) first += 10_000;
+        assertGt(first, limit, "premise: the limit alone is too little");
+        for (uint256 gasLimit = first - 10_000; gasLimit < first; gasLimit += 500) {
+            _answersInFull(p, gasLimit, full);
+        }
+    }
+
+    /// @dev True for the full answer, false for a revert. Any other answer fails the test.
+    function _answersInFull(Placement memory p, uint256 gasLimit, bytes memory full) internal returns (bool) {
+        vm.cool(p.feed); // a cold call costs the most before the feed gets its gas
+        try this.priceData(p.asset, gasLimit) returns (bytes memory data) {
+            assertEq(data, full, "starved read gave another answer");
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // A broken feed of a base asset, read from inside a NAV-sourced feed
+    // -------------------------------------------------------------------------
+
+    /// @dev DAI gets a second direct feed, and one of its two burns all its gas. DAI still prices, so what is priced
+    ///      from it must too: with its value given enough gas, and never another answer given less.
+    function test_burningBaseFeed_stillPricesTheNavSourcedAsset() public {
+        Mock_ERC20 priced = new Mock_ERC20("PRICED", 18);
+        priced.mint(address(safe), 1 ether);
+        address priceFeed = address(new NavSourcedFeed(address(priced), address(nav), address(dai)));
+        address second = address(new Mock_PriceOracleChainlink("Second DAI feed", 100_000_000, 8));
+        vm.startPrank(navCalculatorManager);
+        nav.registerAsset(address(priced), priceFeed, IPrices.PriceType.Custom, 1 days);
+        nav.addOrModifyPriceFeed(address(dai), second, IPrices.PriceType.Chainlink, 1 days);
+        vm.stopPrank();
+        int256 value = nav.getAccountNav(address(safe), USD).value;
+
+        address[2] memory feeds = [address(daiAdapter), second];
+        for (uint256 i; i < feeds.length; ++i) {
+            uint256 snapshot = vm.snapshotState();
+            _break(feeds[i], BrokenFeed.Mode.BurnGas);
+            (int256 price,, bool stale,) = nav.latestPrice{gas: READ_GAS}(address(priced));
+            assertEq(price, 1e8, "priced from the other DAI feed");
+            assertFalse(stale);
+            assertEq(nav.getAccountNav{gas: READ_GAS}(address(safe), USD).value, value);
+            _sweep("latestPrice", abi.encodeCall(nav.latestPrice, (address(priced))));
+            _sweep("getAccountNav", abi.encodeCall(nav.getAccountNav, (address(safe), USD)));
+            vm.revertToState(snapshot);
+        }
     }
 
     /// @dev One asset has a NAV-sourced primary, the other a NAV-sourced monitor that disagrees beside one that agrees.
@@ -370,9 +462,69 @@ contract BrokenFeedReadsTest is SuperTest {
         assertTrue(ok, string.concat(name, ": enough gas must answer"));
     }
 
+    /// @dev The documented limit: 5 burning reads of the base, the sequencer feed included, and not 6.
+    function test_burningBaseFeeds_limit() public {
+        _assertBurningBaseLimit(0, 5);
+    }
+
+    /// @dev One fewer when the Custom feed itself needs about 500k, like NXM.
+    function test_burningBaseFeeds_limitForACostlyCustomFeed() public {
+        _assertBurningBaseLimit(500_000, 4);
+    }
+
+    function _assertBurningBaseLimit(uint256 ownCost, uint256 limit) internal {
+        Mock_ERC20 priced = new Mock_ERC20("PRICED", 18);
+        address priceFeed = address(new NavSourcedFeed(address(priced), address(nav), address(dai)));
+        vm.startPrank(navCalculatorManager);
+        nav.registerAsset(address(priced), priceFeed, IPrices.PriceType.Custom, 1 days);
+        address[] memory burning = new address[](limit);
+        for (uint256 i; i < limit; ++i) {
+            burning[i] = address(new Mock_PriceOracleChainlink("DAI feed", 100_000_000, 8));
+            nav.addOrModifyPriceFeed(address(dai), burning[i], IPrices.PriceType.Chainlink, 1 days);
+        }
+        vm.stopPrank();
+        if (ownCost != 0) vm.etch(priceFeed, address(new SlowFeed(priceFeed.code, ownCost)).code);
+
+        _break(address(sequencerUptimeFeed), BrokenFeed.Mode.BurnGas);
+        for (uint256 i; i < limit; ++i) {
+            // i primaries and the sequencer feed burn: i + 1 reads.
+            assertEq(_price(address(priced)), 1e8, "within the limit");
+            _break(burning[i], BrokenFeed.Mode.BurnGas);
+        }
+        assertEq(_price(address(priced)), 0, "one past the limit");
+        assertEq(_price(address(dai)), 1e8, "the base itself still prices");
+    }
+
+    function _price(address asset) internal view returns (int256 price) {
+        (price,,,) = nav.latestPrice{gas: READ_GAS}(asset);
+    }
+
     // -------------------------------------------------------------------------
     // Registration refuses what the reads would fail
     // -------------------------------------------------------------------------
+
+    /// @dev A failed round is allowed below, but not one that costs every NAV read its whole gas limit.
+    function test_customFeedWhoseRoundBurnsGas_isRefused() public {
+        Mock_ERC20 token = new Mock_ERC20("BURN", 18);
+        address feed = address(new Mock_CustomPriceFeed("Burns", address(token), 5e8, 8));
+        vm.mockFunction(feed, address(new BrokenFeed()), abi.encodeCall(IRound.latestRoundData, ()));
+        vm.store(feed, keccak256("BrokenFeed.mode"), bytes32(uint256(BrokenFeed.Mode.BurnGas)));
+        vm.prank(navCalculatorManager);
+        vm.expectRevert(IPrices.InvalidPriceOracle.selector);
+        nav.registerAsset(address(token), feed, IPrices.PriceType.Custom, 1 days);
+    }
+
+    /// @dev `latestRoundData` only dates a Custom feed: without it the feed is rate-only, which the reads support.
+    function test_rateOnlyCustomFeed_canBeRegistered() public {
+        Mock_ERC20 token = new Mock_ERC20("RATE", 18);
+        address feed = address(new Mock_CustomPriceFeed("Rate only", address(token), 5e8, 8));
+        vm.mockCallRevert(feed, abi.encodeCall(IRound.latestRoundData, ()), "no rounds");
+        vm.prank(navCalculatorManager);
+        nav.registerAsset(address(token), feed, IPrices.PriceType.Custom, 1 days);
+        (int256 price,, bool stale,) = nav.latestPrice(address(token));
+        assertEq(price, 5e8);
+        assertFalse(stale);
+    }
 
     function test_registrationRefusesAFeedTheReadsWouldFail() public {
         for (uint256 i = 2; i < 6; ++i) {
@@ -383,18 +535,18 @@ contract BrokenFeedReadsTest is SuperTest {
                 [BrokenFeed.Mode.Revert, BrokenFeed.Mode.Short, BrokenFeed.Mode.BadWord, BrokenFeed.Mode.BurnGas];
             nav.checkPriceOracleSupport(p.asset, p.feed, priceType);
             for (uint256 j; j < modes.length; ++j) {
-                // Both reads of a Custom feed, one at a time; the other types have only the round.
-                for (uint256 k = priceType == IPrices.PriceType.Custom ? 0 : 1; k < 2; ++k) {
-                    uint256 snapshot = vm.snapshotState();
-                    bytes4 selector = k == 0 ? IRound.getLatestPrice.selector : IRound.latestRoundData.selector;
-                    address broken = address(new BrokenFeed());
-                    vm.mockFunction(p.feed, broken, abi.encodeWithSelector(selector));
-                    vm.store(p.feed, keccak256("BrokenFeed.mode"), bytes32(uint256(modes[j])));
-                    vm.expectRevert(IPrices.InvalidPriceOracle.selector);
-                    nav.checkPriceOracleSupport(p.asset, p.feed, priceType);
-                    vm.clearMockedCalls();
-                    vm.revertToState(snapshot);
-                }
+                // The price read: `getLatestPrice` for a Custom feed, the round for the others.
+                uint256 snapshot = vm.snapshotState();
+                bytes4 selector = priceType == IPrices.PriceType.Custom
+                    ? IRound.getLatestPrice.selector
+                    : IRound.latestRoundData.selector;
+                address broken = address(new BrokenFeed());
+                vm.mockFunction(p.feed, broken, abi.encodeWithSelector(selector));
+                vm.store(p.feed, keccak256("BrokenFeed.mode"), bytes32(uint256(modes[j])));
+                vm.expectRevert(IPrices.InvalidPriceOracle.selector);
+                nav.checkPriceOracleSupport(p.asset, p.feed, priceType);
+                vm.clearMockedCalls();
+                vm.revertToState(snapshot);
             }
         }
     }

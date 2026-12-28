@@ -209,13 +209,13 @@ library PriceFeedLib {
             if (customPrice == 0 || customPrice > uint256(type(int256).max)) return r;
             r.price = int256(customPrice);
             // Failed: `updatedAt` stays 0, a no-timestamp oracle; the sentinel is applied below.
-            (,,, uint256 lrdUpdatedAt) = _readRound(cfg.priceFeed);
+            (,,, uint256 lrdUpdatedAt) = _readRound(cfg.priceFeed, _CUSTOM_FEED_READ_GAS);
             r.rateOnly = lrdUpdatedAt == 0;
             updatedAt = lrdUpdatedAt == 0 ? (block.timestamp > 0 ? block.timestamp - 1 : 0) : lrdUpdatedAt;
         } else {
             bool ok;
             int256 answer;
-            (ok, answer,, updatedAt) = _readRound(cfg.priceFeed);
+            (ok, answer,, updatedAt) = _readRound(cfg.priceFeed, _DIRECT_FEED_READ_GAS);
             if (!ok || answer <= 0) return r;
             r.price = answer;
             if (cfg.priceType == IPrices.PriceType.API3) {
@@ -227,19 +227,34 @@ library PriceFeedLib {
         r.usable = true;
     }
 
-    /// @notice Gas a feed may spend on one read. A feed that needs more counts as failed.
-    /// @dev About six times the most expensive live feed (NXM's `latestRoundData()`, 486k gas), measured over every
-    ///      registered feed on 2026-12-25. Registration refuses a feed that needs more.
-    uint256 private constant FEED_READ_GAS = 3_000_000;
+    /// @notice Gas a Chainlink, Redstone, API3 or sequencer feed may spend on one read. One that needs more counts as
+    ///         failed. The most expensive live one uses 33k (measured on the nine chains with feeds, 2026-12-28).
+    /// @dev Far below {_CUSTOM_FEED_READ_GAS} on purpose: a NAV-sourced Custom feed reads its base asset's direct feeds
+    ///      inside its own allowance, so one of them burning all its gas must still leave room to price the base from
+    ///      the others. At 3,000,000 gas each it could not, and the derived asset was priced at 0.
+    uint256 private constant _DIRECT_FEED_READ_GAS = 500_000;
+
+    /// @notice The same limit for each read of a Custom feed: about six times the most expensive live one (NXM's
+    ///         `latestRoundData()`, 486k). It includes whatever that feed reads in turn, so it must stay several times
+    ///         {_DIRECT_FEED_READ_GAS}.
+    /// @dev The limit of that: up to 5 direct reads of the base (its primaries plus the sequencer feed) may burn all
+    ///      their gas and the derived asset still prices. A 6th makes it 0 and stale while the base itself still
+    ///      prices. One fewer for a Custom feed that itself needs about 500k (NXM, wNXM). Keep a base at 4 primaries
+    ///      or fewer; `preflight_config.py` refuses more.
+    uint256 private constant _CUSTOM_FEED_READ_GAS = 3_000_000;
+
+    /// @notice Gas between sampling `gasleft()` and the callee receiving its share: the call setup and the cold account
+    ///         access (2,600; twice that for an EIP-7702 delegate), with headroom.
+    uint256 private constant _CALL_OVERHEAD_GAS = 10_000;
 
     /// @notice Reads `latestRoundData()`. All values are 0 when the read failed.
-    function _readRound(address feed)
+    function _readRound(address feed, uint256 gasCap)
         private
         view
         returns (bool ok, int256 answer, uint256 startedAt, uint256 updatedAt)
     {
         bytes memory ret;
-        (ok, ret) = _readFeedWords(feed, AggregatorV3Interface.latestRoundData.selector, 5);
+        (ok, ret) = _readFeedWords(feed, AggregatorV3Interface.latestRoundData.selector, 5, gasCap);
         if (!ok) return (false, 0, 0, 0);
         uint256 roundId;
         uint256 answeredInRound;
@@ -254,10 +269,10 @@ library PriceFeedLib {
         if ((roundId | answeredInRound) >> 80 != 0) return (false, 0, 0, 0);
     }
 
-    /// @notice Reads a view that answers two words. Both are 0 when the read failed.
+    /// @notice Reads a Custom feed view that answers two words. Both are 0 when the read failed.
     function _readPair(address feed, bytes4 selector) private view returns (bool ok, uint256 first, uint256 second) {
         bytes memory ret;
-        (ok, ret) = _readFeedWords(feed, selector, 2);
+        (ok, ret) = _readFeedWords(feed, selector, 2, _CUSTOM_FEED_READ_GAS);
         if (!ok) return (false, 0, 0);
         assembly ("memory-safe") {
             first := mload(add(ret, 0x20))
@@ -269,21 +284,23 @@ library PriceFeedLib {
     /// @dev A typed `try` is not enough here: it only catches a revert INSIDE the feed. A feed without code, or one
     ///      whose reply does not decode, reverts in THIS frame, and one such monitor made `getPriceData`,
     ///      `latestPrice` and `getAccountNav` revert for every account holding its asset.
-    /// @dev A bad answer is only the feed's fault if the feed had {FEED_READ_GAS} to work with. When this frame could
+    /// @dev A bad answer is only the feed's fault if the feed had `gasCap` to work with. When this frame could
     ///      not forward that much and the call used up what it got, the caller sent too little gas, and pricing the
     ///      asset at 0 or skipping a monitor would report a wrong NAV: revert instead. A call that SUCCEEDED is
     ///      checked too: a NAV-sourced feed catches its own starved base read and answers stale ({NavBaseUsdLib}).
     ///      The cost is that a caller must leave a feed about 1/7 more gas than it uses, or get the revert.
-    function _readFeedWords(address feed, bytes4 selector, uint256 words)
+    function _readFeedWords(address feed, bytes4 selector, uint256 words, uint256 gasCap)
         private
         view
         returns (bool ok, bytes memory ret)
     {
+        bytes memory callData = abi.encodePacked(selector);
         uint256 available = gasleft();
         uint256 stipend = GasStipendLib.stipendFrom(available);
         // Extra data is allowed, as in any ABI reply, but never copied.
-        (ok, ret) = _boundedRead(feed, abi.encodePacked(selector), FEED_READ_GAS, words * 32);
-        if (stipend < FEED_READ_GAS && GasStipendLib.exhausted(stipend, available - gasleft())) {
+        (ok, ret) = _boundedRead(feed, callData, gasCap, words * 32);
+        // The feed got `gasCap` for certain only if that much was forwardable after the cost of making the call.
+        if (stipend < gasCap + _CALL_OVERHEAD_GAS && GasStipendLib.exhausted(stipend, available - gasleft())) {
             // When this read is the base read of a NAV-sourced feed, that feed swallows the revert. Spend what is left,
             // as a real out-of-gas would, or the outer read sees up to 1/8 unspent and takes the feed's "stale, 0".
             uint256 reserve = available / 64;
@@ -540,7 +557,7 @@ library PriceFeedLib {
     function checkSequencerUptime(address uptimeFeed, uint256 gracePeriod) external view returns (bool stale) {
         if (uptimeFeed == address(0)) return false;
 
-        (bool ok, int256 answer, uint256 startedAt,) = _readRound(uptimeFeed);
+        (bool ok, int256 answer, uint256 startedAt,) = _readRound(uptimeFeed, _DIRECT_FEED_READ_GAS);
         if (!ok) return true;
 
         if (answer != 0) {
@@ -607,7 +624,7 @@ library PriceFeedLib {
         } else {
             // AggregatorV3-shaped feeds (Chainlink, Redstone, API3): report the selected feed's own updatedAt against
             // its configured heartbeat (already set above). A failed read leaves updatedAt at 0.
-            (,,, priceFeedData.updatedAt) = _readRound(config.priceFeed);
+            (,,, priceFeedData.updatedAt) = _readRound(config.priceFeed, _DIRECT_FEED_READ_GAS);
         }
 
         priceFeedData.sequencerDown = sequencerDown;
@@ -2004,10 +2021,16 @@ library PriceFeedLib {
             address feedAsset = ICustomPriceFeed(priceFeed).underlyingAssetSupported();
             if (feedAsset != token) revert IPrices.CustomFeedAssetMismatch(token, priceFeed, feedAsset);
             _validateFeedNotCircular(token, priceFeed);
-            // The NAV's own reads, so a feed they would fail (malformed reply, over {FEED_READ_GAS}) is never admitted.
+            // The NAV's own price read, so a feed it would fail (malformed reply, over the gas limit) is never admitted.
             (bool priceOk,, uint256 staleWord) = _readPair(priceFeed, ICustomPriceFeed.getLatestPrice.selector);
-            (bool roundOk,,,) = _readRound(priceFeed);
-            if (!priceOk || staleWord > 1 || !roundOk) revert IPrices.InvalidPriceOracle();
+            if (!priceOk || staleWord > 1) revert IPrices.InvalidPriceOracle();
+            // `latestRoundData` may fail cheaply: the reads then treat the feed as rate-only. One that fails after
+            // spending its allowance (at least 7/8 of it) is refused, since every NAV read would pay for it again.
+            uint256 gasBefore = gasleft();
+            (bool roundOk,,,) = _readRound(priceFeed, _CUSTOM_FEED_READ_GAS);
+            if (!roundOk && GasStipendLib.exhausted(_CUSTOM_FEED_READ_GAS, gasBefore - gasleft())) {
+                revert IPrices.InvalidPriceOracle();
+            }
         } else if (
             priceType == IPrices.PriceType.Chainlink || priceType == IPrices.PriceType.Redstone
                 || priceType == IPrices.PriceType.API3
@@ -2015,7 +2038,8 @@ library PriceFeedLib {
             if (priceFeed.supportsInterface(type(ICustomPriceFeed).interfaceId)) {
                 revert IPrices.InvalidPriceOracle();
             }
-            (bool ok, int256 answer, uint256 startedAt, uint256 updatedAt) = _readRound(priceFeed);
+            (bool ok, int256 answer, uint256 startedAt, uint256 updatedAt) =
+                _readRound(priceFeed, _DIRECT_FEED_READ_GAS);
             if (!ok || answer <= 0 || updatedAt == 0) revert IPrices.InvalidPriceOracle();
             if (updatedAt > block.timestamp || startedAt > block.timestamp) revert IPrices.InvalidPriceOracle();
         } else {

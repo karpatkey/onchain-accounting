@@ -38,7 +38,7 @@ pragma solidity ^0.8;
 ///      member recompiles the library without moving its address. Membership is necessary, not
 ///      sufficient; measure rather than predict.
 library LibraryPins {
-    address internal constant PRICE_FEED_LIB = 0x64a304aD72Cac17CC79AC54a11a8692f5D238f43;
+    address internal constant PRICE_FEED_LIB = 0x9DBc979924016F2C5B0e38FA052bEC28798AECcB;
     address internal constant NAV_REGISTRY_LIB = 0x3D5369B0b2044d62a8f643bf9a2b8CC03775934D;
     /// @dev Salt `("DeriveRecordReader", 1)`. Linked into DeriveCelestiaAttestedBalanceAdapter.
     address internal constant DERIVE_RECORD_READER = 0xB4d11C79592B9a704b25e0E5c493e9850d65695C;

@@ -25,12 +25,24 @@ wins, and ties keep the earliest-registered feed. A fresh feed therefore wins ex
 behaviour is what happens when **no** feed is fresh. `price == 0` with `stale == true` now means "no feed has a
 usable price at all", and only then does the asset contribute 0.
 
-**A failed read.** A feed that reverts, has no code, uses more than 3,000,000 gas, or answers with a short or
+**A failed read.** A feed that reverts, has no code, uses more than its gas limit (500,000 for a Chainlink, Redstone, API3 or
+sequencer feed, 3,000,000 per read of a Custom feed), or answers with a short or
 out-of-range reply has failed. Extra data after the expected words is ignored. Every failure has the effect of a revert: a
 primary is unusable, a monitor is not counted, and a sequencer feed means the sequencer is down. Registration makes the same
-read and refuses a feed that fails it.
+price read and refuses a feed that fails it. A Custom feed's `latestRoundData()` may fail cheaply, which makes the feed
+rate-only; one that fails after spending at least 7/8 of its limit is refused.
 
-**Too little gas is not a failed read.** If the caller could not give a feed 3,000,000 gas and the call used at least 7/8 of
+**Why two limits.** A NAV-sourced Custom feed reads its base asset from the NAV inside its own allowance. The direct feeds of
+that base must each cost far less than the whole allowance, or one burning its gas would leave the others unreadable and price
+the derived asset at 0. This covers the configured depth, one level (a base is never itself priced by a Custom feed; the
+preflight rejects that).
+
+The limit: inside one Custom read, up to 5 burning direct reads of the base (its primaries plus the sequencer feed) still leave
+the derived asset priced. A 6th makes it 0 and stale while the base itself still prices. It is one fewer for a Custom feed that
+itself needs about 500,000 gas (NXM, wNXM). On 2026-12-28 every asset on the nine chains with feeds, Robinhood included, has
+exactly one primary feed. `preflight_config.py` refuses a base with more than 4.
+
+**Too little gas is not a failed read.** If the caller could not give a feed its full limit and the call used at least 7/8 of
 what it got, the read reverts `IPrices.FeedReadOutOfGas(feed)`, because pricing the asset at 0 or skipping a monitor would
 report a wrong NAV. This also applies when the call succeeded: a NAV-sourced feed catches its own starved base read and answers
 "stale, 0". The revert first spends the gas that is left, so a feed that catches it still looks starved to the outer read. The

@@ -3,11 +3,10 @@ pragma solidity ^0.8.0;
 
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 import {ETHx_CrossRateCustomPriceFeed} from "src/prices/protocols/ETHx_CrossRateCustomPriceFeed.sol";
-import {ConfigReader} from "script/utils/ConfigReader.sol";
 import {AggregatorV3Interface} from "@chainlink/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 import {NotChainlinkOracle} from "src/errors.sol";
 
-/// @notice Regression guard for the ETHx `yToXFeed` CONFIG ADDRESS — not for the feed's arithmetic (that belongs to
+/// @notice Regression guard for the ETHx `yToXFeed` ADDRESS — not for the feed's arithmetic (that belongs to
 ///         `ETHx_CrossRateCustomPriceFeed`'s own fork test).
 ///
 ///         The bug this pins: the configured rate leg was `0xC499ec76…`, the raw **access-controlled aggregator**,
@@ -27,8 +26,9 @@ import {NotChainlinkOracle} from "src/errors.sol";
 ///         which is exactly what `test_configuredRateFeed_isConstructibleFromContract` exercises: this test contract
 ///         is a contract, so `msg.sender != tx.origin` and the access controller behaves as it will in production.
 ///
-///         The address is read FROM CONFIG rather than hardcoded, so a future config edit is covered by this test
-///         instead of silently bypassing it.
+///         The `ETHxCrossRate` monitor is no longer in config (Chainlink sunsets this feed on 2027-01-06), so the proxy
+///         address is pinned here instead of being read from config. The test is kept because the lesson applies to
+///         every Chainlink feed, and it runs at a pinned block, so the sunset does not affect it.
 contract ETHx_RateFeedProxyForkTest is TestEnvConfigurator {
     /// @notice The raw access-controlled aggregator that was wrongly configured. Contract-unreadable by design.
     address constant RAW_AGGREGATOR = 0xC499ec76e2F5ac15e127A352Bc40cF24FC472401;
@@ -39,29 +39,27 @@ contract ETHx_RateFeedProxyForkTest is TestEnvConfigurator {
     uint256 constant RATE_HEARTBEAT = 86_400;
     uint256 constant FORK_BLOCK = 25_491_000;
 
-    /// @notice The `yToXFeed` actually configured for `ETHxCrossRate` on mainnet, read from the deploy config.
-    address rateFeed;
+    /// @notice The `EACAggregatorProxy` the mainnet `ETHxCrossRate` monitor was deployed with.
+    address constant RATE_FEED_PROXY = 0xC5f8c4aB091Be1A899214c0C3636ca33DcA0C547;
 
     function setUp() public {
         uint256 fork = createForkWithCadence(getAlchemyUrl("eth-mainnet"));
         vm.selectFork(fork);
         vm.rollFork(FORK_BLOCK);
         _useNewNavImpl(NAV);
-
-        rateFeed = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, 1, "ETHxCrossRate", "yToXFeed"));
     }
 
     /// @dev Check 1 — the decisive one. Proves the configured address is the proxy sitting above EXACTLY the
     ///      aggregator that was previously configured, rather than a different feed that merely shares a pair name.
     function test_configuredRateFeed_isProxyOverTheExpectedAggregator() public view {
         assertEq(
-            AggregatorV3Interface(rateFeed).description(),
+            AggregatorV3Interface(RATE_FEED_PROXY).description(),
             "ETHx / ETH",
             "configured rate feed must be the ETHx/ETH pair"
         );
-        assertEq(AggregatorV3Interface(rateFeed).decimals(), 18, "ETHx/ETH is an 18-decimal feed");
+        assertEq(AggregatorV3Interface(RATE_FEED_PROXY).decimals(), 18, "ETHx/ETH is an 18-decimal feed");
 
-        (, bytes memory ret) = rateFeed.staticcall(abi.encodeWithSignature("aggregator()"));
+        (, bytes memory ret) = RATE_FEED_PROXY.staticcall(abi.encodeWithSignature("aggregator()"));
         assertEq(ret.length, 32, "configured rate feed must be an EACAggregatorProxy exposing aggregator()");
         assertEq(
             abi.decode(ret, (address)),
@@ -74,8 +72,8 @@ contract ETHx_RateFeedProxyForkTest is TestEnvConfigurator {
     ///      `msg.sender = this contract`, so a feed readable only by an EOA reverts here.
     function test_configuredRateFeed_isConstructibleFromContract() public {
         ETHx_CrossRateCustomPriceFeed oracle =
-            new ETHx_CrossRateCustomPriceFeed(ASSET, rateFeed, RATE_HEARTBEAT, NAV, BASE);
-        assertEq(address(oracle.RATE_FEED()), rateFeed, "constructed against the configured rate feed");
+            new ETHx_CrossRateCustomPriceFeed(ASSET, RATE_FEED_PROXY, RATE_HEARTBEAT, NAV, BASE);
+        assertEq(address(oracle.RATE_FEED()), RATE_FEED_PROXY, "constructed against the configured rate feed");
     }
 
     /// @dev Pins the bug so it cannot return: constructing against the RAW aggregator must still revert. If this ever
@@ -91,7 +89,7 @@ contract ETHx_RateFeedProxyForkTest is TestEnvConfigurator {
         (bool rawOk,) = RAW_AGGREGATOR.staticcall(abi.encodeWithSignature("latestRoundData()"));
         assertFalse(rawOk, "raw access-controlled aggregator must deny a contract caller");
 
-        (bool proxyOk,) = rateFeed.staticcall(abi.encodeWithSignature("latestRoundData()"));
+        (bool proxyOk,) = RATE_FEED_PROXY.staticcall(abi.encodeWithSignature("latestRoundData()"));
         assertTrue(proxyOk, "the proxy must serve a contract caller");
     }
 }

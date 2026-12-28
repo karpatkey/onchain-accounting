@@ -1,0 +1,74 @@
+{
+	"$comment": "SAMPLE fund (rehearsal) for bridge v2. The fund/governance addresses are placeholders (0xF00D / 0xbEEF); a real fund replaces them with its Safe addresses — the same fund account on every chain (spec §9 prerequisite) and the fund's governance Safe or timelock, which signs every wiring batch. Routes are (srcChainId, dstChainId, adapter, asset, srcToken, dstToken): both ends register the same (route, asset) with each chain's local token (R8). Both adapters use Circle's native USDC on every chain (on Arbitrum 0xaf88d065e77c8cC2239327C5EDb3A432268e5831, the Stargate pool's token() and the token CCIP delivers). Sources for the tokens: Circle USDC contract addresses (mainnet 0xA0b8..., Arbitrum native 0xaf88d065..., Base 0x8335...) and the per-chain pools in script/config/bridge-v2/<chainId>.json.",
+	"name": "sample",
+	"fund": "0x000000000000000000000000000000000000F00D",
+	"governance": "0x000000000000000000000000000000000000bEEF",
+	"epochLength": 3600,
+	"chains": [1, 42161, 8453],
+	"routes": [
+		{
+			"srcChainId": 1,
+			"dstChainId": 42161,
+			"adapter": "CCIP",
+			"asset": "USDC",
+			"srcToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+			"dstToken": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831"
+		},
+		{
+			"srcChainId": 42161,
+			"dstChainId": 1,
+			"adapter": "CCIP",
+			"asset": "USDC",
+			"srcToken": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+			"dstToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+		},
+		{
+			"srcChainId": 1,
+			"dstChainId": 8453,
+			"adapter": "CCIP",
+			"asset": "USDC",
+			"srcToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+			"dstToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+		},
+		{
+			"srcChainId": 8453,
+			"dstChainId": 1,
+			"adapter": "CCIP",
+			"asset": "USDC",
+			"srcToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+			"dstToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+		},
+		{
+			"srcChainId": 1,
+			"dstChainId": 42161,
+			"adapter": "Stargate",
+			"asset": "USDC",
+			"srcToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+			"dstToken": "0xaf88d065e77c8cc2239327c5edb3a432268e5831"
+		},
+		{
+			"srcChainId": 42161,
+			"dstChainId": 1,
+			"adapter": "Stargate",
+			"asset": "USDC",
+			"srcToken": "0xaf88d065e77c8cc2239327c5edb3a432268e5831",
+			"dstToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+		},
+		{
+			"srcChainId": 1,
+			"dstChainId": 8453,
+			"adapter": "Stargate",
+			"asset": "USDC",
+			"srcToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+			"dstToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+		},
+		{
+			"srcChainId": 8453,
+			"dstChainId": 1,
+			"adapter": "Stargate",
+			"asset": "USDC",
+			"srcToken": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+			"dstToken": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"
+		}
+	]
+}

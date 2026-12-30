@@ -496,6 +496,12 @@
         "threshold": 0.5,
         "feedCategory": "high"
       },
+      "0xb2a824043730fe05f3da2efafa1cbbe83fa548d6": {
+        "name": "ARB / USD",
+        "declaredHeartbeat": 86400,
+        "threshold": 0.05,
+        "feedCategory": "low"
+      },
       "0xb523ae262d20a936bc152e6023996e46fdc2a95d": {
         "name": "WSTETH / ETH",
         "declaredHeartbeat": 86400,
@@ -513,6 +519,12 @@
         "declaredHeartbeat": 3600,
         "threshold": 0.5,
         "feedCategory": "low"
+      },
+      "0xe9bd4ca2cdacb56cd06c9c4c5231e69c33340b3c": {
+        "name": "USDG / USD",
+        "declaredHeartbeat": 86400,
+        "threshold": 0.25,
+        "feedCategory": "medium"
       },
       "0xf8722c901675c4f2f7824e256b8a6477b2c105fb": {
         "name": "syrupUSDC / USDC Exchange Rate",

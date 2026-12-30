@@ -11,7 +11,9 @@
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every Morpho ERC4626 vault. Supersedes MorphoVault_* adapters (removed from config 2026-11).",
     "instances": [
       "0x2C609d9CfC9dda2dB5C128B2a665D921ec53579d",
-      "0x5837e4189819637853a357aF36650902347F5e73"
+      "0x5837e4189819637853a357aF36650902347F5e73",
+      "0x390c1bb01F3F627144a40617e287d4cE3D5aBCfa",
+      "0xbeeFf72B77e7584a450E887125F25E8D8819016a"
     ]
   },
   "MorphoMarketsMeta": {

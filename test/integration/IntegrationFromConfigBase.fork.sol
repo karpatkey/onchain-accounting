@@ -171,6 +171,7 @@ import {cbETH_L2_CustomPriceFeed} from "src/prices/protocols/cbETH_L2_CustomPric
 import {rsETH_L2_CustomPriceFeed} from "src/prices/protocols/rsETH_L2_CustomPriceFeed.sol";
 import {ezETH_L2_CustomPriceFeed} from "src/prices/protocols/ezETH_L2_CustomPriceFeed.sol";
 import {syrupUSDC_L2_CustomPriceFeed} from "src/prices/protocols/syrupUSDC_L2_CustomPriceFeed.sol";
+import {syrupUSDG_L2_CustomPriceFeed} from "src/prices/protocols/syrupUSDG_L2_CustomPriceFeed.sol";
 
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/constants.sol";
@@ -328,6 +329,13 @@ abstract contract IntegrationFromConfigBase is TestEnvConfigurator {
             _tryDeployPriceFeed("rsETH_L2", _deployRsEthL2);
             _tryDeployPriceFeed("ezETH_L2", _deployEzEthL2);
             _tryDeployPriceFeed("syrupUSDC_L2", _deploySyrupUsdcL2);
+            // Skipped at fork blocks older than the bridged token: its constructor would call a codeless address.
+            if (
+                vm.parseAddress(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDG_L2", "syrupUsdg")).code.length
+                    > 0
+            ) {
+                _tryDeployPriceFeed("syrupUSDG_L2", _deploySyrupUsdgL2);
+            }
         } else if (_chainId == 8453) {
             _tryDeployPriceFeed("wstETH_L2", _deployWstEthL2);
             _tryDeployPriceFeed("weETH_L2", _deployWeEthL2);
@@ -635,6 +643,16 @@ abstract contract IntegrationFromConfigBase is TestEnvConfigurator {
             vm.parseUint(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDC_L2", "syrupUsdcToUsdcHeartbeat"));
         address baseAsset = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDC_L2", "baseAsset"));
         return address(new syrupUSDC_L2_CustomPriceFeed(syrup, syrupChainlink, syrupHb, address(nav), baseAsset));
+    }
+
+    function _deploySyrupUsdgL2() internal returns (address) {
+        address syrup = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDG_L2", "syrupUsdg"));
+        address rateFeed =
+            vm.parseAddress(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDG_L2", "syrupUsdgToUsdgChainlink"));
+        uint256 heartbeat =
+            vm.parseUint(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDG_L2", "syrupUsdgToUsdgHeartbeat"));
+        address baseAsset = vm.parseAddress(ConfigReader.readPriceFeedParam(vm, _chainId, "syrupUSDG_L2", "baseAsset"));
+        return address(new syrupUSDG_L2_CustomPriceFeed(syrup, rateFeed, heartbeat, address(nav), baseAsset));
     }
 
     function _deployEthx() internal returns (address) {

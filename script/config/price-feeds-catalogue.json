@@ -276,6 +276,18 @@
           "address": "0x40BD670A58238e6E230c430BBb5cE6ec0d40df48",
           "note": "No Chainlink MORPHO/USD feed on Arbitrum.",
           "API3": { "address": "0x79F8622D4E4773Fab6f5d4C98779D97baA1e906e", "dapiName": "MORPHO/USD", "decimals": 18, "heartbeat": 86400, "deployed": false }
+        },
+        "USDG": {
+          "address": "0x004B506865409877C9fA29bfb1ebA929984B9bbC",
+          "Chainlink": { "address": "0xE9Bd4Ca2CDacb56cd06c9C4C5231e69c33340B3c", "pair": "USDG/USD", "decimals": 8, "heartbeat": 86400 }
+        },
+        "syrupUSDG": {
+          "address": "0xE1B0dC5A21b10f1634fBfbE9976fBA2Ee2e1c762",
+          "note": "No USD feed. Custom adapter syrupUSDG_L2: Chainlink SYRUPUSDG/USDG exchange rate 0x6b1aBf37cFB16deedD27D7C23168e7dF4feD8AFF (18 decimals, 86400 s) x NAV USDG/USD."
+        },
+        "ARB": {
+          "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+          "Chainlink": { "address": "0xb2A824043730FE05F3DA2efaFa1CBbe83fa548D6", "pair": "ARB/USD", "decimals": 8, "heartbeat": 86400 }
         }
       }
     },

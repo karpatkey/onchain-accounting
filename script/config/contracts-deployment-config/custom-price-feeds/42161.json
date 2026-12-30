@@ -106,5 +106,21 @@
       "minRate1e18": "900000000000000000",
       "maxRate1e18": "1500000000000000000"
     }
+  },
+  "syrupUSDG_L2": {
+    "enabled": true,
+    "constructor": {
+      "syrupUsdg": "0xE1B0dC5A21b10f1634fBfbE9976fBA2Ee2e1c762",
+      "syrupUsdgToUsdgChainlink": "0x6b1aBf37cFB16deedD27D7C23168e7dF4feD8AFF",
+      "syrupUsdgToUsdgHeartbeat": "86400",
+      "baseAsset": "0x004B506865409877C9fA29bfb1ebA929984B9bbC"
+    },
+    "rateFeedGuard": {
+      "$comment": "Pair identity + plausibility band for the rate feed. description() verified live on-chain 2026-12-30.",
+      "param": "syrupUsdgToUsdgChainlink",
+      "description": "SYRUPUSDG / USDG Exchange Rate",
+      "minRate1e18": "900000000000000000",
+      "maxRate1e18": "1500000000000000000"
+    }
   }
 }

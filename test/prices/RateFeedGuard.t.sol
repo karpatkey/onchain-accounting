@@ -239,7 +239,9 @@ contract RateFeedGuardTest is Test {
         // `ezETHCrossRate` monitors are `enabled: false`. A REMOVAL, so no new pair identity needed confirming.
         // 2026-11-17: 20 -> 19 (issue #371). Arbitrum `rsETHCrossRate` is deleted from config: Chainlink is
         // deprecating the RSETH/ETH market feed it read, so rsETH on Arbitrum runs on its primary alone. A REMOVAL.
-        assertEq(total, 19, "rate-feed instance count changed - re-verify description() on the new set");
+        // 2026-12-30: 19 -> 20. Arbitrum `syrupUSDG_L2`; "SYRUPUSDG / USDG Exchange Rate" confirmed live on
+        // 0x6b1aBf37cFB16deedD27D7C23168e7dF4feD8AFF.
+        assertEq(total, 20, "rate-feed instance count changed - re-verify description() on the new set");
     }
 
     function _countGuarded(uint256 chainId) internal view returns (uint256 n) {

@@ -21,7 +21,8 @@
     "$comment": "Meta-adapter (ADR 0010): one immutable adapter serving every Morpho Blue market. Supersedes MorphoMarket_* adapters (removed from config 2026-11).",
     "instancesRaw": [
       "0x77fe2f7c2dd6f4da6bc5f445b06052ff8df55cb70cfce9afc16ec3c69a5fd3a3",
-      "0xf86f3edd6f16cd8211f4d206866dc4ecd41be6211063ac11f8508e1b7112ef40"
+      "0xf86f3edd6f16cd8211f4d206866dc4ecd41be6211063ac11f8508e1b7112ef40",
+      "0xfc2a80cb390c45e7e79ad24792123fbf5a96d4653db44e29646fa7af159dda7c"
     ]
   },
   "BalancerV3PoolsMeta": {
@@ -91,12 +92,14 @@
   },
   "MapleSavingsWalletMeta": {
     "enabled": true,
-    "$comment": "Wallet-held yield tokens (ADR 0010 meta family). Each instance below is the yield TOKEN's own address, which is also a registered priced asset - that is what makes this value-neutral: the adapter reports balanceOf and NAVCalculator prices the asset it already priced, so only the identity changes. Reclassifies syrupUSDC from `wallet`/`Wallet` to `maple`/`Supplied`. ORDERING: the asset must be REGISTERED BEFORE it is claimed here - registerAsset refuses to arm the default adapter for an already-claimed token (MetaInstanceClaimedByAnotherAdapter), a hard revert rather than a silent double-count. The standard order (RegisterAssets, then 06_Configure) satisfies this.",
+    "$comment": "Wallet-held yield tokens (ADR 0010 meta family). Each instance below is the yield TOKEN's own address, which is also a registered priced asset - that is what makes this value-neutral: the adapter reports balanceOf and NAVCalculator prices the asset it already priced, so only the identity changes. Reclassifies syrupUSDC and syrupUSDG from `wallet`/`Wallet` to `maple`/`Supplied`. ORDERING: the asset must be REGISTERED BEFORE it is claimed here - registerAsset refuses to arm the default adapter for an already-claimed token (MetaInstanceClaimedByAnotherAdapter), a hard revert rather than a silent double-count. The standard order (RegisterAssets, then 06_Configure) satisfies this.",
     "instances": [
-      "0x41CA7586cC1311807B4605fBB748a3B8862b42b5"
+      "0x41CA7586cC1311807B4605fBB748a3B8862b42b5",
+      "0xE1B0dC5A21b10f1634fBfbE9976fBA2Ee2e1c762"
     ],
     "$instanceSymbols": [
-      "syrupUSDC"
+      "syrupUSDC",
+      "syrupUSDG"
     ]
   },
   "RenzoRestakedEthWalletMeta": {

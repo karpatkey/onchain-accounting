@@ -29,7 +29,8 @@
     "syrupUSDC_L2": "0x9675780D906203f7dF6A8e98FC27F11F8c4294a6",
     "weETHCrossRate": "0x2105d9F888Bc05512660050b8f8EF844f15f1e05",
     "ezETHCrossRate": "",
-    "rsETHCrossRate": ""
+    "rsETHCrossRate": "",
+    "syrupUSDG_L2": ""
   },
   "AssetKindRegistry": "0xf60467a88C2b4d0f46C0c41C3Ba0C74da3d3CCD0",
   "TimelockController": "0xAB92EA75D07792915eB1f29259354866B880dFC2",

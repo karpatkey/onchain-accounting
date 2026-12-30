@@ -10,10 +10,16 @@ import {NAVCalculator} from "src/nav/NAVCalculator.sol";
 import {
     MerklRewardsAttestedBalanceAdapter
 } from "src/balances/AttestedBalanceAdapters/MerklRewardsAttestedBalanceAdapter.sol";
+import {syrupUSDG_L2_CustomPriceFeed} from "src/prices/protocols/syrupUSDG_L2_CustomPriceFeed.sol";
+import {IMorpho, MarketParams, Market, Position as MorphoPosition, Id} from "morpho-blue/src/interfaces/IMorpho.sol";
 import {TestEnvConfigurator} from "test/TestEnvConfigurator.sol";
 
+interface IOraclePrice {
+    function price() external view returns (uint256);
+}
+
 /// @notice kpk USDG Alpha on Arbitrum: runs the two committed Safe files (timelock schedule + execute) against the live
-///         NAVCalculator and checks the fund's positions are priced and that no other account's NAV moves except by the
+///         NAVCalculator (after the price feed deploy) and checks the fund's positions are priced and that no other account's NAV moves except by the
 ///         value of an asset it already held and the NAV did not count before.
 contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
     uint256 internal constant FORK_BLOCK = 538_077_920;
@@ -34,6 +40,15 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
 
     address internal constant USDG_SOURCE = 0x6c247b1F6182318877311737BaC0844bAa518F5e;
     address internal constant ARB_SOURCE = 0x54c51E3fF019C8442C35F769154B28Ec544aA08a;
+
+    address internal constant SYRUP = 0xE1B0dC5A21b10f1634fBfbE9976fBA2Ee2e1c762;
+    address internal constant SYRUP_RATE = 0x6b1aBf37cFB16deedD27D7C23168e7dF4feD8AFF;
+    address internal constant MARKETS_META = 0xCFf47e28B51a7f4599150f73c348E1a155A93437;
+    address internal constant SYRUP_WALLET_META = 0xDeE2BcC847DFc113ec70296C5D31e055a6cd902b;
+    IMorpho internal constant MORPHO = IMorpho(USDG_SOURCE);
+    bytes32 internal constant MARKET = 0xfc2a80cb390c45e7e79ad24792123fbf5a96d4653db44e29646fa7af159dda7c;
+    address internal constant KEEPER = 0x9922B19e1d625D74026c8b824CDC5e00fd044dD2; // pending confirmation
+    address internal constant FACTORY = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 
     string internal constant DIR = "test/integration/usdg-arbitrum-registration/";
 
@@ -71,7 +86,7 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
 
         _runPayload();
 
-        assertEq(NAV.getRegisteredAssets().length, assets.length + 3, "exactly three assets added");
+        assertEq(NAV.getRegisteredAssets().length, assets.length + 4, "exactly four assets added");
         for (uint256 i; i < assets.length; ++i) {
             assertEq(_priceHash(assets[i].asset), prices[i], assets[i].symbol);
         }
@@ -136,9 +151,78 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
         assertEq(p.length, 4, "idle USDG, idle ARB, two vaults");
     }
 
-    /// @notice The keeper grant is NOT part of the timelock payload (the keeper EOA is undecided). A throwaway address
-    ///         stands in for it here, to check that the registered wrapper is what makes a proven claim count.
-    function test_payload_plusKeeperGrant_countsUnclaimedWrappedArb() public {
+    function test_payload_deploysTheReviewedFeed() public {
+        (bytes memory data, address feed) = _feed();
+        assertEq(_payload("42161-usdg-nav-0-deploy-feed.json", 0, FACTORY), data, "deploy bytes");
+        assertEq(feed.code.length, 0, "not yet deployed");
+        _runPayload();
+        assertGt(feed.code.length, 0, "deployed");
+        (int256 price,, bool stale,) = NAV.latestPrice(SYRUP);
+        (uint256 feedPrice,) = syrupUSDG_L2_CustomPriceFeed(feed).getLatestPrice();
+        assertEq(uint256(price), feedPrice, "NAV reads this feed");
+        assertFalse(stale);
+    }
+
+    /// @notice A looped syrupUSDG/USDG position: NAV must be idle + wallet + collateral - debt.
+    function test_payload_valuesLoopedSyrupPosition() public {
+        _runPayload();
+        assertEq(NAV.getMetaInstances(MARKETS_META).length, 3, "market instances");
+        assertEq(NAV.getMetaInstances(SYRUP_WALLET_META).length, 2, "wallet instances");
+
+        MarketParams memory m = MORPHO.idToMarketParams(Id.wrap(MARKET));
+        assertEq(m.loanToken, USDG);
+        assertEq(m.collateralToken, SYRUP);
+
+        vm.startPrank(USDG_SOURCE); // Morpho holds both tokens; used here as the funder and swap counterparty
+        IERC20(SYRUP).transfer(AVATAR, 1_000e6);
+        vm.stopPrank();
+
+        vm.startPrank(AVATAR);
+        IERC20(SYRUP).approve(address(MORPHO), type(uint256).max);
+        MORPHO.supplyCollateral(m, 1_000e6, AVATAR, "");
+        MORPHO.borrow(m, 800e6, 0, AVATAR, AVATAR);
+        // loop: USDG out, syrupUSDG of about the same value in, supplied again
+        IERC20(USDG).transfer(USDG_SOURCE, 700e6);
+        vm.stopPrank();
+        vm.prank(USDG_SOURCE);
+        IERC20(SYRUP).transfer(AVATAR, 700e6);
+        vm.prank(AVATAR);
+        MORPHO.supplyCollateral(m, 680e6, AVATAR, "");
+        // left in the Safe: 100 idle USDG and 20 idle syrupUSDG
+
+        MORPHO.accrueInterest(m);
+        MorphoPosition memory pos = MORPHO.position(Id.wrap(MARKET), AVATAR);
+        Market memory mk = MORPHO.market(Id.wrap(MARKET));
+        (uint256 shares, uint256 collateral) = (pos.borrowShares, pos.collateral);
+        (uint256 assets, uint256 totalShares) = (mk.totalBorrowAssets, mk.totalBorrowShares);
+        uint256 debt = (shares * (assets + 1) + totalShares + 1e6 - 1) / (totalShares + 1e6); // toAssetsUp
+        assertEq(collateral, 1_680e6);
+        assertEq(IERC20(USDG).balanceOf(AVATAR), 100e6);
+        assertEq(IERC20(SYRUP).balanceOf(AVATAR), 20e6);
+
+        (int256 pSyrup,,,) = NAV.latestPrice(SYRUP);
+        (int256 pUsdg,,,) = NAV.latestPrice(USDG);
+        uint256 expected = 100e6 + (20e6 + collateral) * uint256(pSyrup) / uint256(pUsdg) - debt;
+        INAVCalculator.NAV memory n = NAV.getAccountNav(AVATAR, USDG);
+        assertApproxEqAbs(uint256(n.value), expected, 3, "looped NAV");
+        assertEq(n.stalePriceAssets.length, 0, "stale");
+        assertEq(n.irregularPriceAssets.length, 0, "irregular");
+        console2.log("looped NAV (USDG 6 dec)", uint256(n.value), "debt", debt);
+
+        INAVCalculator.Position[] memory p = NAV.getAccountPositions(AVATAR, USDG);
+        assertEq(p.length, 4, "idle USDG, idle syrupUSDG, collateral, debt");
+        for (uint256 i; i < p.length; ++i) {
+            if (p[i].isDebt) assertApproxEqAbs(p[i].amount, debt, 1, "debt leg");
+            if (p[i].balanceAdapter == SYRUP_WALLET_META) assertEq(p[i].amount, 20e6, "wallet leg");
+        }
+
+        // The market's own oracle values the collateral the same way (same Chainlink rate feed).
+        uint256 byOracle = collateral * IOraclePrice(m.oracle).price() / 1e36;
+        assertApproxEqRel(collateral * uint256(pSyrup) / uint256(pUsdg), byOracle, 1e13, "vs oracle");
+    }
+
+    /// @notice The keeper grant is the second, non-timelocked transaction of the Council's schedule file.
+    function test_payload_keeperGrant_countsUnclaimedWrappedArb() public {
         _runPayload();
 
         address holder = 0x430998C2a68BD316b24Ff783A5eEe5A04edE8F6b;
@@ -146,10 +230,7 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
         uint256 unclaimed = 236_228_511_767_430_007_235;
 
         MerklRewardsAttestedBalanceAdapter merkl = MerklRewardsAttestedBalanceAdapter(MERKL);
-        bytes32 role = merkl.SUBMITTER_ROLE();
-        address keeper = makeAddr("keeper");
-        vm.prank(COUNCIL);
-        IAccessControl(MERKL).grantRole(role, keeper);
+        assertTrue(IAccessControl(MERKL).hasRole(merkl.SUBMITTER_ROLE(), KEEPER), "keeper role");
 
         MerklRewardsAttestedBalanceAdapter.Allocation[] memory a =
             new MerklRewardsAttestedBalanceAdapter.Allocation[](1);
@@ -158,25 +239,32 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
         a[0].proof = vm.parseJsonBytes32Array(vm.readFile(string.concat(DIR, "merkl-proof-fixture.json")), ".proof");
 
         int256 before_ = NAV.getAccountNav(holder, USDG).value;
-        vm.prank(keeper);
+        vm.prank(KEEPER);
         merkl.submitProofs(holder, a);
         int256 added = NAV.getAccountNav(holder, USDG).value - before_;
         assertApproxEqAbs(added, _arbValue(unclaimed, USDG), 2, "unclaimed wARB");
         console2.log("unclaimed wARB adds USDG (6 dec)", uint256(added));
     }
 
-    /// @dev Council schedules with the committed calldata; executeBatch is refused early and then sent by a stranger.
-    ///      The clock is put back afterwards so the pinned block's feed timestamps stay fresh.
+    /// @dev Anyone deploys the feed, the Council sends every transaction of its schedule file, and executeBatch is
+    ///      refused early and then sent by a stranger. The clock is put back so the pinned block's feeds stay fresh.
     function _runPayload() internal {
-        bytes memory schedule = _payload("42161-usdg-nav-schedule.json");
-        bytes memory execute = _payload("42161-usdg-nav-execute.json");
+        address anyone = makeAddr("anyone");
         uint256 t0 = vm.getBlockTimestamp(); // not block.timestamp: via_ir re-reads it after the warp
 
-        vm.prank(COUNCIL);
-        (bool ok,) = TIMELOCK.call(schedule);
-        assertTrue(ok, "schedule");
+        bytes memory deploy = _payload("42161-usdg-nav-0-deploy-feed.json", 0, FACTORY);
+        vm.prank(anyone);
+        (bool ok,) = FACTORY.call(deploy);
+        assertTrue(ok, "deploy");
 
-        address anyone = makeAddr("anyone");
+        vm.prank(COUNCIL);
+        (ok,) = TIMELOCK.call(_payload("42161-usdg-nav-schedule.json", 0, TIMELOCK));
+        assertTrue(ok, "schedule");
+        vm.prank(COUNCIL);
+        (ok,) = MERKL.call(_payload("42161-usdg-nav-schedule.json", 1, MERKL));
+        assertTrue(ok, "grantRole");
+
+        bytes memory execute = _payload("42161-usdg-nav-execute.json", 0, TIMELOCK);
         vm.prank(anyone);
         (ok,) = TIMELOCK.call(execute);
         assertFalse(ok, "executed before the delay");
@@ -188,11 +276,23 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
         vm.warp(t0);
     }
 
-    function _payload(string memory file) internal view returns (bytes memory) {
+    function _payload(string memory file, uint256 index, address target) internal view returns (bytes memory) {
         string memory json = vm.readFile(string.concat(DIR, file));
+        string memory tx_ = string.concat(".transactions[", vm.toString(index), "]");
         assertEq(vm.parseJsonString(json, ".chainId"), "42161", "chain");
-        assertEq(vm.parseJsonAddress(json, ".transactions[0].to"), TIMELOCK, "target");
-        return vm.parseJsonBytes(json, ".transactions[0].data");
+        assertEq(vm.parseJsonAddress(json, string.concat(tx_, ".to")), target, "target");
+        return vm.parseJsonBytes(json, string.concat(tx_, ".data"));
+    }
+
+    /// @dev The address the batch registers is the CREATE2 address of this tree's bytecode and the reviewed arguments.
+    function _feed() internal pure returns (bytes memory data, address feed) {
+        bytes memory init = abi.encodePacked(
+            type(syrupUSDG_L2_CustomPriceFeed).creationCode,
+            abi.encode(SYRUP, SYRUP_RATE, uint256(86_400), address(NAV), USDG)
+        );
+        bytes32 salt = keccak256("syrupUSDG_L2");
+        data = abi.encodePacked(salt, init);
+        feed = address(uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), FACTORY, salt, keccak256(init))))));
     }
 
     function _snapshot(address account) internal view returns (Snapshot memory s) {
@@ -208,7 +308,7 @@ contract UsdgAlphaArbitrumNavForkTest is Test, TestEnvConfigurator {
         INAVCalculator.Position[] memory p = NAV.getAccountPositions(account, USDC);
         for (uint256 i; i < p.length; ++i) {
             address asset = p[i].balanceAsset.asset;
-            assertTrue(asset != USDG && asset != WARB, "new USDG/wARB position");
+            assertTrue(asset != USDG && asset != WARB && asset != SYRUP, "new USDG/wARB/syrupUSDG position");
             if (asset != ARB) continue;
             added += p[i].value;
             ++legs;

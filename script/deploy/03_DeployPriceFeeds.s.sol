@@ -38,6 +38,7 @@ import {cbETH_L2_CustomPriceFeed} from "../../src/prices/protocols/cbETH_L2_Cust
 import {rsETH_L2_CustomPriceFeed} from "../../src/prices/protocols/rsETH_L2_CustomPriceFeed.sol";
 import {ezETH_L2_CustomPriceFeed} from "../../src/prices/protocols/ezETH_L2_CustomPriceFeed.sol";
 import {syrupUSDC_L2_CustomPriceFeed} from "../../src/prices/protocols/syrupUSDC_L2_CustomPriceFeed.sol";
+import {syrupUSDG_L2_CustomPriceFeed} from "../../src/prices/protocols/syrupUSDG_L2_CustomPriceFeed.sol";
 
 import {ETHPlus_CustomPriceFeed} from "../../src/prices/protocols/ETHPlus_CustomPriceFeed.sol";
 
@@ -1103,6 +1104,9 @@ contract DeployPriceFeeds is BaseDeployScript {
         if (ConfigReader.isAdapterEnabled(vm, currentChainId, "priceFeeds", "syrupUSDC_L2")) {
             _deploySyrupUsdcL2();
         }
+        if (ConfigReader.isAdapterEnabled(vm, currentChainId, "priceFeeds", "syrupUSDG_L2")) {
+            _deploySyrupUsdgL2();
+        }
         // CrossRate MONITORS (X/USD = ETH/USD x X/ETH market feed): independent of each L2 asset's fundamental primary.
         if (ConfigReader.isAdapterEnabled(vm, currentChainId, "priceFeeds", "weETHCrossRate")) {
             _deployCrossRateMonitor("weETHCrossRate");
@@ -1321,6 +1325,34 @@ contract DeployPriceFeeds is BaseDeployScript {
         ezETH_L2_CustomPriceFeed adapter = new ezETH_L2_CustomPriceFeed(ezEth, xRenzoDeposit, nav, baseAsset);
         ConfigReader.writeAdapterAddress(vm, currentChainId, "priceFeeds", "ezETH_L2", address(adapter));
         console2.log("ezETH_L2_CustomPriceFeed deployed at:", address(adapter));
+    }
+
+    /// @dev CREATE2 (forge routes a salted `new` through 0x4e59...956C), so the address is fixed by the bytecode and
+    ///      arguments and can be named in the NAV timelock batch before the feed is deployed.
+    function _deploySyrupUsdgL2() internal {
+        address deployed = _readAdapterDeployed("priceFeeds", "syrupUSDG_L2");
+        if (deployed != address(0)) {
+            console2.log("syrupUSDG_L2_CustomPriceFeed already deployed at:", deployed);
+            return;
+        }
+
+        address syrupUsdg =
+            vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, "syrupUSDG_L2", "syrupUsdg"));
+        address rateFeed = vm.parseAddress(
+            ConfigReader.readPriceFeedParam(vm, currentChainId, "syrupUSDG_L2", "syrupUsdgToUsdgChainlink")
+        );
+        uint256 heartbeat = vm.parseUint(
+            ConfigReader.readPriceFeedParam(vm, currentChainId, "syrupUSDG_L2", "syrupUsdgToUsdgHeartbeat")
+        );
+        address baseAsset =
+            vm.parseAddress(ConfigReader.readPriceFeedParam(vm, currentChainId, "syrupUSDG_L2", "baseAsset"));
+        address nav = ConfigReader.readDeployedAddress(vm, currentChainId, "NAVCalculatorProxy");
+
+        syrupUSDG_L2_CustomPriceFeed adapter = new syrupUSDG_L2_CustomPriceFeed{salt: keccak256("syrupUSDG_L2")}(
+            syrupUsdg, rateFeed, heartbeat, nav, baseAsset
+        );
+        ConfigReader.writeAdapterAddress(vm, currentChainId, "priceFeeds", "syrupUSDG_L2", address(adapter));
+        console2.log("syrupUSDG_L2_CustomPriceFeed deployed at:", address(adapter));
     }
 
     function _deploySyrupUsdcL2() internal {

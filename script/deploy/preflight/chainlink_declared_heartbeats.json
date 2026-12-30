@@ -490,6 +490,12 @@
         "threshold": 0.05,
         "feedCategory": "low"
       },
+      "0x6b1abf37cfb16deedd27d7c23168e7df4fed8aff": {
+        "name": "SYRUPUSDG / USDG Exchange Rate",
+        "declaredHeartbeat": 86400,
+        "threshold": 0.05,
+        "feedCategory": "custom"
+      },
       "0xb0ea543f9f8d4b818550365d13f66da747e1476a": {
         "name": "RSETH / ETH",
         "declaredHeartbeat": 86400,

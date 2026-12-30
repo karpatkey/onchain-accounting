@@ -248,5 +248,21 @@
         "heartbeat": 86400
       }
     ]
+  },
+  "syrupUSDG": {
+    "address": "0xE1B0dC5A21b10f1634fBfbE9976fBA2Ee2e1c762",
+    "$kindComment": "Maple syrupUSDG share, USDG underlying, bridged to Arbitrum; priced as (Chainlink SYRUPUSDG/USDG exchange rate) x (NAV USDG/USD). A redemption rate, not a market price.",
+    "accrualKind": "Appreciating",
+    "labels": [
+      "Maple",
+      "Savings"
+    ],
+    "priceFeeds": [
+      {
+        "type": "Custom",
+        "feed": "syrupUSDG_L2",
+        "heartbeat": 86400
+      }
+    ]
   }
 }

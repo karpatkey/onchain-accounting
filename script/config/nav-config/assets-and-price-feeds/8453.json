@@ -118,13 +118,23 @@
       "Morpho",
       "Governance"
     ],
+    "divergenceToleranceBps": 500,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0xe95e258bb6615d47515Fc849f8542dA651f12bF6",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x79F8622D4E4773Fab6f5d4C98779D97baA1e906e",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 2.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 500 bps, above the largest gap between the two feeds in any block of the 45 days to 2026-12-25: 405 bps, on 2026-12-04, in a fast market with both feeds working. In calm markets they can sit 300 bps apart, the sum of their deviation thresholds (0.5% primary, 2.5% monitor). It catches a frozen or wrong feed, not a small error."
   },
   "USDC": {
     "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",

@@ -7,6 +7,7 @@
       "Circle",
       "Stablecoin"
     ],
+    "divergenceToleranceBps": 100,
     "priceFeeds": [
       {
         "type": "Chainlink",
@@ -14,7 +15,16 @@
         "address": "0x84EA90AC252Dc437031461836DB5164219147905",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "Redstone",
+        "address": "0xBC00346ef584737ED7E56ae72C0004080e9F2977",
+        "heartbeat": 86400,
+        "$comment": "RedStone push feed USDC, 8 decimals, 0.5% deviation, 86400 s (arcMultiFeed manifest). Verified on-chain 2026-12-25."
+      }
+    ],
+    "$monitorComment": "Tolerance 100 bps: the sum of the two deviation thresholds (0.5% each). Largest gap over 45 days to 2026-12-25, read every 30 minutes: 2 bps."
   },
   "wARS": {
     "address": "0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D",

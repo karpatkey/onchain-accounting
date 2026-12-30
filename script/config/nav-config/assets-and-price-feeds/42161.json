@@ -191,12 +191,22 @@
       "Compound",
       "Governance"
     ],
+    "divergenceToleranceBps": 600,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0xe7C53FFd03Eb6ceF7d208bC4C13446c76d1E5884",
         "heartbeat": 3600
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0xeBD595af56BeC336aA0F5233E82965c692B9599d",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 1% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 600 bps, above the largest gap between the two feeds in any block of the 45 days to 2026-12-25: 475 bps, on 2026-12-05, in a fast market with both feeds working. In calm markets they can sit 150 bps apart, the sum of their deviation thresholds (0.5% primary, 1% monitor). It catches a frozen or wrong feed, not a small error."
   }
 }

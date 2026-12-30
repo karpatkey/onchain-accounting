@@ -48,6 +48,7 @@ MANIFESTS: dict[str, list[str]] = {
     "10": ["main/relayer-manifests-multi-feed/optimismMultiFeed.json"],
     "56": ["main/relayer-manifests-multi-feed/bnbMultiFeed.json",
            "main/relayer-manifests-multi-feed/bnbListaDaoMultiFeed.json"],
+    "5042": ["main/relayer-manifests-multi-feed/arcMultiFeed.json"],
     "8453": ["main/relayer-manifests-multi-feed/baseMultiFeed.json"],
     "42161": ["main/relayer-manifests-multi-feed/arbitrumOneMultiFeed.json"],
 }

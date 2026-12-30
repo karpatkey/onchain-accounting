@@ -126,7 +126,7 @@
         "USDS": {
           "address": "0xdC035D45d973E3EC169d2276DDab16f1e407384F",
           "Chainlink": { "address": "0xfF30586cD0F29eD462364C7e81375FC0C71219b1", "pair": "USDS/USD", "decimals": 8, "heartbeat": 86400 },
-          "API3": { "address": "0x6C3C2A615Ea3c592487b3e06ecAF01D9a3181f47", "dapiName": "USDS/USD", "decimals": 18, "heartbeat": 86400, "deployed": false }
+          "API3": { "address": "0x6C3C2A615Ea3c592487b3e06ecAF01D9a3181f47", "dapiName": "USDS/USD", "decimals": 18, "heartbeat": 86400, "deployed": true }
         },
         "sUSDS": {
           "address": "0xa3931d71877C0E7a3148CB7Eb4463524FEc27fbD",
@@ -150,7 +150,8 @@
         },
         "syrupUSDC": {
           "address": "0x80ac24aA929eaF5013f6436cdA2a7ba190f5Cc0b",
-          "note": "No direct Chainlink or known API3/Redstone feed — use Custom adapter (syrupUSDC_CustomPriceFeed)."
+          "note": "Priced by the Custom adapter (syrupUSDC_CustomPriceFeed). RedStone publishes the redemption rate in USDC, used as its monitor.",
+          "Redstone": { "address": "0xDFc8f9406E3a5CBe22Fa59B415125852bB9CF9e8", "pair": "syrupUSDC_FUNDAMENTAL", "decimals": 8, "heartbeat": 21600 }
         },
         "spUSDC": {
           "address": "0x28B3a8fb53B741A8Fd78c0fb9A6B2393d896a43d",
@@ -200,8 +201,9 @@
         },
         "UNI": {
           "address": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984",
-          "note": "Chainlink UNI/USD is the only live mainnet provider. RedStone publishes UNI only on BNB Chain + Unichain (no Ethereum-mainnet push feed, confirmed 2026-06-23). No API3 UNI/USD dAPI proxy found deployed on mainnet.",
-          "Chainlink": { "address": "0x553303d460EE0afB37EdFf9bE42922D8FF63220e", "pair": "UNI/USD", "decimals": 8, "heartbeat": 86400 }
+          "note": "RedStone publishes UNI only on BNB Chain + Unichain (no Ethereum-mainnet push feed, confirmed 2026-06-23). API3 UNI/USD has been live on mainnet since 2026-10-19.",
+          "Chainlink": { "address": "0x553303d460EE0afB37EdFf9bE42922D8FF63220e", "pair": "UNI/USD", "decimals": 8, "heartbeat": 86400 },
+          "API3": { "address": "0x9871FB53FFB5a7d38ef094390E450b90d705C83B", "dapiName": "UNI/USD", "decimals": 18, "heartbeat": 86400, "deployed": true }
         },
         "LDO": {
           "address": "0x5A98FcBEA516Cf06857215779Fd812CA3beF1B32",
@@ -350,7 +352,7 @@
         "MORPHO": {
           "address": "0xBAa5CC21fd487B8Fcc2F632f3F4E8D37262a0842",
           "Chainlink": { "address": "0xe95e258bb6615d47515Fc849f8542dA651f12bF6", "pair": "MORPHO/USD", "decimals": 8, "heartbeat": 86400 },
-          "API3": { "address": "0x79F8622D4E4773Fab6f5d4C98779D97baA1e906e", "dapiName": "MORPHO/USD", "decimals": 18, "heartbeat": 86400, "deployed": false }
+          "API3": { "address": "0x79F8622D4E4773Fab6f5d4C98779D97baA1e906e", "dapiName": "MORPHO/USD", "decimals": 18, "heartbeat": 86400, "deployed": true }
         },
         "USDC": {
           "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",

@@ -137,12 +137,14 @@ contract MigrateToMonitorFeeds is BaseDeployScript {
         // already drops monitors present on-chain or unresolvable, so an idempotent re-run adds none and must not
         // abort.
         _requireTolerancesPlannable(navProxy, asset, symbol, monCount, divTol, pegTol, p.addMonitors.length > 0);
-        // Set divergence tolerance whenever the target has monitors (required before addMonitorFeed); idempotent.
-        if (divTol > 0 && monCount > 0) {
+        // Set divergence tolerance whenever the target has monitors (required before addMonitorFeed). A tolerance the
+        // NAV already holds is not planned, so the batch the signers review contains only real changes.
+        IPrices.AssetPricing memory live = IPrices(navProxy).getAssetPricing(asset);
+        if (divTol > 0 && monCount > 0 && divTol != live.divergenceToleranceBps) {
             p.setDivTol = true;
             p.divTolBps = uint32(divTol);
         }
-        if (pegTol > 0) {
+        if (pegTol > 0 && pegTol != live.pegToleranceBps) {
             p.setPegTol = true;
             p.pegTolBps = uint32(pegTol);
         }

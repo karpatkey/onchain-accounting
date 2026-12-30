@@ -402,16 +402,17 @@ contract DeploymentTest is TestEnvConfigurator {
     ///         endpoint. Skipped without `ALCHEMY_API_KEY`: overrides alone do not cover every network.
     function test_GetAlchemyUrlForksTheNamedChain() public {
         vm.skip(!_hasAlchemyKey());
-        string[7] memory networks = [
+        string[8] memory networks = [
             "eth-mainnet",
             "arb-mainnet",
             "base-mainnet",
             "opt-mainnet",
             "gnosis-mainnet",
             "avax-mainnet",
-            "robinhood-mainnet"
+            "robinhood-mainnet",
+            "arc-mainnet"
         ];
-        uint256[7] memory chainIds = [uint256(1), 42161, 8453, 10, 100, 43114, 4663];
+        uint256[8] memory chainIds = [uint256(1), 42161, 8453, 10, 100, 43114, 4663, 5042];
         for (uint256 i; i < networks.length; ++i) {
             vm.createSelectFork(getAlchemyUrl(networks[i]));
             assertEq(block.chainid, chainIds[i], networks[i]);

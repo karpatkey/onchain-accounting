@@ -3,13 +3,23 @@
     "address": "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE",
     "accrualKind": "None",
     "pegToleranceBps": 100,
+    "divergenceToleranceBps": 100,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0x678df3415fc31947dA4324eC63212874be5a82f8",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x85b6dD270538325A9E0140bd6052Da4ecc18A85c",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 0.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 100 bps: the sum of the two deviation thresholds (0.5% each). Largest gap in any block of the 45 days to 2026-12-25: 8 bps. Both feeds price DAI, not xDAI."
   },
   "osGNO": {
     "address": "0xF490c80aAE5f2616d3e3BDa2483E30C4CB21d1A0",
@@ -32,24 +42,44 @@
     "address": "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
     "accrualKind": "None",
     "pegToleranceBps": 100,
+    "divergenceToleranceBps": 100,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0x678df3415fc31947dA4324eC63212874be5a82f8",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x85b6dD270538325A9E0140bd6052Da4ecc18A85c",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 0.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Same feed and tolerance as xDAI."
   },
   "WETH": {
     "address": "0x6A023CCd1ff6F2045C3309768eAd9E68F978f6e1",
     "accrualKind": "None",
+    "divergenceToleranceBps": 400,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0xa767f745331D267c7751297D982b050c93985627",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x5b0cf2b36a65a6BB085D501B971e4c102B9Cd473",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 0.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 400 bps, above the largest gap between the two feeds in any block of the 45 days to 2026-12-25: 307 bps, on 2026-12-20, in a fast market with both feeds working. In calm markets they can sit 100 bps apart, the sum of their deviation thresholds (0.5% primary, 0.5% monitor). It catches a frozen or wrong feed, not a small error."
   },
   "wstETH": {
     "address": "0x6C76971f98945AE98dD7d4DFcA8711ebea946eA6",
@@ -123,13 +153,23 @@
       "Gnosis",
       "Governance"
     ],
+    "divergenceToleranceBps": 900,
     "priceFeeds": [
       {
         "type": "Chainlink",
         "address": "0x22441d81416430A54336aB28765abd31a792Ad37",
         "heartbeat": 86400
       }
-    ]
+    ],
+    "monitorFeeds": [
+      {
+        "type": "API3",
+        "address": "0x1D296b93a9679AEE6e6C307AAC537cCf0b2cC77c",
+        "heartbeat": 86400,
+        "$comment": "API3 dAPI read through the communal Api3ReaderProxyV1; dapiName() verified on-chain 2026-12-25, 18 decimals scaled to 8 by the NAV. Declared by the live Api3MarketV2 subscription: 0.5% deviation, 86400 s. THE SUBSCRIPTION ENDS 2027-03-16: unless someone renews it on market.api3.org, API3 may stop updating the feed, and this asset then has no healthy monitor."
+      }
+    ],
+    "$monitorComment": "Tolerance 900 bps, above the largest gap between the two feeds in any block of the 45 days to 2026-12-25: 785 bps, on 2026-12-19, in a fast market with both feeds working. In calm markets they can sit 100 bps apart, the sum of their deviation thresholds (0.5% primary, 0.5% monitor). It catches a frozen or wrong feed, not a small error. That gap lasted one block; it was above 400 bps for 85 seconds in total."
   },
   "EURe": {
     "address": "0xcB444e90D8198415266c6a2724b7900fb12FC56E",
@@ -146,7 +186,7 @@
         "heartbeat": 86400
       }
     ],
-    "$comment": "EURe (Monerium, 1:1 EUR-backed) priced via Chainlink EUR/USD. API3 EUR/USD on gnosis to be added as a second feed (ADR 0009) once the Api3ReaderProxyV1 address is obtained."
+    "$comment": "EURe (Monerium, 1:1 EUR-backed) priced via Chainlink EUR/USD. No monitor feed: API3 lists EUR/USD but nobody pays for it on Gnosis, so its proxy doesn't answer there (read 2026-12-25), and RedStone publishes nothing on Gnosis."
   },
   "USDT": {
     "address": "0x4ECaBa5870353805a9F068101A40E0f32ed605C6",
@@ -163,6 +203,6 @@
         "heartbeat": 86400
       }
     ],
-    "note": "Bridged Tether USDT (6 decimals) priced via Chainlink USDT/USD; peg-guarded at 100bps like the other Gnosis stablecoins. No monitor feed (none of the Gnosis stablecoins use one)."
+    "note": "Bridged Tether USDT (6 decimals) priced via Chainlink USDT/USD; peg-guarded at 100bps like the other Gnosis stablecoins. No monitor feed: RedStone publishes nothing on Gnosis, and the API3 USDT/USD proxy there last updated in May 2025 (no paid subscription, read 2026-12-25)."
   }
 }

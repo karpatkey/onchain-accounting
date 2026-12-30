@@ -145,6 +145,60 @@ library ConfigReader {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Memory reuse
+    //
+    // Solidity never frees memory, and each field read copies a whole per-chain file (up to 60 KB) into it. A script
+    // that reads every field of every asset ran out of gas on memory alone. So the per-asset and per-adapter readers
+    // free what they allocated and keep only their result. Nothing allocated inside such a reader may be stored or
+    // returned, except through `_keep`.
+    // -------------------------------------------------------------------------
+
+    /// @dev For readers whose results are value types.
+    modifier freesMemory() {
+        uint256 mark = _memoryMark();
+        _;
+        assembly ("memory-safe") {
+            mstore(0x40, mark)
+        }
+    }
+
+    function _memoryMark() private pure returns (uint256 mark) {
+        assembly ("memory-safe") {
+            mark := mload(0x40)
+        }
+    }
+
+    /// @dev Moves `value` down to `mark` and frees everything else allocated since.
+    function _keep(uint256 mark, string memory value) private pure returns (string memory kept) {
+        assembly ("memory-safe") {
+            let size := and(add(mload(value), 0x3f), not(0x1f))
+            mcopy(mark, value, size)
+            mstore(0x40, add(mark, size))
+            kept := mark
+        }
+    }
+
+    function _keep(uint256 mark, bytes32[] memory value) private pure returns (bytes32[] memory kept) {
+        assembly ("memory-safe") {
+            let size := shl(5, add(mload(value), 1))
+            mcopy(mark, value, size)
+            mstore(0x40, add(mark, size))
+            kept := mark
+        }
+    }
+
+    function _keep(uint256 mark, address[] memory value) private pure returns (address[] memory kept) {
+        bytes32[] memory words;
+        assembly ("memory-safe") {
+            words := value
+        }
+        words = _keep(mark, words);
+        assembly ("memory-safe") {
+            kept := words
+        }
+    }
+
     /// @dev Maps an adapterType to its deployments-file section key (price feeds live under customPriceFeeds).
     function _deploymentsSection(string memory adapterType) private pure returns (string memory) {
         if (_equals(adapterType, "priceFeeds") || _equals(adapterType, "customPriceFeeds")) return "customPriceFeeds";
@@ -406,6 +460,7 @@ library ConfigReader {
     function isAdapterEnabled(Vm vm, uint256 chainId, string memory adapterType, string memory adapterName)
         internal
         view
+        freesMemory
         returns (bool)
     {
         (string memory json, string memory prefix) = _resolveAdapterFile(vm, chainId, adapterType, adapterName);
@@ -428,6 +483,7 @@ library ConfigReader {
     function isAdapterPreProvisioned(Vm vm, uint256 chainId, string memory adapterType, string memory adapterName)
         internal
         view
+        freesMemory
         returns (bool)
     {
         (string memory json, string memory prefix) = _resolveAdapterFile(vm, chainId, adapterType, adapterName);
@@ -449,6 +505,7 @@ library ConfigReader {
     function isAdapterDeregisterRequested(Vm vm, uint256 chainId, string memory adapterType, string memory adapterName)
         internal
         view
+        freesMemory
         returns (bool)
     {
         (string memory json, string memory prefix) = _resolveAdapterFile(vm, chainId, adapterType, adapterName);
@@ -465,17 +522,19 @@ library ConfigReader {
         string memory adapterType,
         string memory adapterName,
         string memory paramName
-    ) internal view returns (string memory) {
+    ) internal view returns (string memory value) {
+        uint256 mark = _memoryMark();
         (string memory json, string memory prefix) = _resolveAdapterFile(vm, chainId, adapterType, adapterName);
 
-        string memory base = string(abi.encodePacked(prefix, ".", adapterName));
-        string memory p = string(abi.encodePacked(base, ".", paramName));
-        if (vm.keyExists(json, p)) return json.readString(p);
-        p = string(abi.encodePacked(base, ".constructor.", paramName));
-        if (vm.keyExists(json, p)) return json.readString(p);
-        p = string(abi.encodePacked(base, ".initialize.", paramName));
-        if (vm.keyExists(json, p)) return json.readString(p);
-        return "";
+        string[3] memory sections = [string("."), ".constructor.", ".initialize."];
+        for (uint256 i; i < sections.length; ++i) {
+            string memory p = string(abi.encodePacked(prefix, ".", adapterName, sections[i], paramName));
+            if (vm.keyExists(json, p)) {
+                value = json.readString(p);
+                break;
+            }
+        }
+        return _keep(mark, value);
     }
 
     /// @notice Reads an address-array adapter param (e.g. a meta-adapter's `instances`). Empty if absent.
@@ -485,14 +544,14 @@ library ConfigReader {
         string memory adapterType,
         string memory adapterName,
         string memory paramName
-    ) internal view returns (address[] memory) {
+    ) internal view returns (address[] memory value) {
+        uint256 mark = _memoryMark();
         (string memory json, string memory prefix) = _adapterFileAndPrefix(vm, chainId, adapterType);
         string memory base = string(abi.encodePacked(prefix, ".", adapterName));
         string memory p = string(abi.encodePacked(base, ".", paramName));
-        if (vm.keyExists(json, p)) return vm.parseJsonAddressArray(json, p);
-        p = string(abi.encodePacked(base, ".constructor.", paramName));
-        if (vm.keyExists(json, p)) return vm.parseJsonAddressArray(json, p);
-        return new address[](0);
+        if (!vm.keyExists(json, p)) p = string(abi.encodePacked(base, ".constructor.", paramName));
+        if (vm.keyExists(json, p)) value = vm.parseJsonAddressArray(json, p);
+        return _keep(mark, value);
     }
 
     /// @notice Reads a bytes32-array adapter param (e.g. a meta-adapter's `instancesRaw`). Empty if absent.
@@ -502,14 +561,14 @@ library ConfigReader {
         string memory adapterType,
         string memory adapterName,
         string memory paramName
-    ) internal view returns (bytes32[] memory) {
+    ) internal view returns (bytes32[] memory value) {
+        uint256 mark = _memoryMark();
         (string memory json, string memory prefix) = _adapterFileAndPrefix(vm, chainId, adapterType);
         string memory base = string(abi.encodePacked(prefix, ".", adapterName));
         string memory p = string(abi.encodePacked(base, ".", paramName));
-        if (vm.keyExists(json, p)) return vm.parseJsonBytes32Array(json, p);
-        p = string(abi.encodePacked(base, ".constructor.", paramName));
-        if (vm.keyExists(json, p)) return vm.parseJsonBytes32Array(json, p);
-        return new bytes32[](0);
+        if (!vm.keyExists(json, p)) p = string(abi.encodePacked(base, ".constructor.", paramName));
+        if (vm.keyExists(json, p)) value = vm.parseJsonBytes32Array(json, p);
+        return _keep(mark, value);
     }
 
     /// @notice Reads a uint-array adapter param (e.g. a bridge adapter's `remoteChains`). Empty if absent.
@@ -677,18 +736,61 @@ library ConfigReader {
         view
         returns (string memory)
     {
+        return _readNavAssetsString(vm, chainId, string(abi.encodePacked(".", symbol, ".", field)));
+    }
+
+    /// @dev Reads the string at `jsonPath` of the assets file, "" when absent.
+    function _readNavAssetsString(Vm vm, uint256 chainId, string memory jsonPath)
+        private
+        view
+        returns (string memory value)
+    {
+        uint256 mark = _memoryMark();
         string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory jsonPath = string(abi.encodePacked(".", symbol, ".", field));
-        if (!vm.keyExistsJson(json, jsonPath)) return "";
-        return vm.parseJsonString(json, jsonPath);
+        if (vm.keyExists(json, jsonPath)) value = json.readString(jsonPath);
+        return _keep(mark, value);
+    }
+
+    /// @dev Reads a heartbeat at `jsonPath`, authored as a number or a quoted string. "3600" when absent.
+    function _readNavAssetsHeartbeat(Vm vm, uint256 chainId, string memory jsonPath)
+        private
+        view
+        returns (string memory value)
+    {
+        uint256 mark = _memoryMark();
+        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
+        if (!vm.keyExists(json, jsonPath)) {
+            value = "3600";
+        } else {
+            try vm.parseJsonUint(json, jsonPath) returns (uint256 v) {
+                value = vm.toString(v);
+            } catch {
+                value = json.readString(jsonPath);
+            }
+        }
+        return _keep(mark, value);
+    }
+
+    /// @dev The static address at `addrPath`, else the deployed address of the Custom feed named at `feedPath`, else "".
+    function _readNavAssetsFeedAddress(Vm vm, uint256 chainId, string memory addrPath, string memory feedPath)
+        private
+        view
+        returns (string memory value)
+    {
+        uint256 mark = _memoryMark();
+        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
+        if (vm.keyExists(json, addrPath)) {
+            value = json.readString(addrPath);
+        } else if (vm.keyExists(json, feedPath)) {
+            address dep = readDeployedAdapterAddress(vm, chainId, "customPriceFeeds", json.readString(feedPath));
+            if (dep != address(0)) value = vm.toString(dep);
+        }
+        return _keep(mark, value);
     }
 
     /// @notice Reads an asset's token address ("" if absent).
     function readAssetAddress(Vm vm, uint256 chainId, string memory symbol) internal view returns (string memory) {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory jsonPath = string(abi.encodePacked(".", symbol, ".address"));
-        if (vm.keyExists(json, jsonPath)) return json.readString(jsonPath);
-        return "";
+        return _readAssetString(vm, chainId, symbol, "address");
     }
 
     // -------------------------------------------------------------------------
@@ -722,7 +824,12 @@ library ConfigReader {
     }
 
     /// @notice Number of price feeds configured for an asset (length of its `priceFeeds[]`).
-    function assetFeedCount(Vm vm, uint256 chainId, string memory symbol) internal view returns (uint256 n) {
+    function assetFeedCount(Vm vm, uint256 chainId, string memory symbol)
+        internal
+        view
+        freesMemory
+        returns (uint256 n)
+    {
         string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
         // Probe indices until `.priceFeeds[i].type` is absent.
         while (vm.keyExists(json, _feedPath(vm, symbol, n, "type"))) {
@@ -736,9 +843,7 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory p = _feedPath(vm, symbol, i, "type");
-        return vm.keyExists(json, p) ? json.readString(p) : "";
+        return _readNavAssetsString(vm, chainId, _feedPath(vm, symbol, i, "type"));
     }
 
     /// @notice Reads feed `i`'s heartbeat (seconds, as string). Defaults to "3600" if absent. Accepts the heartbeat
@@ -749,15 +854,7 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory p = _feedPath(vm, symbol, i, "heartbeat");
-        if (!vm.keyExists(json, p)) return "3600";
-        // Numeric form first; fall back to reading it as a string if the value was authored quoted.
-        try vm.parseJsonUint(json, p) returns (uint256 v) {
-            return vm.toString(v);
-        } catch {
-            return json.readString(p);
-        }
+        return _readNavAssetsHeartbeat(vm, chainId, _feedPath(vm, symbol, i, "heartbeat"));
     }
 
     /// @notice Resolves feed `i`'s on-chain address. For `address`-bearing feeds returns it directly; for `Custom`
@@ -768,16 +865,9 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory addrPath = _feedPath(vm, symbol, i, "address");
-        if (vm.keyExists(json, addrPath)) return json.readString(addrPath);
-        // Custom feed: resolve the deployed adapter address by name.
-        string memory feedPath = _feedPath(vm, symbol, i, "feed");
-        if (vm.keyExists(json, feedPath)) {
-            address dep = readDeployedAdapterAddress(vm, chainId, "customPriceFeeds", json.readString(feedPath));
-            if (dep != address(0)) return vm.toString(dep);
-        }
-        return "";
+        return _readNavAssetsFeedAddress(
+            vm, chainId, _feedPath(vm, symbol, i, "address"), _feedPath(vm, symbol, i, "feed")
+        );
     }
 
     /// @notice Reads feed `i`'s Custom-feed name (the `feed` field, naming a `customPriceFeeds` entry). "" if absent
@@ -787,9 +877,7 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory p = _feedPath(vm, symbol, i, "feed");
-        return vm.keyExists(json, p) ? json.readString(p) : "";
+        return _readNavAssetsString(vm, chainId, _feedPath(vm, symbol, i, "feed"));
     }
 
     function _feedPath(Vm vm, string memory symbol, uint256 i, string memory field)
@@ -805,7 +893,12 @@ library ConfigReader {
     // -------------------------------------------------------------------------
 
     /// @notice Number of monitor (divergence-only) feeds configured for an asset (length of its `monitorFeeds[]`).
-    function assetMonitorFeedCount(Vm vm, uint256 chainId, string memory symbol) internal view returns (uint256 n) {
+    function assetMonitorFeedCount(Vm vm, uint256 chainId, string memory symbol)
+        internal
+        view
+        freesMemory
+        returns (uint256 n)
+    {
         string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
         while (vm.keyExists(json, _monitorPath(vm, symbol, n, "type"))) {
             ++n;
@@ -818,9 +911,7 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory p = _monitorPath(vm, symbol, i, "type");
-        return vm.keyExists(json, p) ? json.readString(p) : "";
+        return _readNavAssetsString(vm, chainId, _monitorPath(vm, symbol, i, "type"));
     }
 
     /// @notice Maps monitor feed `i`'s type to the on-chain PriceType enum (shares the priceFeeds mapping table).
@@ -838,14 +929,7 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory p = _monitorPath(vm, symbol, i, "heartbeat");
-        if (!vm.keyExists(json, p)) return "3600";
-        try vm.parseJsonUint(json, p) returns (uint256 v) {
-            return vm.toString(v);
-        } catch {
-            return json.readString(p);
-        }
+        return _readNavAssetsHeartbeat(vm, chainId, _monitorPath(vm, symbol, i, "heartbeat"));
     }
 
     /// @notice Resolves monitor feed `i`'s on-chain address (static `address`, or a `Custom` feed resolved from
@@ -855,15 +939,9 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory addrPath = _monitorPath(vm, symbol, i, "address");
-        if (vm.keyExists(json, addrPath)) return json.readString(addrPath);
-        string memory feedPath = _monitorPath(vm, symbol, i, "feed");
-        if (vm.keyExists(json, feedPath)) {
-            address dep = readDeployedAdapterAddress(vm, chainId, "customPriceFeeds", json.readString(feedPath));
-            if (dep != address(0)) return vm.toString(dep);
-        }
-        return "";
+        return _readNavAssetsFeedAddress(
+            vm, chainId, _monitorPath(vm, symbol, i, "address"), _monitorPath(vm, symbol, i, "feed")
+        );
     }
 
     /// @notice Reads monitor feed `i`'s Custom-feed name (the `feed` field). "" if absent (static `address` form).
@@ -872,9 +950,7 @@ library ConfigReader {
         view
         returns (string memory)
     {
-        string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));
-        string memory p = _monitorPath(vm, symbol, i, "feed");
-        return vm.keyExists(json, p) ? json.readString(p) : "";
+        return _readNavAssetsString(vm, chainId, _monitorPath(vm, symbol, i, "feed"));
     }
 
     /// @notice Reads an asset's `divergenceToleranceBps` (0 if absent).
@@ -894,6 +970,7 @@ library ConfigReader {
     function _readUintOrZero(Vm vm, uint256 chainId, string memory symbol, string memory field)
         private
         view
+        freesMemory
         returns (uint256)
     {
         string memory json = _readOrEmpty(vm, _navAssetsPath(vm, chainId));

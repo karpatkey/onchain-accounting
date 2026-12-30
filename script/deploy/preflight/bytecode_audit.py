@@ -195,6 +195,96 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
     # A retired feed still registered on the live NAV is NOT exempt.
     bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "RETIRED_BUT_REGISTERED", "retiredCustomPriceFeeds.OETH"))], {})
     check("a retired feed still registered on the live NAV fails", len(unacc) == 1)
+    # ...and a baseline entry cannot excuse it: the entry was written while the feed was live, and accepting the
+    # retired-but-registered verdict would hide a swap that never executed. Literal statuses, not BASELINE_ACCEPTS:
+    # an arm built from the constant under test passes whatever the constant holds.
+    # Both key kinds: every real entry is for a live key, and the retired path has its own exemption branch.
+    stale_entry = {"1:0xaaaa": {"reason": "r"}}
+    orphan_entry = {"1:0xaaaa": {"reason": "r", "status": "CURRENT_CODE_ORPHAN_POINTER"}}
+    for st in ("RETIRED_BUT_REGISTERED", "RETIRED_REGISTRATION_UNKNOWN", "NO_CODE", "RPC_ERROR",
+               "CURRENT_UNEXPECTED_NAME", "CURRENT_CODE_STALE_POINTER", "A_VERDICT_ADDED_LATER"):
+        for key in ("retiredCustomPriceFeeds.OETH", "K"):
+            for entry in (stale_entry, orphan_entry):
+                bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, key))], entry)
+                check(f"an entry declaring {entry['1:0xaaaa'].get('status', 'STALE')} does not excuse {st} at {key}",
+                      len(unacc) == 1 and hits == [])
+    # Each entry accepts only the status it declares (default STALE): the entry written for an ORPHAN window must not
+    # also hide code drift at that address, nor a STALE entry an orphaned pointer.
+    for entry, st, excused in ((orphan_entry, "CURRENT_CODE_ORPHAN_POINTER", True),
+                               (orphan_entry, "STALE", False), (stale_entry, "CURRENT_CODE_ORPHAN_POINTER", False)):
+        bl_ok, unacc, hits = evaluate_drift([_res(1, (A, st, "K"))], entry)
+        declared = entry["1:0xaaaa"].get("status", "STALE")
+        if excused:
+            check(f"an entry declaring {declared} excuses {st}", (bl_ok, unacc) == ([], []) and len(hits) == 1)
+        else:
+            check(f"an entry declaring {declared} does not excuse {st}", len(unacc) == 1 and hits == [])
+    # The audit hands `evaluate_drift` the status AFTER `check_immutable_pointers`, so run that too, offline: an EtherFi
+    # Assistant whose ADAPTER() read returns P (or fails in band), against a record that pairs it with P, holds P under
+    # another adapter key, or lacks P, and a registration read that answers true, false or fails.
+    P, YES, NO = "0x" + "1" * 40, "0x" + "0" * 63 + "1", "0x" + "0" * 64
+    own, other = {"EtherFiWithdrawalQueueAssisted": P}, {"NexusMutualStakingPoolsAssisted": P}
+    saved = c.deployment, c.rpc_batch, c.eth_call
+
+    def _reply(r):
+        def call(*_args):
+            if isinstance(r, Exception):
+                raise r
+            return r
+        return call
+
+    try:
+        for record, ptr, reg, st, pc, want in (
+                (own, P, YES, "CURRENT", "OK", "CURRENT"),
+                ({}, P, NO, "CURRENT", "STALE_ADAPTER", "CURRENT_CODE_STALE_POINTER"),
+                (other, P, NO, "CURRENT", "MISPAIRED", "CURRENT_CODE_STALE_POINTER"),
+                (other, P, YES, "CURRENT", "MISPAIRED", "CURRENT_CODE_STALE_POINTER"),
+                (own, P, NO, "CURRENT", "ORPHAN", "CURRENT_CODE_ORPHAN_POINTER"),
+                (own, P, RuntimeError("rpc"), "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
+                (own, P, "0x00", "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
+                (own, P, "0x" + "0" * 63 + "2", "CURRENT", "UNKNOWN", "CURRENT_CODE_STALE_POINTER"),
+                (own, RuntimeError("429"), NO, "CURRENT", "UNREADABLE", "CURRENT_CODE_STALE_POINTER"),
+                (own, P, NO, "CURRENT_UNEXPECTED_NAME", "ORPHAN", "CURRENT_UNEXPECTED_NAME")):
+            c.deployment = lambda _cid, a=record: {"NAVCalculatorProxy": "0x" + "2" * 40, "balanceAdapters": a}
+            c.rpc_batch = lambda _url, calls, r=ptr: [r if isinstance(r, Exception) else "0x" + "0" * 24 + r[2:]
+                                                      for _ in calls]
+            c.eth_call = _reply(reg)
+            res = _res(1, (A, st, "EtherFiWithdrawalQueueAssistant"))
+            check_immutable_pointers(1, "stub", res)
+            e = res["entries"][0]
+            check(f"{st} behind a {pc} pointer reads {want}",
+                  e["status"] == want and e["pointerCheck"].startswith(pc))
+        # STALE code keeps its status, so a default (STALE) entry would excuse the address. It must not excuse a
+        # failing pointer there too; the unreadable feed NAV() stays exempt, as documented above `UNREADABLE`.
+        Q = "0x" + "2" * 40
+        for key, record, proxy, ptr, pc, excused in (
+                ("customPriceFeeds.rsETH", {}, P, P, "OK", True),
+                ("customPriceFeeds.rsETH", {}, Q, P, "STALE_NAV", False),
+                ("customPriceFeeds.rsETH", {}, P, RuntimeError("429"), "UNREADABLE", True),
+                ("EtherFiWithdrawalQueueAssistant", other, Q, P, "MISPAIRED", False),
+                ("EtherFiWithdrawalQueueAssistant", own, Q, RuntimeError("429"), "UNREADABLE", False)):
+            c.deployment = lambda _cid, a=record, p=proxy: {"NAVCalculatorProxy": p, "balanceAdapters": a}
+            c.rpc_batch = lambda _url, calls, r=ptr: [r if isinstance(r, Exception) else "0x" + "0" * 24 + r[2:]
+                                                      for _ in calls]
+            c.eth_call = _reply(NO)
+            res = _res(1, (A, "STALE", key))
+            check_immutable_pointers(1, "stub", res)
+            e = res["entries"][0]
+            bl_ok, unacc, hits = evaluate_drift([res], stale_entry)
+            check(f"STALE code behind a {pc} pointer at {key} keeps STALE and is "
+                  f"{'excused' if excused else 'not excused'} by a STALE entry",
+                  e["status"] == "STALE" and e["pointerCheck"].startswith(pc)
+                  and (unacc == [] and len(hits) == 1 if excused else len(unacc) == 1 and hits == []))
+    finally:
+        c.deployment, c.rpc_batch, c.eth_call = saved
+    # Once the swap has executed the retired address is exempt, so an entry left behind for it fails as redundant.
+    bl_ok, unacc, hits = evaluate_drift(
+        [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {"1:0xaaaa": {"reason": "r"}})
+    check("a baseline entry for an exempt retired feed fails as redundant", len(bl_ok) == 1 and unacc == [])
+    # The same address also recorded under a live key still needs its entry.
+    bl_ok, unacc, hits = evaluate_drift(
+        [_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"), (A, "STALE", "customPriceFeeds.OETH"))],
+        {"1:0xaaaa": {"reason": "r"}})
+    check("an entry still covering a live-keyed copy of the address is not redundant", (bl_ok, unacc) == ([], []))
     # A RETIRED feed's drift is expected (an older generation can never match this tree): reported, not failed.
     bl_ok, unacc, hits = evaluate_drift([_res(1, (A, "STALE", "retiredCustomPriceFeeds.OETH"))], {})
     check("a STALE retired feed is reported but is not a failure", unacc == [] and len(hits) == 1)
@@ -273,6 +363,10 @@ def self_test(index: Index, artifacts: list[dict]) -> int:
     check("$-prefixed doc keys are ignored, not parsed as entries",
           _bl('{"accepted": {"$note": "prose", "1:0xAbC": {"reason": "r"}}}')[1] == []
           and len(_bl('{"accepted": {"$note": "prose", "1:0xAbC": {"reason": "r"}}}')[0]) == 1)
+    check("an entry may declare CURRENT_CODE_ORPHAN_POINTER",
+          _bl('{"accepted": {"1:0xAbC": {"reason": "r", "status": "CURRENT_CODE_ORPHAN_POINTER"}}}')[1] == [])
+    check("an entry declaring a status outside the allow-list is rejected",
+          bool(_bl('{"accepted": {"1:0xAbC": {"reason": "r", "status": "NO_CODE"}}}')[1]))
 
     # The shipped file must itself be loadable and non-empty of reasons — a baseline that fails to
     # parse would otherwise only be discovered on a live run.
@@ -356,12 +450,23 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
     still wrong if its NAV pointer is the OLD proxy.
 
     So for every feed we read NAV() and compare against the recorded NAVCalculatorProxy, and for every
-    assistant we read ADAPTER() and check it is a recorded assisted adapter on this chain.
+    assistant we read ADAPTER() and check it is the adapter `c.ASSISTED_PAIRS` pairs it with in the record.
     """
     rec = c.deployment(chain_id)
     proxy = (rec.get("NAVCalculatorProxy") or "").lower()
-    adapters = {v.lower() for v in (rec.get("balanceAdapters") or {}).values() if c.is_address(v)}
+    recorded_adapters = rec.get("balanceAdapters") or {}
+    adapters = {v.lower() for v in recorded_adapters.values() if c.is_address(v)}
+    paired = {assistant: str(recorded_adapters.get(adapter) or "").lower() for adapter, assistant in c.ASSISTED_PAIRS}
     by_addr = {e["address"].lower(): e for e in res["entries"]}
+
+    def flag(e: dict, status: str) -> None:
+        # Current code takes the pointer verdict as its status. Any other code verdict keeps its own status (STALE stays
+        # excusable as code drift, CURRENT_UNEXPECTED_NAME fails anyway), so the pointer verdict rides beside it in
+        # `pointerFails`, which `evaluate_drift` refuses to excuse: a STALE entry excuses the code, never a bad pointer.
+        if e["status"] == "CURRENT":
+            e["status"] = status
+        else:
+            e["pointerFails"] = True
 
     targets: list[tuple[str, str, str]] = []   # (address, selector, kind)
     for e in res["entries"]:
@@ -396,6 +501,9 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
     out = c.rpc_batch(url, [("eth_call", [{"to": a, "data": d}, "latest"]) for a, d, _ in targets])
     for (addr, _d, kind), val in zip(targets, out):
         e = by_addr[addr.lower()]
+        # Set by the ORPHAN branch only: the one pointer state a baseline entry may declare (a successor Assistant
+        # recorded before its adapter's swap executes). Every other non-OK verdict shares the status no entry excuses.
+        escalate = "CURRENT_CODE_STALE_POINTER"
         if isinstance(val, Exception) or not isinstance(val, str) or len(val) < 66:
             base_val = bases.get(addr.lower())
             if (kind == "feed" and isinstance(base_val, str) and len(base_val) == 66
@@ -415,6 +523,10 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
             # verdict this way, and the gate that actually binds these addresses is `verify_step` 1.5,
             # which reads them itself and says so. Withdrawn rather than patched a fourth time.
             e["pointerCheck"] = f"UNREADABLE ({val})"
+            if kind == "assistant":
+                # The feed rationale above does not carry over: an Assistant has one window and always answers
+                # ADAPTER(). A failed read is the unanswered question UNKNOWN below fails on.
+                flag(e, escalate)
             continue
 
         ptr = "0x" + val[-40:]
@@ -434,14 +546,21 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
                     reg = c.eth_call(
                         url, proxy,
                         _sel("isAdapterRegistered(address)") + "0" * 24 + ptr[2:].lower())
-                    registered = int(reg, 16) == 1
+                    # Only a canonical ABI bool word answers. Anything else (short, or a word other than 0/1) stays
+                    # None -> UNKNOWN: reading it as False would make an ORPHAN, which a baseline entry may excuse.
+                    registered = {0: False, 1: True}.get(int(reg, 16)) if len(reg) == 66 else None
                 except Exception:  # noqa: BLE001
                     registered = None
             e["adapterRegisteredOnNav"] = registered
             if not recorded:
                 e["pointerCheck"] = f"STALE_ADAPTER (-> {ptr}, not in deployment record)"
+            elif ptr.lower() != paired.get(e["key"]):
+                # Recorded, but not as this assistant's own adapter: it feeds a cache its adapter never reads.
+                e["pointerCheck"] = (f"MISPAIRED (-> {ptr}, but the record pairs {e['key']} with "
+                                     f"{paired.get(e['key']) or 'no adapter'})")
             elif registered is False:
                 e["pointerCheck"] = f"ORPHAN (-> {ptr} recorded but NOT registered on the NAV)"
+                escalate = "CURRENT_CODE_ORPHAN_POINTER"
             elif registered is None:
                 # The registration call failed. Do NOT fall through to OK: the orphan case is
                 # precisely what this check exists to catch, and an unanswered question is not a
@@ -456,8 +575,10 @@ def check_immutable_pointers(chain_id: int, url: str, res: dict) -> None:
         # contract that declares no NAV pointer has nothing that could be stale). An earlier revision added
         # an `N/A` exemption to THIS condition, which was dead code: the comment claimed the exemption
         # would otherwise be inert, but the `continue` already skipped this line entirely.
-        if e["pointerCheck"] != "OK" and e["status"].startswith("CURRENT"):
-            e["status"] = "CURRENT_CODE_STALE_POINTER"
+        # Only plain CURRENT is escalated (see `flag`): escalating CURRENT_UNEXPECTED_NAME would overwrite a name
+        # verdict that fails everywhere with one a baseline entry can declare.
+        if e["pointerCheck"] != "OK":
+            flag(e, escalate)
 
 
 def _feed_addresses(ret_hex: str) -> set[str]:
@@ -492,7 +613,7 @@ def check_retired_registration(chain_id: int, url: str, res: dict) -> None:
     """
     proxy = (c.deployment(chain_id).get("NAVCalculatorProxy") or "").lower()
     for e in res["entries"]:
-        if e["status"] != "STALE" or not e["key"].startswith(f"{RETIRED_SECTION}."):
+        if not _retired_exempt(e["key"], e["status"]):
             continue
         try:
             if not c.is_address(proxy):
@@ -561,6 +682,22 @@ def audit_chain(chain_id: int, index: Index) -> dict:
 # Deployment-record section holding retired custom feeds (see `retire_custom_feeds.py`); its STALE verdicts are
 # expected and never fail the gate.
 RETIRED_SECTION = "retiredCustomPriceFeeds"
+# The verdicts a baseline entry may declare in its `status` (default STALE), and each entry accepts only the one it
+# declares: code one generation behind (STALE), or an Assistant whose own code is current but whose paired adapter is
+# not registered on the NAV yet (CURRENT_CODE_ORPHAN_POINTER: a successor recorded before its swap executes). An
+# allow-list, so every other verdict fails even at a baselined address: NO_CODE, an RPC error, an unexpected contract
+# name, any other pointer verdict (CURRENT_CODE_STALE_POINTER, or `pointerFails` beside STALE code), and
+# `check_retired_registration`'s RETIRED_* verdicts, which an entry written while the feed was live would otherwise
+# accept, hiding a swap that never executed. A verdict added later fails until someone decides it belongs here.
+BASELINE_ACCEPTS = ("STALE", "CURRENT_CODE_ORPHAN_POINTER")
+
+
+def _declared_status(meta: dict) -> str:
+    return meta.get("status", "STALE")
+
+
+def _retired_exempt(key: str, status: str) -> bool:
+    return status == "STALE" and str(key).startswith(f"{RETIRED_SECTION}.")
 
 
 def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list[str], list[str]]:
@@ -575,6 +712,7 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
     Returns (baseline_failures, unaccepted, accepted_hits).
     """
     audited: dict[str, str] = {}
+    audited_as: dict[str, list[tuple[str, str]]] = {}
     # Chains that produced a verdict. A baseline entry for a chain OUTSIDE this set is not dangling —
     # we simply have no information about it, which is the normal case when auditing a subset
     # (`bytecode_audit.py 1`). Treating out-of-scope entries as dangling made a correct baseline fail
@@ -582,7 +720,9 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
     audited_chains = {r["chainId"] for r in results if not r.get("error")}
     for r in results:
         for e in r.get("entries", []):
-            audited[f"{r['chainId']}:{e['address'].lower()}"] = e["status"]
+            ref = f"{r['chainId']}:{e['address'].lower()}"
+            audited[ref] = e["status"]
+            audited_as.setdefault(ref, []).append((str(e.get("key", "")), e["status"]))
 
     baseline_failures: list[str] = []
     for ref, meta in sorted(accepted.items()):
@@ -598,6 +738,12 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
             baseline_failures.append(
                 f"baseline entry {ref} ({meta.get('key', '?')}) is now CURRENT — the drift it accepted is "
                 f"fixed. DELETE the entry; leaving it would silently accept a FUTURE drift at this address.")
+        elif all(_retired_exempt(k, st) for k, st in audited_as[ref]):
+            # Without this an entry for a feed that has since been retired and swapped out would never fail, so
+            # nothing would ever prompt its deletion.
+            baseline_failures.append(
+                f"baseline entry {ref} ({meta.get('key', '?')}) now only covers a retired feed, whose drift is "
+                f"already exempt. DELETE the entry.")
 
     unaccepted: list[str] = []
     accepted_hits: list[str] = []
@@ -606,17 +752,26 @@ def evaluate_drift(results: list[dict], accepted: dict) -> tuple[list[str], list
             if e["status"] == "CURRENT":
                 continue
             ref = f"{r['chainId']}:{e['address'].lower()}"
-            if e["status"] == "STALE" and str(e.get("key", "")).startswith(f"{RETIRED_SECTION}."):
+            if _retired_exempt(e.get("key", ""), e["status"]):
                 # A retired feed is kept in the record as history and is, by definition, an older generation:
                 # once its feed class changes it can never match a build of this tree again. Its drift is
                 # therefore expected, reported, and never a failure. Only STALE is exempt: NO_CODE or an RPC
                 # error on a retired address still fails, because those mean the record itself is wrong.
                 accepted_hits.append(f"{ref} {e['key']} — retired feed (older generation, expected drift)")
-            elif ref in accepted:
+            elif ref in accepted and e["status"] == _declared_status(accepted[ref]) and not e.get("pointerFails"):
                 accepted_hits.append(f"{ref} {e['key']} — {accepted[ref].get('reason', 'no reason given')}")
             else:
-                unaccepted.append(f"{ref} {e['key']} [{e['status']}]")
+                unaccepted.append(f"{ref} {e['key']} [{e['status']}]"
+                                  + (f" (its baseline entry accepts {_declared_status(accepted[ref])} only, and never a "
+                                     f"failing pointer)" if ref in accepted else "")
+                                  + _pointer_note(e))
     return baseline_failures, unaccepted, accepted_hits
+
+
+def _pointer_note(e: dict) -> str:
+    """The pointer verdict behind a status, for the log: CURRENT_CODE_STALE_POINTER alone cannot say re-run from redeploy."""
+    pc = e.get("pointerCheck")
+    return f" — pointer {pc}" if pc and pc != "OK" else ""
 
 
 def _load_baseline(path: str | None) -> tuple[dict, list[str]]:
@@ -644,6 +799,10 @@ def _load_baseline(path: str | None) -> tuple[dict, list[str]]:
             continue
         if not isinstance(meta, dict) or not meta.get("reason"):
             problems.append(f"baseline entry {ref} has no 'reason' — an exemption without one is not a decision")
+            continue
+        if _declared_status(meta) not in BASELINE_ACCEPTS:
+            problems.append(f"baseline entry {ref} declares status {meta.get('status')!r}; an entry may accept only "
+                            f"one of {BASELINE_ACCEPTS}")
             continue
         try:
             cid, addr = ref.split(":", 1)
@@ -706,7 +865,8 @@ def main() -> int:
             if e["status"] not in ("CURRENT",):
                 print(f"           [{e['status']}] {e['key']} {e['address']}"
                       + (f" -> {e.get('matched')}" if e.get("matched") else "")
-                      + (f" ({e.get('detail')})" if e.get("detail") else ""))
+                      + (f" ({e.get('detail')})" if e.get("detail") else "")
+                      + _pointer_note(e))
 
     print("\n--- totals ---")
     for k, v in sorted(tally.items()):

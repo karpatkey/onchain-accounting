@@ -33,6 +33,7 @@ on:
     paths:
       - "script/config/deployments/**"
       - "script/deploy/preflight/bytecode_audit.py"
+      - "script/deploy/preflight/chainlib.py"
       - "script/deploy/preflight/accepted-bytecode-drift.json"
       - "src/**"
       - "foundry.toml"

@@ -6,12 +6,12 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {AcrossBridgeAdapter} from "src/bridge/adapters/AcrossBridgeAdapter.sol";
 import {IAcrossBridgeAdapter} from "src/bridge/adapters/interfaces/IAcrossBridgeAdapter.sol";
+import {ISpokePool} from "src/bridge/adapters/interfaces/IAcrossInterfaces.sol";
 import {BridgeEscrow} from "src/bridge/BridgeEscrow.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/bridge/InvoiceDataLib.sol";
 // forge-lint: disable-next-line(unaliased-plain-import)
 import "src/constants.sol";
-import {IBridgeEscrow} from "src/bridge/IBridgeEscrow.sol";
 import {BridgeTestBase} from "test/bridge/fork/BridgeTestBase.fork.sol";
 
 /// @title AcrossBridgeAdapterForkTest
@@ -35,9 +35,21 @@ contract AcrossBridgeAdapterForkTest is BridgeTestBase {
 
     int64 public constant DEFAULT_RELAYER_FEE_PCT = 0.001e18; // 0.1% (config metadata; invoice tracks exact amount)
 
+    /// @dev Mainnet block running the live SpokePool, i.e. after across-protocol/contracts#1031 (Jan 2026) made
+    ///      `depositV3` revert `InvalidOutputToken()` on `outputToken == address(0)`. The shared base's
+    ///      `MAINNET_FORK_BLOCK` predates that upgrade, against which a zero output token still deposits — the
+    ///      Across lane would look open there.
+    uint256 public constant ACROSS_MAINNET_FORK_BLOCK = 26_710_536;
+
+    /// @dev `InvalidOutputToken()` on the live SpokePool.
+    bytes4 internal constant SPOKE_POOL_INVALID_OUTPUT_TOKEN = 0x06202020;
+
+    /// @dev Replaces the base setUp: these tests need only mainnet, forked at `ACROSS_MAINNET_FORK_BLOCK`.
     function setUp() public override {
-        super.setUp();
+        mainnetFork = createForkWithCadence(getAlchemyUrl("eth-mainnet"), ACROSS_MAINNET_FORK_BLOCK);
         _selectMainnetFork();
+        _setupBridgeEscrow();
+        _setupLabels();
         _setupAcrossAdapter();
         _fundAccount();
     }
@@ -66,33 +78,50 @@ contract AcrossBridgeAdapterForkTest is BridgeTestBase {
 
     // ============ Bridge Initiation (real SpokePool depositV3) ============
 
-    /// @notice Uses the real mainnet SpokePool to initiate a V3 deposit to Optimism (recipient = sibling adapter).
-    function testFork_across_bridge_initiatesRealDepositV3() public {
+    /// @notice The Across v1 lane is closed: the adapter sends `outputToken = 0`, which the live SpokePool
+    ///         rejects, so `depositAndBridge` reverts atomically — no invoice, nothing leaves the account.
+    function testFork_across_depositAndBridge_revertsInvalidOutputToken() public {
         uint256 amount = TEST_AMOUNT_USDC;
-        uint64 destChainId = OPTIMISM_CHAIN_ID;
-
         _approveToken(MAINNET_USDC, address(bridgeEscrow), amount);
-
         uint256 initialPortfolioBalance = usdc.balanceOf(account);
-
-        InvoiceDataLib.InvoiceData memory invoiceData =
-            _createInvoiceData(MAINNET_CHAIN_ID, destChainId, account, USDC_SYMBOL_BYTES6, amount);
+        uint256 spokePoolBefore = usdc.balanceOf(SPOKE_POOL_MAINNET);
 
         vm.prank(account);
-        bytes32 invoiceHash = bridgeEscrow.depositAndBridge(destChainId, USDC_SYMBOL, amount, address(adapter));
+        vm.expectRevert(SPOKE_POOL_INVALID_OUTPUT_TOKEN);
+        bridgeEscrow.depositAndBridge(OPTIMISM_CHAIN_ID, USDC_SYMBOL, amount, address(adapter));
 
-        // USDC left the account and was deposited into the SpokePool via the adapter's depositV3 call.
-        assertEq(usdc.balanceOf(account), initialPortfolioBalance - amount, "account balance should decrease");
-        assertEq(usdc.balanceOf(address(adapter)), 0, "adapter forwarded tokens to the SpokePool");
+        assertEq(usdc.balanceOf(account), initialPortfolioBalance, "nothing left the account");
+        assertEq(usdc.balanceOf(SPOKE_POOL_MAINNET), spokePoolBefore, "SpokePool took nothing");
+    }
 
-        IBridgeEscrow.Invoice memory invoice = bridgeEscrow.getInvoice(invoiceHash);
-        assertEq(invoice.invoiceId, invoiceData.invoiceId, "invoice id matches");
-        assertEq(invoice.amount, amount, "invoice amount matches");
-        assertEq(uint8(invoice.status), uint8(IBridgeEscrow.InvoiceStatus.BRIDGING), "invoice should be BRIDGING");
+    /// @notice Guards the pin: at this block the live SpokePool itself rejects a zero output token, so the
+    ///         revert above comes from the protocol, not from the adapter.
+    function testFork_across_liveSpokePool_rejectsZeroOutputToken() public {
+        uint256 amount = TEST_AMOUNT_USDC;
+        address depositor = makeAddr("depositor");
+        _fundAccountWithToken(MAINNET_USDC, depositor, amount);
+        uint32 nowTs = uint32(block.timestamp);
+        uint32 fillDeadline = nowTs + ISpokePool(SPOKE_POOL_MAINNET).fillDeadlineBuffer();
 
-        // The invoice payload was recorded for the dispatched V3 deposit.
-        bytes memory payload = adapter.getMessagePayload(invoiceData.invoiceId);
-        assertGt(payload.length, 0, "messagePayload recorded for dispatched V3 deposit");
+        vm.startPrank(depositor);
+        usdc.approve(SPOKE_POOL_MAINNET, amount);
+        vm.expectRevert(SPOKE_POOL_INVALID_OUTPUT_TOKEN);
+        ISpokePool(SPOKE_POOL_MAINNET)
+            .depositV3(
+                depositor,
+                depositor,
+                MAINNET_USDC,
+                address(0),
+                amount,
+                amount,
+                uint256(OPTIMISM_CHAIN_ID),
+                address(0),
+                nowTs,
+                fillDeadline,
+                0,
+                ""
+            );
+        vm.stopPrank();
     }
 
     function testFork_across_bridge_revertsIfNotEscrow() public {

@@ -62,7 +62,10 @@ interface IFluidVaultResolver {
 ///      `NAVRegistryLib`) plain-import that file, so adding to it would pull this symbol into both CREATE2
 ///      compilation closures for no benefit — only this library raises it, and only `MetaBalanceAdapter`'s
 ///      existing per-instance `catch` consumes it.
-error FluidPositionGasExhausted(address vault, uint256 nftId, uint256 stipend, uint256 consumed);
+/// @param budget The gas `aggregate`'s frame held before the read (`gasleft()` sampled once) — the quantity
+///        starvation is classified against, not the 63/64 stipend forwarded to `positionByNftId`.
+/// @param consumed Gas the failed read cost that frame.
+error FluidPositionGasExhausted(address vault, uint256 nftId, uint256 budget, uint256 consumed);
 
 /// @title FluidVaultLib
 /// @author KPK
@@ -175,7 +178,11 @@ library FluidVaultLib {
     ///          failing the account's whole read over one malformed NFT is worse than either.
     ///
     ///      The classification is {GasStipendLib}'s, called rather than restated, so it cannot drift from the
-    ///      threshold `MetaBalanceAdapter` and `PriceFeedLib` use.
+    ///      threshold `MetaBalanceAdapter` and `PriceFeedLib` use — and it is measured against `available`, the
+    ///      frame, NOT the stipend forwarded to `positionByNftId`. `MetaBalanceAdapter`'s per-instance guard
+    ///      raises at `7/8` of its frame; testing the smaller stipend here would fire below that, and a raise in
+    ///      between is scored a cheap revert that drops the whole vault in silence. See
+    ///      {StaticCallLib.probeWordMetered} for the full argument.
     ///
     ///      The reply is read into a bounded 416-byte window rather than `(bool, bytes memory)`. Assigning that
     ///      pair makes solc `returndatacopy` the ENTIRE reply — `positionByNftId` returns a large struct pair —
@@ -215,7 +222,7 @@ library FluidVaultLib {
             );
             if (nftVault != vault) continue;
 
-            // One sample, used both to derive the stipend and to measure against it — see GasStipendLib.exhausted.
+            // One sample: derives the stipend AND is the frame `consumed` is classified against.
             uint256 available = gasleft();
             uint256 stipend = GasStipendLib.stipendFrom(available);
             bytes memory cd = abi.encodeWithSelector(IFluidVaultResolver.positionByNftId.selector, nftId);
@@ -229,8 +236,9 @@ library FluidVaultLib {
                 uint256 consumed = available - gasleft();
                 // Starved: this NFT did not answer, and neither will the ones after it — the residue cannot fund
                 // them. Raise, so the caller's classifier turns it into a loud, retryable InstanceGasExhausted.
-                if (GasStipendLib.exhausted(stipend, consumed)) {
-                    revert FluidPositionGasExhausted(vault, nftId, stipend, consumed);
+                // Against `available`, not `stipend`, so a raise here always clears the caller's own threshold.
+                if (GasStipendLib.exhausted(available, consumed)) {
+                    revert FluidPositionGasExhausted(vault, nftId, available, consumed);
                 }
                 // Genuinely unreadable: the resolver has answered for this one NFT. Omit just it.
                 continue;

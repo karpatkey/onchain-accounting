@@ -2,7 +2,7 @@
   "protocol": "Kelp DAO rsETH Withdrawal Queue",
   "adapter": "src/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.sol",
   "adapter_test": "test/balances/BalanceAdapters/fork/KelpWithdrawalQueueBalanceAdapter.fork.t.sol",
-  "test_contract": "KelpWithdrawalQueueBalanceOracleForkTest_Fresh",
+  "test_contract": "KelpWithdrawalQueueBalanceAdapterForkTest_Fresh",
   "chain": { "id": 1, "name": "mainnet" },
   "block": {
     "number": 25331379,
@@ -19,16 +19,18 @@
       "0xA35b1B31Ce002FBF2058D22F30f95D405200A15b (ETHx)",
       "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE (native ETH, ERC-7528 sentinel)"
     ],
-    "note": "Mainnet-only — Kelp's LRTWithdrawalManager exists only on Ethereum. Standalone (non-meta) adapter. Multi-asset: discovers payout assets at runtime via lrtConfig().getSupportedAssetList() and emits one credit leg per asset with non-zero owed that is also registered in NAV. stETH and native ETH are registered on the dev NAV; ETHx uses a custom feed the dev deploy.sh skips, so an ETHx request would be dropped from getOraclePositions (still readable via getOracleBalanceForAsset). positionId = \"\" (account-global); protocolId = keccak256('kelp-withdrawal'); positionKind = Supplied."
+    "note": "Mainnet-only — Kelp's LRTWithdrawalManager exists only on Ethereum. Standalone (non-meta) adapter. Multi-asset: discovers payout assets at runtime via lrtConfig().getSupportedAssetList() and emits one credit leg per open request (userNonce in positionInstanceId) for every asset that is also registered in NAV. Native ETH is registered on the dev NAV at bootstrap; stETH and ETHx carry Custom primary feeds the dev register-assets.sh skips, so their requests are dropped from getAdapterPositions until registered (still readable via getAdapterBalanceForAsset). The fork test registers stETH and native ETH directly. positionId = abi.encode(WITHDRAWAL_MANAGER) (static; payout asset in balanceAsset.asset); protocolId = keccak256('kelp'); protocolSubId = keccak256('kelp-withdrawal'); positionKind = Supplied."
   },
-  "protocolId": "keccak256('kelp-withdrawal') = 0x37f335fba67b274100fce4046bdab23672d916e3bd4d334be9f45c789f9e2c33",
+  "protocolId": "keccak256('kelp') = 0x7f47515a101b58c7fd23dc6e3309e9cf46d47758d14ddf4cb1122a495361851e",
+  "protocolSubId": "keccak256('kelp-withdrawal') = 0x37f335fba67b274100fce4046bdab23672d916e3bd4d334be9f45c789f9e2c33",
   "holders": [
     {
       "label": "MULTI_ASSET",
       "address": "0x13833b44341288dF27cc85e3eFDA8CD3830a4d35",
       "notes": [
-        "Two open stETH requests (nonces 7177 + 7203) summed into one stETH leg, plus one open native-ETH request (nonce 5937) as a second leg → getOraclePositions emits TWO legs from one oracle (the multi-asset path).",
+        "Two open stETH requests (nonces 7177 + 7203) plus one open native-ETH request (nonce 5937) → getAdapterPositions emits THREE legs, one per request, from one adapter (the multi-asset path); the two stETH legs sum to the per-asset balance.",
         "All three requests are pending at the fork block: each userNonce exceeds its asset's nextLockedNonce (stETH 7098, native ETH 5831), so none is claimable yet.",
+        "Kelp's LRTOracle is unpaused at the fork block — a precondition for the values below: while paused() every pending request reads 0.",
         "stETH request 7177 = 322.038966142406605154; stETH request 7203 = 332.890371974143452160; native-ETH request 5937 = 0.010734990037748145.",
         "No ETHx request — and ETHx is not registered on the dev NAV (custom feed) — so no ETHx leg; the registered-vs-unregistered drop is covered in the unit test."
       ],
@@ -39,7 +41,7 @@
           "isDebt": false,
           "amount_raw": "654929338116550057314",
           "amount_humanised": "654.929338116550057314 stETH (7177 + 7203)",
-          "ground_truth": "userAssociatedNonces(stETH, holder) => (1,3); sum of getUserWithdrawalRequest(stETH, holder, i).expectedAssetAmount for i in {0,1}"
+          "ground_truth": "oracle unpaused; userAssociatedNonces(stETH, holder) => (1,3); sum over i in {0,1} of min(expectedAssetAmount, getExpectedAssetAmount(stETH, rsETHAmount)) of getUserWithdrawalRequest(stETH, holder, i) (both pending; one leg each)"
         },
         {
           "asset": "native ETH",
@@ -47,13 +49,13 @@
           "isDebt": false,
           "amount_raw": "10734990037748145",
           "amount_humanised": "0.010734990037748145 ETH (nonce 5937)",
-          "ground_truth": "getUserWithdrawalRequest(ETH, holder, 0).expectedAssetAmount"
+          "ground_truth": "oracle unpaused; min(expectedAssetAmount, getExpectedAssetAmount(ETH, rsETHAmount)) of getUserWithdrawalRequest(ETH, holder, 0) (pending)"
         }
       ]
     }
   ],
   "ground_truth": {
     "method": "live LRTWithdrawalManager reads (NOT a Python re-derivation)",
-    "detail": "Both legs are pinned against the real Kelp LRTWithdrawalManager at the fork block. stETH leg == sum of expectedAssetAmount over the holder's two open stETH requests; native-ETH leg == the single open native-ETH request's expectedAssetAmount. getOraclePositions emits exactly these two legs (ETHx skipped: no request + unregistered), each with protocolId == keccak256('kelp-withdrawal'), positionId == \"\" (account-global), PositionKind.Supplied, balanceOracle == address(this). Multi-request summing within an asset, multi-asset emission, the claimed-front-skip (deque pop), the 256 cap, and the registered-vs-unregistered drop are also covered with mocks in the unit test (test/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.t.sol)."
+    "detail": "Both per-asset totals are pinned against the real Kelp LRTWithdrawalManager at the fork block. Precondition: Kelp's LRTOracle is unpaused (while paused() every pending request reads 0). All three requests are pending, so each is valued at min(expectedAssetAmount, getExpectedAssetAmount(asset, rsETHAmount)); at this block the live value is at least the request-time amount, so the two stETH legs sum to the expectedAssetAmount of the holder's two open stETH requests and the native-ETH leg == the single open native-ETH request's expectedAssetAmount. getAdapterPositions emits exactly three legs, one per request (stETH 7177, stETH 7203, native ETH 5937; ETHx skipped: no request + unregistered), each with protocolId == keccak256('kelp'), protocolSubId == keccak256('kelp-withdrawal'), positionId == abi.encode(WITHDRAWAL_MANAGER) (payout asset in balanceAsset.asset), the userNonce in positionInstanceId, PositionKind.Supplied, balanceAdapter == address(this). Multi-request summing within an asset, multi-asset emission, the claimed-front skip (deque pop), full summing of a large request list (no cap), and the registered-vs-unregistered drop are also covered with mocks in the unit test (test/balances/BalanceAdapters/KelpWithdrawalQueueBalanceAdapter.t.sol)."
   }
 }

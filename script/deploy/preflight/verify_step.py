@@ -66,16 +66,6 @@ IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
 DEFAULT_ADMIN_ROLE = bytes(32)
 MANAGER_ROLE = keccak(text="MANAGER")
 
-# The assisted adapters and their paired assistants. `04._deployAssistantsIfEnabled`
-# (grep `Assistant(` in 04_DeployBalanceAdapters.s.sol) deploys an assistant iff its adapter's address is in
-# the record, so the expectation is record-driven, not config-driven.
-ASSISTED_PAIRS = [
-    ("EtherFiWithdrawalQueueAssisted", "EtherFiWithdrawalQueueAssistant"),
-    ("NexusMutualStakingPoolsAssisted", "NexusMutualStakingPoolsAssistant"),
-    ("StakeWiseV3ExitQueueAssisted", "StakeWiseV3ExitQueueAssistant"),
-    ("OriginARMWithdrawalQueueAssisted", "OriginARMWithdrawalQueueAssistant"),
-]
-
 LIB_KEYS = {"PriceFeedLib": "PRICE_FEED_LIB", "NavRegistryLib": "NAV_REGISTRY_LIB"}
 
 
@@ -258,7 +248,7 @@ def expected_clear_top(chain_id: int) -> set[str]:
     chain 1 all three, chain 100 StakeWise only). Every other `CLEAR_TOP` key is part of the NAV
     stack that every in-scope chain gets.
 
-    The adapter -> assistant mapping comes from `ASSISTED_PAIRS`, the SAME table gate 1.7 uses, so
+    The adapter -> assistant mapping comes from `c.ASSISTED_PAIRS`, the SAME table gate 1.7 uses, so
     the two gates cannot silently disagree about which pairs exist. An earlier revision re-derived
     it by stem-prefix string surgery, which is a second source of truth for a fact the file already
     states once. Config loading goes through `preflight_config`, whose `enabled_keys` already
@@ -285,7 +275,7 @@ def expected_assistants(rec: dict, arch) -> set:
     THE ORACLE HAD TO CHANGE, and this is what made the union honest. Config enabling an assisted
     adapter does not mean an assistant was ever deployed: `04._deployAssistantsIfEnabled`
     (grep `Assistant(` in `04_DeployBalanceAdapters.s.sol`) deploys one only once the paired ADAPTER'S ADDRESS is
-    already in the record — which is what `ASSISTED_PAIRS` (:69) has said all along while
+    already in the record — which is what `c.ASSISTED_PAIRS` has said all along while
     `expected_clear_top` derived the opposite from config.
 
     Measured cost of the wrong oracle: the ordinary enable-before-deploy rollout order (edit config,
@@ -298,7 +288,7 @@ def expected_assistants(rec: dict, arch) -> set:
     `"AdapterName": ""`.
     """
     out = set()
-    for adapter_key, assistant_key in ASSISTED_PAIRS:
+    for adapter_key, assistant_key in c.ASSISTED_PAIRS:
         for src in (rec, arch):
             block = src.get("balanceAdapters") if isinstance(src, dict) else None
             if isinstance(block, dict) and adapter_key in block:
@@ -487,7 +477,7 @@ def step_record_cleared(k: Chk, rec: dict, exp: dict, url, base, tag) -> None:
     # StakeWiseV3ExitQueueAssistant, so that rule would blind this check to a real deletion on
     # gnosis — a hole of exactly the kind it exists to catch. Deriving from CONFIG removes the class
     # instead of the instance. NOTE the limit, because an earlier version of this comment claimed
-    # the opposite: a future chain-specific `*Assistant` key needs an `ASSISTED_PAIRS` entry (:72)
+    # the opposite: a future chain-specific `*Assistant` key needs a `chainlib.ASSISTED_PAIRS` entry
     # or it silently expects nothing, and a future chain-specific key NOT named `*Assistant` lands
     # in the universal set and goes red fleet-wide. Neither is handled "with no edit here".
     # UNIFORMITY WITH THE SECTION RULE — see the commit body: this is NOT a hole being closed. A
@@ -975,7 +965,8 @@ def step_custom_price_feeds(k: Chk, rec: dict, exp: dict, url, base, tag) -> Non
             # step hunts — or an RPC failure, and `rpc_batch` returns its errors IN-BAND, filling a
             # whole window with RpcError on one transport hiccup. Warning meant the heavier `navs`
             # batch could fail wholesale and the chain still printed PASS with zero pointers
-            # verified. bytecode_audit treats the same evidence as CURRENT_CODE_STALE_POINTER.
+            # verified. bytecode_audit does NOT cover this: it records an unreadable feed NAV() as
+            # UNREADABLE and leaves the status CURRENT, so this step is the only gate that fails it.
             k.fail.append(f"customPriceFeeds.{n} {feeds[n]}: NAV() unreadable ({nav}) — cannot show "
                           f"this feed points at the new proxy, so the step is not satisfied")
             continue
@@ -1035,7 +1026,7 @@ def step_balance_adapters(k: Chk, rec: dict, exp: dict, url, base, tag) -> None:
             if isinstance(code, Exception) or code in (None, "0x", ""):
                 k.fail.append(f"balanceAdapters.{n} {adapters[n]} has NO CODE")
 
-    for adapter_key, assistant_key in ASSISTED_PAIRS:
+    for adapter_key, assistant_key in c.ASSISTED_PAIRS:
         adapter = adapters.get(adapter_key)
         assistant = rec.get(assistant_key)
         if not c.is_address(adapter):
@@ -1489,9 +1480,9 @@ def _self_test() -> int:
             out["customPriceFeeds"] = {n_: "" for n_
                                        in pc.enabled_keys(pc.dcfg("custom-price-feeds", chain_))}
         # An assistant is deployed only where its paired adapter was, so a realistic record carries
-        # one exactly there. Derived from ASSISTED_PAIRS — the table gate 1.7 uses — rather than
+        # one exactly there. Derived from c.ASSISTED_PAIRS — the table gate 1.7 uses — rather than
         # from config, so the fixture does not encode the oracle question the rule is about.
-        for adapter_key_, assistant_key_ in ASSISTED_PAIRS:
+        for adapter_key_, assistant_key_ in c.ASSISTED_PAIRS:
             if adapter_key_ in ba:
                 out[assistant_key_] = ""
         return out
@@ -1746,7 +1737,7 @@ def _self_test() -> int:
     # names it and the union expects it); the ASSISTANT must NOT be, because nothing deployed it.
     # Asserted on the failure SUBJECTS rather than through `run`, because the property is the ABSENCE
     # of a specific failure and `expect_in` can only assert presence.
-    _pair_adapter, _pair_assistant = ASSISTED_PAIRS[0]
+    _pair_adapter, _pair_assistant = c.ASSISTED_PAIRS[0]
     _rec_predeploy = cleared_for(ALL_ASSIST)
     _rec_predeploy["balanceAdapters"] = {k_: v for k_, v in _rec_predeploy["balanceAdapters"].items()
                                          if k_ != _pair_adapter}

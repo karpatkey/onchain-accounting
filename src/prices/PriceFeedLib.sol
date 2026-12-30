@@ -120,7 +120,7 @@ library PriceFeedLib {
     ///         paths (`buildPriceData`, `healthCheck`, `calculateValue`, `_getQuoteAssetInfo`, `_buildPriceFeedCache`)
     ///         so they reuse the logic via an internal jump rather than a second DELEGATECALL.
     /// @dev Staleness flags, it never changes the value (ADR 0029). Each feed is one of:
-    ///        - UNUSABLE (never selected): the read reverts, the price is non-positive or out of range, an API3 answer
+    ///        - UNUSABLE (never selected): the read fails, the price is non-positive or out of range, an API3 answer
     ///          scales to 0, a rate-only Custom feed reports itself stale (it has no timestamp to age), or the feed is
     ///          not fresh and its last update is at least {MAX_STALE_PRICE_AGE} old.
     ///        - FRESH: not self-reported stale, and younger than its heartbeat. Counted in `healthyFeedCount`.
@@ -192,41 +192,31 @@ library PriceFeedLib {
     }
 
     /// @notice Reads one feed's raw price and timing. Shared by primary selection and the monitor gate.
-    /// @dev Never reverts. `usable == false` means the feed gives no price at all (reverting read, non-positive or
-    ///      out-of-range price, API3 answer scaling to 0); freshness and the age cap are NOT applied here, each caller
-    ///      applies its own gate. A Custom feed whose `latestRoundData` reverts or reports `updatedAt == 0` is
-    ///      rate-only: `effectiveTime` is the block.timestamp-1 sentinel so it clears a heartbeat gate.
+    /// @dev Never reverts, except when the CALLER sent too little gas ({_readFeedWords}). `usable == false` means the
+    ///      feed gives no price at all (failed read, non-positive or out-of-range price, API3 answer scaling to 0);
+    ///      freshness and the age cap are NOT applied here, each caller applies its own gate. A Custom feed whose
+    ///      `latestRoundData` read fails or reports `updatedAt == 0` is rate-only: `effectiveTime` is the
+    ///      block.timestamp-1 sentinel so it clears a heartbeat gate.
     /// @return r The read; `r.usable == false` when the feed gives no usable price (the other fields are then
     ///         meaningless — `internalStale` may be set — and callers must check `usable` first).
     function _readPrimaryFeed(IPrices.PriceFeedConfig storage cfg) private view returns (FeedRead memory r) {
         uint256 updatedAt;
         if (cfg.priceType == IPrices.PriceType.Custom) {
-            uint256 customPrice;
-            try ICustomPriceFeed(cfg.priceFeed).getLatestPrice() returns (uint256 p, bool s) {
-                customPrice = p;
-                r.internalStale = s;
-            } catch {
-                return r;
-            }
+            (bool ok, uint256 customPrice, uint256 staleWord) =
+                _readPair(cfg.priceFeed, ICustomPriceFeed.getLatestPrice.selector);
+            if (!ok || staleWord > 1) return r; // no answer, or a second word that is not a bool
+            r.internalStale = staleWord == 1;
             if (customPrice == 0 || customPrice > uint256(type(int256).max)) return r;
             r.price = int256(customPrice);
-            uint256 lrdUpdatedAt;
-            try ICustomPriceFeed(cfg.priceFeed).latestRoundData() returns (uint80, int256, uint256, uint256 u, uint80) {
-                lrdUpdatedAt = u;
-            } catch {} // reverted: treat as no-timestamp oracle; sentinel updatedAt applied below
+            // Failed: `updatedAt` stays 0, a no-timestamp oracle; the sentinel is applied below.
+            (,,, uint256 lrdUpdatedAt) = _readRound(cfg.priceFeed, _CUSTOM_FEED_READ_GAS);
             r.rateOnly = lrdUpdatedAt == 0;
             updatedAt = lrdUpdatedAt == 0 ? (block.timestamp > 0 ? block.timestamp - 1 : 0) : lrdUpdatedAt;
         } else {
+            bool ok;
             int256 answer;
-            try AggregatorV3Interface(cfg.priceFeed).latestRoundData() returns (
-                uint80, int256 a, uint256, uint256 u, uint80
-            ) {
-                answer = a;
-                updatedAt = u;
-            } catch {
-                return r;
-            }
-            if (answer <= 0) return r;
+            (ok, answer,, updatedAt) = _readRound(cfg.priceFeed, _DIRECT_FEED_READ_GAS);
+            if (!ok || answer <= 0) return r;
             r.price = answer;
             if (cfg.priceType == IPrices.PriceType.API3) {
                 r.price = r.price / 1e10; // 18-dec → 8-dec
@@ -235,6 +225,89 @@ library PriceFeedLib {
         }
         r.time = updatedAt > block.timestamp ? block.timestamp : updatedAt;
         r.usable = true;
+    }
+
+    /// @notice Gas a Chainlink, Redstone, API3 or sequencer feed may spend on one read. One that needs more counts as
+    ///         failed. The most expensive live one uses 33k (measured on the nine chains with feeds, 2026-12-28).
+    /// @dev Far below {_CUSTOM_FEED_READ_GAS} on purpose: a NAV-sourced Custom feed reads its base asset's direct feeds
+    ///      inside its own allowance, so one of them burning all its gas must still leave room to price the base from
+    ///      the others. At 3,000,000 gas each it could not, and the derived asset was priced at 0.
+    uint256 private constant _DIRECT_FEED_READ_GAS = 500_000;
+
+    /// @notice The same limit for each read of a Custom feed: about six times the most expensive live one (NXM's
+    ///         `latestRoundData()`, 486k). It includes whatever that feed reads in turn, so it must stay several times
+    ///         {_DIRECT_FEED_READ_GAS}.
+    /// @dev The limit of that: up to 5 direct reads of the base (its primaries plus the sequencer feed) may burn all
+    ///      their gas and the derived asset still prices. A 6th makes it 0 and stale while the base itself still
+    ///      prices. One fewer for a Custom feed that itself needs about 500k (NXM, wNXM). Keep a base at 4 primaries
+    ///      or fewer; `preflight_config.py` refuses more.
+    uint256 private constant _CUSTOM_FEED_READ_GAS = 3_000_000;
+
+    /// @notice Gas between sampling `gasleft()` and the callee receiving its share: the call setup and the cold account
+    ///         access (2,600; twice that for an EIP-7702 delegate), with headroom.
+    uint256 private constant _CALL_OVERHEAD_GAS = 10_000;
+
+    /// @notice Reads `latestRoundData()`. All values are 0 when the read failed.
+    function _readRound(address feed, uint256 gasCap)
+        private
+        view
+        returns (bool ok, int256 answer, uint256 startedAt, uint256 updatedAt)
+    {
+        bytes memory ret;
+        (ok, ret) = _readFeedWords(feed, AggregatorV3Interface.latestRoundData.selector, 5, gasCap);
+        if (!ok) return (false, 0, 0, 0);
+        uint256 roundId;
+        uint256 answeredInRound;
+        assembly ("memory-safe") {
+            roundId := mload(add(ret, 0x20))
+            answer := mload(add(ret, 0x40))
+            startedAt := mload(add(ret, 0x60))
+            updatedAt := mload(add(ret, 0x80))
+            answeredInRound := mload(add(ret, 0xa0))
+        }
+        // The two round ids are uint80. A wider word is not a Chainlink-shaped answer, so nothing in it is trusted.
+        if ((roundId | answeredInRound) >> 80 != 0) return (false, 0, 0, 0);
+    }
+
+    /// @notice Reads a Custom feed view that answers two words. Both are 0 when the read failed.
+    function _readPair(address feed, bytes4 selector) private view returns (bool ok, uint256 first, uint256 second) {
+        bytes memory ret;
+        (ok, ret) = _readFeedWords(feed, selector, 2, _CUSTOM_FEED_READ_GAS);
+        if (!ok) return (false, 0, 0);
+        assembly ("memory-safe") {
+            first := mload(add(ret, 0x20))
+            second := mload(add(ret, 0x40))
+        }
+    }
+
+    /// @notice Calls a feed and returns the first `words` words of its reply; a shorter reply is a failed read.
+    /// @dev A typed `try` is not enough here: it only catches a revert INSIDE the feed. A feed without code, or one
+    ///      whose reply does not decode, reverts in THIS frame, and one such monitor made `getPriceData`,
+    ///      `latestPrice` and `getAccountNav` revert for every account holding its asset.
+    /// @dev A bad answer is only the feed's fault if the feed had `gasCap` to work with. When this frame could
+    ///      not forward that much and the call used up what it got, the caller sent too little gas, and pricing the
+    ///      asset at 0 or skipping a monitor would report a wrong NAV: revert instead. A call that SUCCEEDED is
+    ///      checked too: a NAV-sourced feed catches its own starved base read and answers stale ({NavBaseUsdLib}).
+    ///      The cost is that a caller must leave a feed about 1/7 more gas than it uses, or get the revert.
+    function _readFeedWords(address feed, bytes4 selector, uint256 words, uint256 gasCap)
+        private
+        view
+        returns (bool ok, bytes memory ret)
+    {
+        bytes memory callData = abi.encodePacked(selector);
+        uint256 available = gasleft();
+        uint256 stipend = GasStipendLib.stipendFrom(available);
+        // Extra data is allowed, as in any ABI reply, but never copied.
+        (ok, ret) = _boundedRead(feed, callData, gasCap, words * 32);
+        // The feed got `gasCap` for certain only if that much was forwardable after the cost of making the call.
+        if (stipend < gasCap + _CALL_OVERHEAD_GAS && GasStipendLib.exhausted(stipend, available - gasleft())) {
+            // When this read is the base read of a NAV-sourced feed, that feed swallows the revert. Spend what is left,
+            // as a real out-of-gas would, or the outer read sees up to 1/8 unspent and takes the feed's "stale, 0".
+            uint256 reserve = available / 64;
+            while (gasleft() > reserve) {}
+            revert IPrices.FeedReadOutOfGas(feed);
+        }
+        ok = ok && ret.length == words * 32;
     }
 
     // -------------------------------------------------------------------------
@@ -484,14 +557,8 @@ library PriceFeedLib {
     function checkSequencerUptime(address uptimeFeed, uint256 gracePeriod) external view returns (bool stale) {
         if (uptimeFeed == address(0)) return false;
 
-        int256 answer;
-        uint256 startedAt;
-        try AggregatorV3Interface(uptimeFeed).latestRoundData() returns (uint80, int256 a, uint256 s, uint256, uint80) {
-            answer = a;
-            startedAt = s;
-        } catch {
-            return true;
-        }
+        (bool ok, int256 answer, uint256 startedAt,) = _readRound(uptimeFeed, _DIRECT_FEED_READ_GAS);
+        if (!ok) return true;
 
         if (answer != 0) {
             stale = true;
@@ -548,20 +615,16 @@ library PriceFeedLib {
             // heartbeat). Instead report the "governing leg" — the underlying Chainlink leg closest to its own
             // staleness limit — so the pair is a real, matched pair from one oracle (a single-leg custom feed reports
             // that leg). This OVERRIDES the config heartbeat set above. See ICustomPriceFeed.governingFeedFreshness.
-            try ICustomPriceFeed(config.priceFeed).governingFeedFreshness() returns (
-                uint256 govUpdatedAt, uint256 govHeartbeat
-            ) {
+            (bool ok, uint256 govUpdatedAt, uint256 govHeartbeat) =
+                _readPair(config.priceFeed, ICustomPriceFeed.governingFeedFreshness.selector);
+            if (ok) {
                 priceFeedData.updatedAt = govUpdatedAt;
                 priceFeedData.chainlinkHeartbeat = govHeartbeat;
-            } catch {} // updatedAt stays 0 / heartbeat stays the registered config value if the feed reverts
+            } // else updatedAt stays 0 / heartbeat stays the registered config value
         } else {
             // AggregatorV3-shaped feeds (Chainlink, Redstone, API3): report the selected feed's own updatedAt against
-            // its configured heartbeat (already set above). A revert leaves updatedAt at 0.
-            try AggregatorV3Interface(config.priceFeed).latestRoundData() returns (
-                uint80, int256, uint256, uint256 roundUpdatedAt, uint80
-            ) {
-                priceFeedData.updatedAt = roundUpdatedAt;
-            } catch {} // updatedAt stays 0 if the feed reverts
+            // its configured heartbeat (already set above). A failed read leaves updatedAt at 0.
+            (,,, priceFeedData.updatedAt) = _readRound(config.priceFeed, _DIRECT_FEED_READ_GAS);
         }
 
         priceFeedData.sequencerDown = sequencerDown;
@@ -1936,9 +1999,8 @@ library PriceFeedLib {
     function _validateFeedSupportInternal(address token, address priceFeed, IPrices.PriceType priceType) private view {
         if (priceFeed == address(0) || token == address(0)) revert IPrices.InvalidPriceOracle();
         // A code-less `priceFeed` must fail by name, here, for the same reason the asset is checked at the
-        // NAVCalculator call site: the AggregatorV3 branch below ends in a HIGH-LEVEL `latestRoundData()`, whose
-        // `extcodesize` precheck fires in this frame before the call and reverts with empty returndata — no
-        // selector for the MANAGER to read. The zero-address check above does not cover it; an EOA or a mistyped
+        // NAVCalculator call site: the reads below would only report `InvalidPriceOracle`, which doesn't tell the
+        // MANAGER that the address holds no contract. The zero-address check above does not cover it; an EOA or a mistyped
         // address is non-zero and code-less. Placed in the shared validator rather than at each entry point so
         // `registerAsset`, `addOrModifyPriceFeed` and `addMonitorFeed` all answer the same way.
         AddressCheckLib.requireContract(priceFeed, "priceFeed");
@@ -1955,11 +2017,20 @@ library PriceFeedLib {
             //
             // Deliberately a direct high-level call, not `try`/`catch`: a feed that claims `ICustomPriceFeed` via
             // `supportsInterface` (checked above) but cannot answer `underlyingAssetSupported()` is broken, and
-            // failing the registration is the safe direction. Matches the AggregatorV3 branch below, which likewise
-            // lets a malformed feed revert rather than swallowing it.
+            // failing the registration is the safe direction.
             address feedAsset = ICustomPriceFeed(priceFeed).underlyingAssetSupported();
             if (feedAsset != token) revert IPrices.CustomFeedAssetMismatch(token, priceFeed, feedAsset);
             _validateFeedNotCircular(token, priceFeed);
+            // The NAV's own price read, so a feed it would fail (malformed reply, over the gas limit) is never admitted.
+            (bool priceOk,, uint256 staleWord) = _readPair(priceFeed, ICustomPriceFeed.getLatestPrice.selector);
+            if (!priceOk || staleWord > 1) revert IPrices.InvalidPriceOracle();
+            // `latestRoundData` may fail cheaply: the reads then treat the feed as rate-only. One that fails after
+            // spending its allowance (at least 7/8 of it) is refused, since every NAV read would pay for it again.
+            uint256 gasBefore = gasleft();
+            (bool roundOk,,,) = _readRound(priceFeed, _CUSTOM_FEED_READ_GAS);
+            if (!roundOk && GasStipendLib.exhausted(_CUSTOM_FEED_READ_GAS, gasBefore - gasleft())) {
+                revert IPrices.InvalidPriceOracle();
+            }
         } else if (
             priceType == IPrices.PriceType.Chainlink || priceType == IPrices.PriceType.Redstone
                 || priceType == IPrices.PriceType.API3
@@ -1967,9 +2038,9 @@ library PriceFeedLib {
             if (priceFeed.supportsInterface(type(ICustomPriceFeed).interfaceId)) {
                 revert IPrices.InvalidPriceOracle();
             }
-            (, int256 answer, uint256 startedAt, uint256 updatedAt,) =
-                AggregatorV3Interface(priceFeed).latestRoundData();
-            if (answer <= 0 || updatedAt == 0) revert IPrices.InvalidPriceOracle();
+            (bool ok, int256 answer, uint256 startedAt, uint256 updatedAt) =
+                _readRound(priceFeed, _DIRECT_FEED_READ_GAS);
+            if (!ok || answer <= 0 || updatedAt == 0) revert IPrices.InvalidPriceOracle();
             if (updatedAt > block.timestamp || startedAt > block.timestamp) revert IPrices.InvalidPriceOracle();
         } else {
             revert IPrices.InvalidPriceOracleType();

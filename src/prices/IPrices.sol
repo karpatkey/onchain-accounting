@@ -221,6 +221,10 @@ interface IPrices {
     /// @notice Error when a monitor feed address is not found in an asset's monitor list.
     error MonitorFeedNotFound(address asset, address feed);
 
+    /// @notice Thrown by a price or NAV read when the caller sent too little gas to read `feed`. Retry with more gas.
+    /// @param feed The feed being read.
+    error FeedReadOutOfGas(address feed);
+
     /// @notice Error when adding a monitor feed before the asset's divergence tolerance has been set (>0).
     error DivergenceToleranceRequired(address asset);
 

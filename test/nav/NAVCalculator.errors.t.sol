@@ -71,6 +71,7 @@ contract Mock_RevertingPriceOracle is ICustomPriceFeed {
     address public constant BASE_ASSET = address(0);
 
     address private immutable _asset;
+    bool private _broken;
 
     /// @param asset_ The asset this feed claims to price. Must be the asset it is registered for — registration
     ///        enforces `underlyingAssetSupported() == asset` (IPrices.CustomFeedAssetMismatch), and a real feed that
@@ -79,8 +80,14 @@ contract Mock_RevertingPriceOracle is ICustomPriceFeed {
         _asset = asset_;
     }
 
-    function getLatestPrice() external pure override returns (uint256, bool) {
-        revert("Price oracle revert");
+    /// @notice Registration refuses a feed that already reverts, so it breaks afterwards.
+    function breakFeed() external {
+        _broken = true;
+    }
+
+    function getLatestPrice() external view override returns (uint256, bool) {
+        if (_broken) revert("Price oracle revert");
+        return (1e8, false);
     }
 
     function decimals() external pure override returns (uint8) {
@@ -334,6 +341,7 @@ contract NAVCalculatorErrorTest is SuperTest {
 
         vm.startPrank(navCalculatorManager);
         nav.registerAsset(address(token), address(revertingPriceOracle), IPrices.PriceType.Custom, type(uint256).max);
+        revertingPriceOracle.breakFeed();
         vm.stopPrank();
 
         token.mint(safe, 10 ** 18);
@@ -472,6 +480,7 @@ contract NAVCalculatorErrorTest is SuperTest {
         Mock_ERC20 token = new Mock_ERC20("FAIL", 18);
         Mock_RevertingPriceOracle revertingPriceOracle = new Mock_RevertingPriceOracle(address(token));
         nav.registerAsset(address(token), address(revertingPriceOracle), IPrices.PriceType.Custom, type(uint256).max);
+        revertingPriceOracle.breakFeed();
         vm.stopPrank();
 
         // Setup valid data with other assets

@@ -52,6 +52,7 @@ The ordered procedure these support is [`../REDEPLOY_RUNBOOK.md`](../REDEPLOY_RU
 | `verify_step.py` | asserts the runbook's post-condition for a given deploy step, on-chain, per chain |
 | `redeploy_scope.json` | the declared 24-chain scope; hand-maintained, never written by tooling |
 | `rehearse_fork.sh` | runs the real deploy sequence end-to-end against a local anvil fork |
+| `rehearse_nav_upgrade.py` | builds the batch and timelock files of an implementation-only NAV upgrade, and rehearses them on a local fork: old and new implementation compared in the same block, and the gas each feed needs |
 | `assisted_monitor.py` | read-only free-slot + role monitor for the ADR 0030 assisted adapters (see below) |
 
 ## Typical order

@@ -227,6 +227,12 @@ def is_address_shaped(v) -> bool:
     return True
 
 
+# Inside one 3M-gas Custom read, only 5 direct reads of the base (primaries plus the sequencer feed) may burn their
+# 500k and still leave the derived asset priced; 4 when the Custom feed itself needs ~500k. See
+# `PriceFeedLib._CUSTOM_FEED_READ_GAS` and ADR 0029, "Why two limits".
+MAX_BASE_PRIMARIES = 4
+
+
 def base_allowlist_findings(chain_id: int, assets: dict, dep_feeds: dict) -> list[tuple[str, str]]:
     """THE BASE ALLOWLIST — every NAV-sourced custom feed's `baseAsset` must be a DIRECT-priced asset.
 
@@ -376,6 +382,11 @@ def base_allowlist_findings(chain_id: int, assets: dict, dep_feeds: dict) -> lis
                                      f"Custom-priced forms a multi-hop pricing cycle, which the on-chain "
                                      f"guard cannot detect (it never reads the registry) and which costs "
                                      f"~7.7M gas per read of '{sym}' while still returning a plausible price"))
+                n_prim = len((assets.get(base_sym) or {}).get("priceFeeds") or [])
+                if n_prim > MAX_BASE_PRIMARIES:
+                    f.append((ERROR, f"{where} derives from '{base_sym}', which has {n_prim} primary feeds "
+                                     f"(max {MAX_BASE_PRIMARIES}): if they burn their gas, '{sym}' is valued at "
+                                     f"$0 while '{base_sym}' still prices (ADR 0029)"))
 
     # EVERY ENABLED FEED, not only the referenced ones. The loop above is driven off the asset->feed edge, so
     # a feed that is `enabled: true` in deploy-config but not yet named by any asset is invisible to it — and
@@ -1090,6 +1101,15 @@ def self_test() -> int:
         n_cycle = len(_msgs(base_allowlist_findings(1, mutated_bl, real_feeds_bl)))
         check(f"making WETH Custom-priced makes every WETH-based feed fail ({n_cycle} errors)",
               n_cycle >= 15)
+        # Too many primaries on a base: 4 is the most whose reads may all burn their gas (MAX_BASE_PRIMARIES).
+        crowded = _copy.deepcopy(real_assets_bl)
+        crowded["WETH"]["priceFeeds"] = real_assets_bl["WETH"]["priceFeeds"][:1] * 4
+        check("a base with 4 primaries is ACCEPTED",
+              _msgs(base_allowlist_findings(1, crowded, real_feeds_bl)) == [])
+        crowded["WETH"]["priceFeeds"] = real_assets_bl["WETH"]["priceFeeds"][:1] * 5
+        n_crowded = [m for m in _msgs(base_allowlist_findings(1, crowded, real_feeds_bl)) if "5 primary feeds" in m]
+        check(f"a base with 5 primaries is an ERROR for every feed based on it ({len(n_crowded)} errors)",
+              len(n_crowded) >= 15)
         # And dropping the baseAsset key from a real feed is caught, which is the silent-drop case.
         mutated_key = _copy.deepcopy(real_feeds_bl)
         mutated_key["wstETH"]["constructor"].pop("baseAsset", None)

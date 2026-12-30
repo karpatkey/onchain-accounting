@@ -30,32 +30,12 @@ import {console2} from "forge-std/console2.sol";
 ///     transaction) they turned a 3-transaction job into ~5 minutes.
 ///   - Requires --rpc-url so the script can check on-chain registration state.
 ///
-///   - **RUN IT UNDER `FOUNDRY_PROFILE=slow` WHENEVER IT HAS REAL WORK TO DO.** Against mainnet's 44 assets the
-///     default profile dies with a bare `EvmError: MemoryOOG` — no message, nothing naming the cause. Only
-///     `profile.slow` raises `memory_limit` (and `gas_limit`) off forge's 32 MiB default; its own comment in
-///     `foundry.toml` documents the same failure for the integration harness, so this is the designed mechanism
-///     here rather than a workaround.
-///
-///     Measured, so the boundary is not guessed: a re-run with nothing to do plans 0 actions and completes fine on
-///     the default profile — which is why this went unnoticed — while **ONE** action is already enough to OOM.
-///     Confirmed at 1, 2, 4, 8, 12 and 17 actions, and against `origin/main`'s config with no XAUt in it, so this
-///     predates the XAUt entry and is not caused by it.
-///
-///     **2026-09-17: `slow` STOPPED BEING ENOUGH, and the trigger is the config file's SIZE.** At 55 configured
-///     assets / 7 planned actions this died with the same bare `EvmError: MemoryOOG` under the profile's then
-///     16 GiB `memory_limit`, having run clean at 52 assets / 5 actions days earlier; chain-1 nav-config had grown
-///     45,909 -> 55,061 bytes in between. That follows directly from the cause below — cost is
-///     O(assets x fields x FILE SIZE) — so **adding prose to a config comment can break this script**, which is
-///     not an obvious coupling. The profile's ceiling is now 64 GiB. Treat another OOM as a signal to fix the
-///     re-reading, not to raise the number again.
-///
-///     Because ONE action is enough, the cause is NOT the batch size. The scan itself already sits just under the
-///     32 MiB ceiling and any batch at all tips it over. The dominant cost is `ConfigReader`: field readers such as
-///     `_readUintOrZero` call `_readOrEmpty(vm, _navAssetsPath(...))`, so the ENTIRE per-chain JSON (~28 KiB, 44
-///     assets) is re-read and re-parsed for EVERY FIELD OF EVERY ASSET, and Solidity frees nothing. `SafeTxBuilder`
-///     compounds it — `writeSafeTx` and `encodeMultiSend` both accumulate via `x = abi.encodePacked(x, ...)` inside
-///     loops, which is quadratic in transaction count — but it is the straw, not the load. Fixing this properly
-///     means caching the parsed config per run, which touches every deploy script, so it belongs in its own PR.
+///   - **Run it under `FOUNDRY_PROFILE=slow` for a large batch**, such as a first registration of every mainnet
+///     asset. `SafeTxBuilder`'s `writeSafeTx` and `encodeMultiSend` build their output with
+///     `x = abi.encodePacked(x, ...)` in a loop, so memory grows with the square of the transaction count, and the
+///     failure is a bare `EvmError: MemoryOOG`. The config scan is no longer a cause: `ConfigReader` frees each copy
+///     of the config file after reading it. Measured 2026-12-30 on mainnet, 10 planned actions: the default profile
+///     plans and writes the batch, where `slow` ran out of memory before that change.
 contract RegisterAssets is BaseDeployScript {
     using ConfigReader for *;
 

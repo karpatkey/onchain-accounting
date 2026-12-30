@@ -138,6 +138,62 @@ contract ConfigReaderTest is TestEnvConfigurator {
         );
     }
 
+    /// @notice Reading every asset field keeps only the results in memory, not a copy of the file per read, and a
+    ///         kept result is not overwritten by later reads.
+    function test_AssetReadersDoNotAccumulateFileCopies() public view {
+        string[] memory symbols = ConfigReader.getAssetSymbols(vm, 1);
+        string[] memory addresses = new string[](symbols.length);
+        string[] memory feeds = new string[](symbols.length);
+        string[] memory heartbeats = new string[](symbols.length);
+        // forge-lint: disable-next-line(unsafe-cheatcode)
+        string memory json = vm.readFile("script/config/nav-config/assets-and-price-feeds/1.json");
+
+        uint256 before = _freeMemoryPointer();
+        for (uint256 i; i < symbols.length; ++i) {
+            addresses[i] = ConfigReader.readAssetAddress(vm, 1, symbols[i]);
+            feeds[i] = ConfigReader.readAssetFeedAddress(vm, 1, symbols[i], 0);
+            heartbeats[i] = ConfigReader.readAssetFeedHeartbeat(vm, 1, symbols[i], 0);
+            ConfigReader.assetMonitorFeedCount(vm, 1, symbols[i]);
+            ConfigReader.readAssetPegToleranceBps(vm, 1, symbols[i]);
+        }
+        assertLt(_freeMemoryPointer() - before, bytes(json).length * 2, "readers must free the files they load");
+
+        assertGt(symbols.length, 0, "chain 1 has assets");
+        for (uint256 i; i < symbols.length; ++i) {
+            string memory base = string.concat(".", symbols[i]);
+            assertEq(addresses[i], vm.parseJsonString(json, string.concat(base, ".address")), symbols[i]);
+            string memory feed = string.concat(base, ".priceFeeds[0]");
+            assertEq(vm.parseUint(heartbeats[i]), vm.parseJsonUint(json, string.concat(feed, ".heartbeat")), symbols[i]);
+            if (vm.keyExistsJson(json, string.concat(feed, ".address"))) {
+                assertEq(feeds[i], vm.parseJsonString(json, string.concat(feed, ".address")), symbols[i]);
+            }
+        }
+    }
+
+    /// @notice Array params survive later reads, and an absent one is empty.
+    function test_AdapterArrayReadersKeepTheirResult() public view {
+        address[] memory instances =
+            ConfigReader.readAdapterAddressArray(vm, 1, "navMetaBalanceAdapters", "AaveV3InstancesMeta", "instances");
+        bytes32[] memory raw =
+            ConfigReader.readAdapterBytes32Array(vm, 1, "navMetaBalanceAdapters", "MorphoMarketsMeta", "instancesRaw");
+        address[] memory absent =
+            ConfigReader.readAdapterAddressArray(vm, 1, "navMetaBalanceAdapters", "NoSuchAdapter", "instances");
+
+        // forge-lint: disable-next-line(unsafe-cheatcode)
+        string memory json = vm.readFile("script/config/nav-config/meta-balance-adapters/1.json");
+        assertGt(instances.length, 0, "Aave instances configured");
+        assertGt(raw.length, 0, "Morpho markets configured");
+        assertEq(instances, vm.parseJsonAddressArray(json, ".AaveV3InstancesMeta.instances"), "address array");
+        assertEq(raw, vm.parseJsonBytes32Array(json, ".MorphoMarketsMeta.instancesRaw"), "bytes32 array");
+        assertEq(absent.length, 0, "absent array is empty");
+    }
+
+    function _freeMemoryPointer() private pure returns (uint256 p) {
+        assembly ("memory-safe") {
+            p := mload(0x40)
+        }
+    }
+
     /// @notice Test reading bridge adapter parameters
     function test_ReadBridgeAdapterParam() public view {
         // Read CCIP router from mainnet config (bridge adapters use "initialize" not "constructor")
